@@ -7,8 +7,11 @@ compatibility prior to inference so silent feature-schema drift is impossible.
 from __future__ import annotations
 
 import hashlib
+import os
 import pickle
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,8 +116,15 @@ class ModelRegistry:
         stage2_train_df: pl.DataFrame | None = None,
         stage2_feature_columns: Sequence[str] | None = None,
         update_latest: bool = True,
+        require_stage2: bool = False,
     ) -> Path:
-        """Persist `stage1_model`, optional `stage2_model`, and `metadata.json` to `artifacts/`."""
+        """Persist `stage1_model`, optional `stage2_model`, and `metadata.json` to `artifacts/`.
+
+        The complete bundle is written to a staging directory and validated (metadata and models
+        reload) before it replaces the versioned and `latest` directories. A failure at any point
+        leaves the previously published bundles untouched, and a published bundle never mixes
+        files from an earlier save (e.g. a stale `stage2_model.pkl`).
+        """
         s1_cols, s1_dtypes, s1_sha = extract_schema_signature(
             stage1_train_df, stage1_feature_columns
         )
@@ -126,6 +136,11 @@ class ModelRegistry:
         ):
             s2_cols, s2_dtypes, s2_sha = extract_schema_signature(
                 stage2_train_df, stage2_feature_columns
+            )
+        elif require_stage2:
+            raise ValueError(
+                "Stage 2 was required but no trained Stage 2 model with training data and "
+                "feature columns was provided; refusing to publish a Stage 1-only bundle."
             )
         else:
             s2_cols, s2_dtypes, s2_sha = [], {}, None
@@ -158,22 +173,67 @@ class ModelRegistry:
             validation_metrics={k: float(v) for k, v in validation_metrics.items()},
         )
 
-        targets = [self.artifacts_dir / sport / model_version]
+        sport_dir = self.artifacts_dir / sport
+        targets = [sport_dir / model_version]
         if update_latest and model_version != "latest":
-            targets.append(self.artifacts_dir / sport / "latest")
+            targets.append(sport_dir / "latest")
 
-        for bundle_dir in targets:
-            bundle_dir.mkdir(parents=True, exist_ok=True)
-            (bundle_dir / "metadata.json").write_text(
+        sport_dir.mkdir(parents=True, exist_ok=True)
+        # Staging lives beside the targets so the final renames stay on one filesystem.
+        staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=sport_dir))
+        try:
+            staged = staging_root / "bundle"
+            staged.mkdir()
+            (staged / "metadata.json").write_text(
                 metadata.model_dump_json(indent=2), encoding="utf-8"
             )
-            with (bundle_dir / "stage1_model.pkl").open("wb") as f1:
+            with (staged / "stage1_model.pkl").open("wb") as f1:
                 pickle.dump(stage1_model, f1)
             if stage2_model is not None:
-                with (bundle_dir / "stage2_model.pkl").open("wb") as f2:
+                with (staged / "stage2_model.pkl").open("wb") as f2:
                     pickle.dump(stage2_model, f2)
 
+            loaded = self.load_bundle(staged)
+            if require_stage2 and (
+                loaded.stage2_model is None or loaded.metadata.stage2_schema_sha256 is None
+            ):
+                raise ValueError("Staged bundle is missing a valid Stage 2 model and fingerprint.")
+
+            replacements: list[tuple[Path, Path]] = []
+            for index, target in enumerate(targets):
+                new_dir = staged if index == 0 else staging_root / f"copy-{index}"
+                if index > 0:
+                    shutil.copytree(staged, new_dir)
+                replacements.append((target, new_dir))
+            self._publish(replacements, staging_root)
+        finally:
+            shutil.rmtree(staging_root, ignore_errors=True)
+
         return targets[0]
+
+    @staticmethod
+    def _publish(replacements: Sequence[tuple[Path, Path]], staging_root: Path) -> None:
+        """Swap each staged directory into place, restoring earlier bundles if any swap fails."""
+        swapped: list[tuple[Path, Path | None]] = []
+        try:
+            for index, (target, new_dir) in enumerate(replacements):
+                backup: Path | None = None
+                if target.exists():
+                    backup = staging_root / f"previous-{index}"
+                    os.replace(target, backup)
+                try:
+                    os.replace(new_dir, target)
+                except BaseException:
+                    if backup is not None:
+                        os.replace(backup, target)
+                    raise
+                swapped.append((target, backup))
+        except BaseException:
+            for target, backup in reversed(swapped):
+                shutil.rmtree(target, ignore_errors=True)
+                if backup is not None:
+                    os.replace(backup, target)
+            raise
 
     @staticmethod
     def load_bundle(bundle_dir: str | Path) -> LoadedModelBundle:

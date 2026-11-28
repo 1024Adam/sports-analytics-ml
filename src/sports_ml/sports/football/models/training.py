@@ -96,8 +96,11 @@ def train_football_stage1_bundle(
     model_version: str = "v1",
     stage2_df: pl.DataFrame | None = None,
     random_seed: int = RANDOM_SEED,
+    require_stage2: bool = False,
 ) -> FootballTrainingResult:
     """Fit Stage 1 (and optional Stage 2 from `stage2_df`) on completed games and persist a bundle.
+
+    With `require_stage2`, a missing Stage 2 model raises `ValueError` before anything is saved.
 
     Stage 2 is conditioned on in-sample Stage 1 expected scores (documented mild optimism).
     """
@@ -114,6 +117,8 @@ def train_football_stage1_bundle(
             stage2_model = Stage2FootballPlayerModel(random_seed=random_seed).fit(
                 stage2_train, model.predict(completed)
             )
+    if require_stage2 and stage2_model is None:
+        raise ValueError("No completed player rows available to train the required Stage 2 model.")
     bundle_dir = ModelRegistry(artifacts_dir=artifacts_dir).save_bundle(
         sport=FOOTBALL_SPORT_SLUG,
         model_version=model_version,
@@ -125,6 +130,7 @@ def train_football_stage1_bundle(
         stage2_train_df=stage2_train if stage2_model is not None else None,
         stage2_feature_columns=stage2_model.feature_columns if stage2_model else None,
         update_latest=True,
+        require_stage2=require_stage2,
     )
     return FootballTrainingResult(
         model=model,

@@ -188,7 +188,8 @@ sports-analytics-ml/
 ├── src/
 │   └── sports_ml/
 │       ├── __init__.py
-│       ├── cli.py                   # Typer/Click CLI (`sports-ml ingest|features|train|backtest|predict|score-predictions|check-sources|compact-cache`)
+│       ├── cli.py                   # Typer/Click CLI (`sports-ml ingest|features|train|refresh|backtest|predict|score-predictions|check-sources|compact-cache`)
+│       ├── refresh.py               # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
 │       ├── core/                    # SPORT-AGNOSTIC ML ENGINE
 │       │   ├── __init__.py
@@ -298,6 +299,7 @@ Used when experimenting with new features, auditing data, or measuring out-of-sa
 | `sports-ml features build` | Recomputes pre-game rolling windows, Elo, goalie GSAx, and roster weights into Gold Parquet tables without hitting the network. | Automatic during `train` and `predict` |
 | `sports-ml backtest` | **"Time Machine" Evaluator**: Simulates training and predicting across historical seasons month-by-month to score Log Loss, Brier Score, and calibration against baselines. | **No** (Evaluation / R&D only) |
 | `sports-ml train` | Fits the production LightGBM + Calibrator bundle on all completed games and saves to `artifacts/` with a `metadata.json` schema fingerprint. | Run once initially, then periodically (e.g., weekly/monthly) |
+| `sports-ml refresh` | One-shot upkeep for all sports (or `--sport X`): catches up the active season (hockey: every completed game missing a boxscore; soccer/baseball/football: season-level feeds per source), rebuilds Gold features, and retrains Stage 1 + Stage 2 on all completed history. Required-source failures skip that sport's retraining, the prior `latest` bundle is replaced only after the new one is fully staged and validated, and the exit code is non-zero if any sport failed. Never guesses a backfill start year. | Run periodically (e.g., daily/weekly) after an initial `ingest --from-year` backfill |
 | `sports-ml score-predictions` | Joins the append-only live prediction ledger (`data/predictions/`) against completed game/player boxscores to score real-world pre-game predictions. | **No** (Live season audit only) |
 | `sports-ml check-sources` | Verifies live HTTP reachability and Polars/JSON schema contracts across Official NHL Web API, MoneyPuck CSVs, and DailyFaceoff `__NEXT_DATA__`. | **No** (Daily scheduled canary / diagnostics) |
 | `sports-ml compact-cache` | Compacts existing uncompressed `data/raw/` `.csv` / `.json` caches into `.csv.gz` / `.json.gz` and deduplicates cumulative `teams_YYYY.csv` files in place without network calls. | **No** (One-time migration / storage maintenance) |

@@ -859,6 +859,8 @@ class NPBClient:
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self._transport = transport
+        # Calendar pages that failed (other than 404 "not published") during the latest scrape.
+        self.scrape_errors: list[str] = []
         (self.cache_dir / "schedules").mkdir(parents=True, exist_ok=True)
         (self.cache_dir / "boxscores").mkdir(parents=True, exist_ok=True)
         (self.cache_dir / "rosters").mkdir(parents=True, exist_ok=True)
@@ -892,6 +894,8 @@ class NPBClient:
                 try:
                     resp = client.get(url)
                     if resp.status_code != 200:
+                        if resp.status_code != 404:
+                            self.scrape_errors.append(f"{url} -> HTTP {resp.status_code}")
                         continue
                     parsed = parse_npb_calendar_html(resp.text, season=int(season))
                     for g in parsed:
@@ -899,7 +903,8 @@ class NPBClient:
                         if key not in seen_ids:
                             seen_ids.add(key)
                             games.append(g)
-                except Exception:
+                except Exception as exc:
+                    self.scrape_errors.append(f"{url} -> {type(exc).__name__}: {exc}")
                     continue
         return {"games": games}
 
@@ -911,6 +916,7 @@ class NPBClient:
         ttl_seconds: float | None = 3600.0,
     ) -> dict[str, Any]:
         """Fetch and `.json.gz`-cache NPB season schedule."""
+        self.scrape_errors = []
         cache_path = self.cache_dir / "schedules" / f"npb_schedule_{int(season)}.json.gz"
         eff_ttl = ttl_seconds if is_active_season else None
         cached = read_cached_json(cache_path, ttl_seconds=eff_ttl)

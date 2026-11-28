@@ -88,6 +88,22 @@ uv run sports-ml predict --sport football --team KC --games 3
 uv run sports-ml score-predictions --sport football
 ```
 
+### Refresh Current-Season Data & Retrain (all sports or one)
+```bash
+# Catch up the active season for hockey, soccer, baseball (MLB + NPB) and football (NFL),
+# rebuild Gold features, and retrain Stage 1 + Stage 2 for each sport (sequentially)
+uv run sports-ml refresh
+
+# One sport (baseball also accepts --league mlb|npb|all; --version sets the artifact tag, default v1)
+uv run sports-ml refresh --sport hockey
+uv run sports-ml refresh --sport baseball --league npb
+```
+- **Training scope**: retraining uses *all* eligible completed history already in Silver (not just the current season) and always includes Stage 2. A bundle is published only if both stages train; the previous `artifacts/<sport>/latest` stays intact otherwise. Bundles are staged, validated, then swapped in, so a failed write never leaves a mixed old/new bundle (a Stage 1-only save also no longer leaves an old `stage2_model.pkl` behind).
+- **Catch-up scope**: only the active season is refreshed, and active-season feeds are force-revalidated instead of trusting short TTLs. Hockey re-fetches every club schedule and fetches *every* completed game without a cached boxscore (no 14-day or 120-game limit; future fixtures are ignored). Soccer refreshes the FPL and Football-Data season feeds (the CLI date options are not used). Baseball refreshes MLB and NPB through their own sources and reports each league separately. Football re-syncs the nflverse active-season assets. Completeness is judged per game ID / asset, never by the newest date.
+- **Failures vs. warnings**: a required source failing (NHL schedule or boxscores, Football-Data, FPL, MLB/NPB schedule, nflverse schedule/play-by-play/player stats, or a stale-cache fallback for them) fails that sport and it is *not* retrained. Optional feeds (MoneyPuck, Understat, FPL player summaries, odds, weather, snap counts, injuries, Next Gen Stats) and delayed upstream data only produce visible warnings. Not every upstream offers date-granular incremental downloads; the summary never claims more than was verified.
+- **Summary & exit code**: a per-sport table (ingestion outcome, warnings, training date coverage and bundle path, or the failure) is printed, remaining sports still run after a failure, and the exit code is non-zero if any requested sport failed. A run with no new games still retrains.
+- **First run**: refresh never guesses a historical start year. With no usable history it syncs the active season and stops with guidance such as `uv run sports-ml ingest --sport hockey --from-year 2023`; run that backfill once, then `refresh`.
+
 ### Starred Teams (cross-sport)
 ```bash
 # Keep a personal watch list, keyed by (sport, league, team): PHI in hockey and PHI in baseball coexist

@@ -179,6 +179,8 @@ class NflverseClient:
         self.transport = transport
         self.retry_attempts = retry_attempts
         self.retry_min_wait = retry_min_wait
+        # Assets whose refresh failed and were served from a stale cache this session.
+        self.stale_assets: list[str] = []
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def asset_url(self, asset: str, season: int | None = None) -> str:
@@ -285,6 +287,7 @@ class NflverseClient:
         except (httpx.TransportError, httpx.HTTPStatusError):
             if existing is None:
                 raise
+            self.stale_assets.append(f"{asset}_{season}" if season is not None else asset)
             return self._parse(self._read_cache(path, spec.fmt), spec.fmt)
         frame = self._parse(raw, spec.fmt)
         self._write_cache(path, raw, spec.fmt)

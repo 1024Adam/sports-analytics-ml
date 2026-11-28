@@ -60,6 +60,9 @@ uv run sports-ml ingest --sport hockey --offline
 uv run sports-ml ingest --sport soccer --offline
 ```
 
+### Refresh shortcut (ingest current season + retrain)
+`uv run sports-ml refresh [--sport hockey|soccer|baseball|football] [--league mlb|npb|all]` ingests the *active season only* (hockey fetches every completed game lacking a cached boxscore; other sports refresh their season-level feeds, ignoring date options) and then retrains Stage 1 + Stage 2 on all completed Silver history. It does not accept `--from-year`; run `ingest --from-year` once first. Required-source failures fail the sport (no retraining); optional-feed failures only warn; the exit code is non-zero if any sport failed.
+
 ### Step 3: Verify Silver Lakehouse Tables
 After ingestion completes, verify the 4 canonical Silver Parquet tables under `data/silver/hockey/`:
 - `games.parquet` (unique on `game_id`)

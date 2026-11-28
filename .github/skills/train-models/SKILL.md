@@ -39,6 +39,9 @@ uv run sports-ml train --sport hockey --no-include-stage2 --version v1
 uv run sports-ml train --sport soccer --no-include-stage2 --version v1
 ```
 
+### Shortcut: `sports-ml refresh`
+`uv run sports-ml refresh [--sport hockey|soccer|baseball|football]` ingests the active season and then runs the equivalent of `train --include-stage2` on all completed Silver history for each sport. Stage 2 is mandatory there: if it cannot be trained, nothing is published and the previous `latest` bundle stays loadable. Bundles (versioned and `latest`) are now staged, validated, and swapped in together, so `train` also no longer leaves a stale `stage2_model.pkl` after a Stage 1-only run.
+
 ### Step 4: Inspect Saved Bundle & `metadata.json` Fingerprint
 Read `artifacts/hockey/latest/metadata.json` and summarize for the user:
 1. **Model Version & Git Commit SHA**: `model_version`, `git_commit_sha`.
