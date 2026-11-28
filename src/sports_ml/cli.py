@@ -3084,8 +3084,9 @@ def _run_starred_predict(
     verbose: bool = False,
     show_warnings: bool = False,
     debug: bool = False,
+    today: bool = False,
 ) -> None:
-    from sports_ml.starred_cli import run_starred_command
+    from sports_ml.starred_cli import run_starred_command, run_starred_today_command
 
     settings = get_settings()
     _path, config = _load_starred()
@@ -3131,18 +3132,31 @@ def _run_starred_predict(
             console, preds, verbose=verbose, show_warnings=show_warnings
         ),
     }
-    code = run_starred_command(
-        console,
-        settings,
-        config,
-        n_games=n_games,
-        include_players=include_players,
-        offline=offline,
-        sync=sync,
-        renderers=renderers,
-        show_warnings=show_warnings,
-        debug=debug,
-    )
+    if today:
+        code = run_starred_today_command(
+            console,
+            settings,
+            config,
+            include_players=include_players,
+            offline=offline,
+            sync=sync,
+            renderers=renderers,
+            show_warnings=show_warnings,
+            debug=debug,
+        )
+    else:
+        code = run_starred_command(
+            console,
+            settings,
+            config,
+            n_games=n_games,
+            include_players=include_players,
+            offline=offline,
+            sync=sync,
+            renderers=renderers,
+            show_warnings=show_warnings,
+            debug=debug,
+        )
     if code != 0:
         raise typer.Exit(code=code)
 
@@ -3230,6 +3244,15 @@ def predict_command(
             "(see `sports-ml starred`). Exclusive with --sport/--team/--matchup/--date.",
         ),
     ] = False,
+    today: Annotated[
+        bool,
+        typer.Option(
+            "--today",
+            help="With --starred: show ALL of today's (local calendar day) starred games, "
+            "including started/finished ones (status plus the latest verified saved pregame "
+            "prediction; never a new prediction for a started game). Incompatible with --games.",
+        ),
+    ] = False,
     debug: Annotated[
         bool,
         typer.Option(
@@ -3242,7 +3265,14 @@ def predict_command(
     """Generate Stage 1 game win probabilities and optional Stage 2 player projections."""
     if target is not None and target.strip().lower() != "starred":
         raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'starred'?")
+    if today and not (starred or target is not None):
+        raise typer.BadParameter("--today is only valid with --starred (or `predict starred`).")
     if starred or target is not None:
+        if today and n_games is not None:
+            raise typer.BadParameter(
+                "--games cannot be combined with --today: --today lists every starred game "
+                "today (including both games of a doubleheader) and never truncates."
+            )
         conflicts = [
             flag
             for flag, value in (
@@ -3265,6 +3295,7 @@ def predict_command(
             verbose=verbose,
             show_warnings=show_warnings,
             debug=debug,
+            today=today,
         )
         return
     sport = sport or "hockey"

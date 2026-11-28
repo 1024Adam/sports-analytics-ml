@@ -119,9 +119,18 @@ uv run sports-ml predict --starred                  # alias: uv run sports-ml pr
 uv run sports-ml predict --starred --games 3 --include-players --offline
 uv run sports-ml predict --starred --verbose --show-warnings
 uv run sports-ml predict --starred --debug          # also stream sync/timing progress (-d works on any predict)
+uv run sports-ml predict --starred --today          # alias: predict starred --today
+uv run sports-ml predict --starred --today --include-players --offline
 ```
 Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and starred-run warnings.
 The list lives in `config/starred_teams.toml` (git-ignored; see `config/starred_teams.example.toml`; override with `SPORTS_ML_STARRED_TEAMS_FILE`). Each sport is synced once, a team that cannot be predicted prints a `SKIPPED` line (`NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS`, `SOURCE_UNAVAILABLE`) without stopping the others, and the exit code is non-zero only if every team failed. `--starred` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`.
+
+**`--starred --today` (full local-day slate).** Lists *every* game today involving a starred team across all sports, including games already underway or finished (valid only with `--starred`/`predict starred`; incompatible with `--games`, which would truncate doubleheaders).
+- *Today* is the machine's local calendar day, applied to each game's actual UTC kickoff (DST-aware, half-open `[local midnight, next local midnight)`), not to `game_date`. A game with no kickoff time is reported as `UNRELIABLE_KICKOFF` instead of being assigned to a day. Doubleheader games stay separate (baseball `event_seq`); a game between two starred teams appears once with both labels. Rows are chronological in local time.
+- **Not yet started** (kickoff in the future and state not final/postponed/cancelled): a normal pregame prediction for that exact game (honoring `--include-players`, `--verbose`, `--show-warnings`), recorded in the ledger once. Kickoff and state are re-read right before inference and again before the ledger write, so a game that starts mid-run is discarded and never recorded as a pregame prediction.
+- **Started, finished, postponed, cancelled or ambiguous**: status only, never a new prediction. The latest ledger row recorded strictly before kickoff is shown, labelled `saved <timestamp> (historical)`, but only if it can be verified (matched by real event ID, plus league/`event_seq` for baseball; placeholder `-1` IDs are never treated as IDs, and a date/teams match is used only when unambiguous). Otherwise it prints `no verified pregame prediction`. Soccer's ledger de-duplicates per match, so an earlier pregame row may already have been overwritten.
+- **Player projections** for started games are shown only if actually stored and verifiably tied to the saved row (football's player ledger); otherwise the output says they are unavailable.
+- **Outcomes**: a day with no starred games is a successful empty result. Status-only games are not failures. A missing model or schedule for a game that needs a prediction is shown as `SKIPPED` and the exit code is non-zero only if errors occurred and no prediction could be produced. A failed live sync always prints a warning that cached schedules may be incomplete (also when no games are found); `--offline` uses cached Silver schedules, which can be stale.
 
 ### 3. Developer & Audit Commands
 ```bash

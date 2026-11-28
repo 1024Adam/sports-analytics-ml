@@ -91,7 +91,9 @@ uv run sports-ml starred list
 uv run sports-ml predict --starred                           # alias: predict starred
 uv run sports-ml predict --starred --games 3 --include-players --offline
 uv run sports-ml predict --starred --debug                   # stream sync/timing progress (-d on any predict)
+uv run sports-ml predict --starred --today                   # every starred game on the local calendar day
 ```
+- `--today` (only with `--starred`; rejects `--games`) shows all of today's starred games, including started/finished ones. Unstarted games get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No starred games today is a successful empty result.
 - Entries are keyed by `(sport, league, team)` and stored in `config/starred_teams.toml` (git-ignored; `SPORTS_ML_STARRED_TEAMS_FILE` overrides the path). An empty list prints a hint and exits 0.
 - `--starred` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
 - Output: one chronological overview (kickoff in the local timezone, sport/league per row), then each sport's usual Stage 1 / Stage 2 tables. Predictions are produced by the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
