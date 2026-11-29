@@ -188,7 +188,10 @@ sports-analytics-ml/
 ├── src/
 │   └── sports_ml/
 │       ├── __init__.py
-│       ├── cli.py                   # Typer/Click CLI (`sports-ml ingest|features|train|refresh|backtest|predict|score-predictions|check-sources|compact-cache`)
+│       ├── cli/                     # Typer CLI package
+│       │   ├── __init__.py          # Root `sports-ml` app (`ingest|features|train|refresh|backtest|predict|score-predictions|check-sources|compact-cache`)
+│       │   ├── starred.py           # `sports-ml starred add|remove|list` + `predict --starred` runner
+│       │   └── starred_adapters.py  # Starred-teams adapters over the existing predictors + rendering
 │       ├── refresh.py               # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
 │       ├── core/                    # SPORT-AGNOSTIC ML ENGINE
@@ -204,7 +207,6 @@ sports-analytics-ml/
 │       │   ├── evaluation.py        # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
 │       │   ├── registry.py          # Artifact serialization, metadata & model registry
 │       │   └── starred.py           # Starred-teams store (TOML, atomic), TeamResolver registry, orchestrator
-│       ├── starred_cli.py       # Starred-teams adapters over the existing predictors + rendering
 │       └── sports/
 │           ├── football/            # NFL FOOTBALL PLUGIN (Phase 6)
 │           │   ├── adapter.py       # FootballAdapter implementing SportAdapter

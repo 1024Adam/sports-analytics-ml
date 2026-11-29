@@ -51,7 +51,7 @@ src/sports_ml/sports/<sport>/
 
 ## 3. Onboarding Checklist
 1. **Documentation First**: Create `docs/<sport>-data-and-features.md` defining Silver Parquet schemas, Shrinkage constants $k$, and Stage 1 / Stage 2 targets.
-2. **Implement `SportAdapter`**: Register the new sport slug (`--sport baseball` or `--sport golf`) in `src/sports_ml/cli.py`.
+2. **Implement `SportAdapter`**: Register the new sport slug (`--sport baseball` or `--sport golf`) in `src/sports_ml/cli/__init__.py`.
 3. **Mandatory Offline Tests (`tests/sports/<sport>/`)**:
    - Future-Mutation Anti-Leakage test (including MLB doubleheader Game 1 $\rightarrow$ Game 2 or PGA Round $r \rightarrow r+1$).
    - Stage 1 probability sum-to-one test ($\sum P = 1.0$ per game or across tournament field).

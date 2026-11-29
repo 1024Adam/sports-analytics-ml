@@ -1,4 +1,4 @@
-"""CLI glue for starred teams: per-sport adapters over the existing predictors, and rendering.
+"""CLI glue for starred teams (used by `sports_ml.cli.starred`): per-sport adapters and rendering.
 
 Each adapter calls the exact plugin entry point behind `predict --sport X --team Y --games N`
 (`predict_team_next_games` with the same arguments and ledger append), so starred predictions are

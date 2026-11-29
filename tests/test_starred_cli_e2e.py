@@ -436,14 +436,14 @@ def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _freeze(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
-    from sports_ml import starred_cli
+    from sports_ml.cli import starred_adapters
 
-    monkeypatch.setattr(starred_cli, "utc_now", lambda: now)
+    monkeypatch.setattr(starred_adapters, "utc_now", lambda: now)
 
 
 def _next_event(world: Path, sport: str, team: str) -> Any:
+    from sports_ml.cli.starred_adapters import build_starred_adapters
     from sports_ml.config import get_settings
-    from sports_ml.starred_cli import build_starred_adapters
 
     adapters = build_starred_adapters(get_settings(), include_players=False, offline=True, sync={})
     list_events = adapters[sport].list_events
