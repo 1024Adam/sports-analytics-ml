@@ -7,6 +7,7 @@ Parses team match logs (`npxgf`, `npxga`, `xgf`, `xga`, `ppda`, `opp_ppda`,
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
@@ -308,7 +309,15 @@ class UnderstatClient:
         ) as client:
             resp = client.get(url)
             resp.raise_for_status()
-            return dict(resp.json())
+            try:
+                return dict(resp.json())
+            except json.JSONDecodeError as exc:
+                content_type = resp.headers.get("content-type", "unknown")
+                raise ValueError(
+                    f"Understat returned invalid JSON from {url} "
+                    f"(HTTP {resp.status_code}, Content-Type: {content_type}); "
+                    "the upstream service may be unavailable."
+                ) from exc
 
     def fetch_season_team_matches(
         self,

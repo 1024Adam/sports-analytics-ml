@@ -18,27 +18,17 @@ whatever the Gold builder recorded strictly pre-game.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Final
 
 import polars as pl
 
-from sports_ml.config import Settings, get_settings
+from sports_ml.config import Settings
+from sports_ml.core.predictor import BaseMatchupPredictor, split_away_home
 from sports_ml.core.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.football.constants import normalize_football_team
-from sports_ml.sports.football.features.environment import build_environment_features
-from sports_ml.sports.football.features.pipeline import (
-    build_football_stage1_features,
-    load_football_game_weather,
-    strip_forbidden_columns,
-)
-from sports_ml.sports.football.features.player import build_football_stage2_features
-from sports_ml.sports.football.ingestion.lineups import (
-    FootballStartingQBResolver,
-    ResolvedStartingQB,
-)
+from sports_ml.sports.football.features.pipeline import build_football_stage1_features
+from sports_ml.sports.football.ingestion.lineups import ResolvedStartingQB
 from sports_ml.sports.football.models.predictor_ledger import (
     PLAYER_LEDGER_NAME,
     TEAM_LEDGER_NAME,
@@ -46,6 +36,30 @@ from sports_ml.sports.football.models.predictor_ledger import (
     append_prediction_ledger,
     score_football_prediction_ledger,
 )
+from sports_ml.sports.football.models.predictor_qb import (
+    CONFIRMED_SOURCES as CONFIRMED_SOURCES,
+)
+from sports_ml.sports.football.models.predictor_qb import (
+    PROBABLE_QB_MIN_P as PROBABLE_QB_MIN_P,
+)
+from sports_ml.sports.football.models.predictor_qb import qb_card, resolve_starters
+from sports_ml.sports.football.models.predictor_silver import SilverBundle, load_silver
+from sports_ml.sports.football.models.predictor_stage2 import (
+    EARLY_SEASON_GAMES as EARLY_SEASON_GAMES,
+)
+from sports_ml.sports.football.models.predictor_stage2 import (
+    KEY_CARRY_SHARE as KEY_CARRY_SHARE,
+)
+from sports_ml.sports.football.models.predictor_stage2 import (
+    KEY_PASS_SHARE as KEY_PASS_SHARE,
+)
+from sports_ml.sports.football.models.predictor_stage2 import (
+    KEY_TARGET_SHARE as KEY_TARGET_SHARE,
+)
+from sports_ml.sports.football.models.predictor_stage2 import (
+    OUT_P_ACTIVE as OUT_P_ACTIVE,
+)
+from sports_ml.sports.football.models.predictor_stage2 import build_warnings, stage2_projection
 from sports_ml.sports.football.models.predictor_types import (
     FootballMatchupPrediction,
     FootballPlayerMatchupProjections,
@@ -54,40 +68,14 @@ from sports_ml.sports.football.models.predictor_types import (
 from sports_ml.sports.football.models.stage1_game import Stage1FootballGameModel
 from sports_ml.sports.football.models.stage2_player import Stage2FootballPlayerModel
 
-CONFIRMED_SOURCES: Final[frozenset[str]] = frozenset({"confirmed_starter", "depth_chart+inactives"})
-PROBABLE_QB_MIN_P: Final[float] = 0.80
-EARLY_SEASON_GAMES: Final[int] = 4
-OUT_P_ACTIVE: Final[float] = 0.5
-KEY_TARGET_SHARE: Final[float] = 0.12
-KEY_CARRY_SHARE: Final[float] = 0.30
-KEY_PASS_SHARE: Final[float] = 0.50
-
-
-@dataclass
-class _SilverBundle:
-    games: pl.DataFrame
-    team_logs: pl.DataFrame
-    qb_logs: pl.DataFrame
-    player_logs: pl.DataFrame | None
-    availability: pl.DataFrame | None
-    draft_picks: pl.DataFrame | None
-    names: dict[int, str]
-    incumbents: dict[str, int]
-    snap_logs: pl.DataFrame | None
-    weather: pl.DataFrame
-    micro_logs: pl.DataFrame | None
-    player_micro: pl.DataFrame | None
-
-
-def _read_optional(path: Path) -> pl.DataFrame | None:
-    return pl.read_parquet(path) if path.exists() else None
-
 
 def _utc_now() -> datetime:
     return datetime.now(tz=UTC)
 
 
-class FootballMatchupPredictor:
+class FootballMatchupPredictor(
+    BaseMatchupPredictor[Stage1FootballGameModel, Stage2FootballPlayerModel]
+):
     """Two-stage inference service for NFL matchups."""
 
     def __init__(
@@ -99,17 +87,19 @@ class FootballMatchupPredictor:
         settings: Settings | None = None,
         as_of_time_utc: datetime | None = None,
     ) -> None:
-        self.metadata = metadata
-        self.stage1_model = stage1_model
-        self.stage2_model = stage2_model
-        self.settings = settings or get_settings()
+        super().__init__(
+            metadata=metadata,
+            stage1_model=stage1_model,
+            stage2_model=stage2_model,
+            settings=settings,
+        )
         self.as_of_time_utc = as_of_time_utc
-        self._silver: _SilverBundle | None = None
+        self._silver: SilverBundle | None = None
         self._gold: pl.DataFrame | None = None
         self._resolved: dict[tuple[int, str], ResolvedStartingQB] = {}
 
     @classmethod
-    def from_artifacts(
+    def from_artifacts(  # type: ignore[override]  # narrows the base's `**init_kwargs`
         cls,
         artifact_dir: str | Path,
         *,
@@ -117,88 +107,16 @@ class FootballMatchupPredictor:
         as_of_time_utc: datetime | None = None,
     ) -> FootballMatchupPredictor:
         """Load a fingerprinted football bundle from `artifact_dir`."""
-        bundle = ModelRegistry.load_bundle(artifact_dir)
-        resolved_settings = settings or get_settings(root_dir=bundle.bundle_dir.parents[2])
-        return cls(
-            metadata=bundle.metadata,
-            stage1_model=bundle.stage1_model,
-            stage2_model=bundle.stage2_model,
-            settings=resolved_settings,
-            as_of_time_utc=as_of_time_utc,
+        return super().from_artifacts(
+            artifact_dir, settings=settings, as_of_time_utc=as_of_time_utc
         )
 
     # ------------------------------------------------------------------ data
 
-    def _load_silver(self) -> _SilverBundle:
-        if self._silver is not None:
-            return self._silver
-        silver = self.settings.paths.silver_dir / "football"
-        games_path = silver / "games.parquet"
-        if not games_path.exists():
-            raise FileNotFoundError(
-                f"No Silver football games found at '{games_path}'. "
-                "Run 'sports-ml ingest --sport football --league nfl' first."
-            )
-        games = pl.read_parquet(games_path)
-        team_logs = _read_optional(silver / "team_game_logs.parquet")
-        qb_logs = _read_optional(silver / "qb_game_logs.parquet")
-        if team_logs is None or qb_logs is None:
-            raise FileNotFoundError("Silver team/QB game logs are missing; re-run ingestion.")
-        player_logs = _read_optional(silver / "player_game_logs.parquet")
-        names: dict[int, str] = {}
-        if player_logs is not None and not player_logs.is_empty():
-            for r in (
-                player_logs.filter(pl.col("player_id").is_not_null())
-                .select("player_id", "player_name")
-                .unique(subset=["player_id"], keep="last")
-                .iter_rows(named=True)
-            ):
-                names[int(r["player_id"])] = str(r["player_name"] or "")
-        latest = (
-            qb_logs.join(
-                games.filter(pl.col("game_state") == "FINAL").select("game_id", "start_time_utc"),
-                on="game_id",
-            )
-            .sort("start_time_utc", "dropbacks")
-            .group_by("team", maintain_order=True)
-            .last()
-        )
-        incumbents = {str(r["team"]): int(r["qb_id"]) for r in latest.iter_rows(named=True)}
-        draft_path = self.settings.paths.raw_dir / "football" / "nflverse" / "draft_picks.parquet"
-        self._silver = _SilverBundle(
-            games=games,
-            team_logs=team_logs,
-            qb_logs=qb_logs,
-            player_logs=player_logs,
-            availability=_read_optional(silver / "team_week_availability.parquet"),
-            draft_picks=_read_optional(draft_path),
-            names=names,
-            incumbents=incumbents,
-            snap_logs=_read_optional(silver / "snap_game_logs.parquet"),
-            weather=load_football_game_weather(self.settings, games),
-            micro_logs=_read_optional(silver / "team_pbp_micro_logs.parquet"),
-            player_micro=_read_optional(silver / "player_pbp_micro_logs.parquet"),
-        )
+    def _load_silver(self) -> SilverBundle:
+        if self._silver is None:
+            self._silver = load_silver(self.settings)
         return self._silver
-
-    def _resolve_starters(self, silver: _SilverBundle) -> pl.DataFrame | None:
-        """Tier 1 -> Tier 2 starter for every not-yet-final team-game (injected into Gold)."""
-        if silver.availability is None or silver.availability.is_empty():
-            return None
-        resolver = FootballStartingQBResolver(silver.availability, silver.games)
-        as_of = self.as_of_time_utc or _utc_now()
-        rows: list[dict[str, object]] = []
-        pending = silver.games.filter(pl.col("game_state") != "FINAL")
-        for g in pending.iter_rows(named=True):
-            gid = int(g["game_id"])
-            for team in (str(g["home_team"]), str(g["away_team"])):
-                res = resolver.resolve_tier1(gid, team, as_of)
-                self._resolved[(gid, team)] = res
-                if res.starter_id is not None:
-                    rows.append({"game_id": gid, "team": team, "qb_id": res.starter_id})
-        if not rows:
-            return None
-        return pl.DataFrame(rows, schema={"game_id": pl.Int64, "team": pl.Utf8, "qb_id": pl.Int64})
 
     def gold_features(self) -> pl.DataFrame:
         """Stage 1 Gold matrix rebuilt from Silver (with resolver starters for upcoming games)."""
@@ -212,7 +130,9 @@ class FootballMatchupPredictor:
             player_logs=silver.player_logs,
             availability=silver.availability,
             draft_picks=silver.draft_picks,
-            starting_qbs=self._resolve_starters(silver),
+            starting_qbs=resolve_starters(
+                silver, self._resolved, self.as_of_time_utc or _utc_now()
+            ),
             snap_logs=silver.snap_logs,
             weather=silver.weather,
             as_of_time_utc=self.as_of_time_utc,
@@ -220,184 +140,6 @@ class FootballMatchupPredictor:
         )
         ModelRegistry.validate_features(self._gold, self.metadata, stage=1)
         return self._gold
-
-    # ------------------------------------------------------------- QB and flags
-
-    def _qb_card(self, row: dict[str, object], side: str, silver: _SilverBundle) -> FootballQBCard:
-        team = str(row[f"{side}_team"])
-        gid = int(row["game_id"])  # type: ignore[call-overload]
-        final = str(row["game_state"]).upper() == "FINAL"
-        res = self._resolved.get((gid, team))
-        game = silver.games.filter(pl.col("game_id") == gid)
-        qb_id: int | None = res.starter_id if res is not None else None
-        if qb_id is None and not game.is_empty():
-            raw = game[f"{side}_qb_id"][0]
-            qb_id = int(raw) if raw is not None else None
-        if qb_id is None:
-            qb_id = silver.incumbents.get(team)
-        p_starts: float | None = None
-        if res is not None:
-            for cand in res.candidates:
-                if cand.qb_id == qb_id:
-                    p_starts = cand.p_starts
-        imputed = bool(row.get(f"{side}_qb_is_imputed"))
-        if final:
-            status, p_starts = "CONFIRMED_QB", 1.0
-        elif res is not None and res.source in CONFIRMED_SOURCES:
-            status = "CONFIRMED_QB"
-        elif res is not None and res.starter_id is not None:
-            ok = (p_starts or 0.0) >= PROBABLE_QB_MIN_P
-            status = "PROBABLE_QB" if ok else "QB_UNCERTAIN"
-        else:
-            status = "QB_UNCERTAIN" if imputed else "PROBABLE_QB"
-        qb_value_raw = row.get(f"{side}_qb_value")
-        return FootballQBCard(
-            team=team,
-            qb_id=qb_id,
-            qb_name=silver.names.get(qb_id) if qb_id is not None else None,
-            status=status,
-            p_starts=p_starts,
-            source=res.source if res is not None else ("actual" if final else "incumbent"),
-            is_backup=bool(row.get(f"{side}_qb_is_backup")),
-            is_debut=bool(row.get(f"{side}_qb_is_rookie_or_debut"))
-            or int(row.get(f"{side}_qb_games_with_team") or 0) == 0,  # type: ignore[call-overload]
-            qb_value=None if qb_value_raw is None else float(qb_value_raw),  # type: ignore[arg-type]
-        )
-
-    @staticmethod
-    def _warnings(
-        row: dict[str, object],
-        cards: tuple[FootballQBCard, FootballQBCard],
-        *,
-        include_players: bool,
-        player_rows_available: bool,
-        key_player_out: bool,
-    ) -> list[str]:
-        out: list[str] = []
-        statuses = {c.status for c in cards}
-        for code in ("QB_UNCERTAIN", "PROBABLE_QB", "CONFIRMED_QB"):
-            if code in statuses:
-                out.append(code)
-                break
-        if any(c.is_backup for c in cards):
-            out.append("BACKUP_QB")
-        early = min(
-            int(row.get("home_games_played_pre") or 0),  # type: ignore[call-overload]
-            int(row.get("away_games_played_pre") or 0),  # type: ignore[call-overload]
-        )
-        if early < EARLY_SEASON_GAMES:
-            out.append("EARLY_SEASON_SHRINKAGE")
-        if any(c.is_debut for c in cards):
-            out.append("DEBUT_OR_NEW_QB_PRIOR")
-        if bool(row.get("is_neutral_site")) or bool(row.get("is_international")):
-            out.append("NEUTRAL_OR_INTERNATIONAL_SITE")
-        if key_player_out:
-            out.append("KEY_OFFENSIVE_PLAYER_OUT")
-        if include_players and not player_rows_available:
-            out.append("STAGE1_ONLY_NO_PLAYER_DATA")
-        return out
-
-    # ------------------------------------------------------------------ Stage 2
-
-    def _stage2_projection(
-        self, gold: pl.DataFrame, preds: pl.DataFrame, game_ids: list[int]
-    ) -> tuple[pl.DataFrame | None, set[tuple[int, str]]]:
-        silver = self._load_silver()
-        model = self.stage2_model
-        if (
-            model is None
-            or not model.is_fitted
-            or silver.player_logs is None
-            or silver.player_logs.is_empty()
-        ):
-            return None, set()
-        # Dropping the target games' realized participants makes them behave as upcoming games.
-        logs = silver.player_logs.filter(~pl.col("game_id").is_in(game_ids))
-        rows = build_football_stage2_features(
-            silver.games,
-            logs,
-            silver.team_logs,
-            availability=silver.availability,
-            draft_picks=silver.draft_picks,
-            stage1_df=gold,
-            as_of_time_utc=self.as_of_time_utc,
-            starting_qbs=self._starting_qb_frame(game_ids),
-            player_micro=silver.player_micro,
-            environment=build_environment_features(
-                strip_forbidden_columns(silver.games), silver.weather
-            ),
-        ).filter(pl.col("game_id").is_in(game_ids))
-        if rows.is_empty():
-            return None, set()
-
-        key_out = {
-            (int(r["game_id"]), str(r["team"]))
-            for r in rows.filter(
-                (pl.col("p_active") < OUT_P_ACTIVE)
-                & (
-                    (pl.col("target_share") >= KEY_TARGET_SHARE)
-                    | (pl.col("carry_share") >= KEY_CARRY_SHARE)
-                    | ((pl.col("position") == "QB") & (pl.col("pass_att_share") >= KEY_PASS_SHARE))
-                )
-            ).iter_rows(named=True)
-        }
-        rows = self._apply_qb_start_probabilities(rows)
-        proj = model.predict(rows, preds).with_columns(
-            pl.when(pl.col("player_name").fill_null("") == "")
-            .then(
-                pl.col("player_id").map_elements(
-                    lambda pid: silver.names.get(int(pid)) or f"Player {int(pid)}",
-                    return_dtype=pl.Utf8,
-                )
-            )
-            .otherwise(pl.col("player_name"))
-            .alias("player_name")
-        )
-        return proj, key_out
-
-    def _starting_qb_frame(self, game_ids: list[int]) -> pl.DataFrame | None:
-        wanted = set(game_ids)
-        rows = [
-            {"game_id": gid, "team": team, "qb_id": cand.qb_id}
-            for (gid, team), res in self._resolved.items()
-            if gid in wanted
-            for cand in res.candidates
-        ]
-        if not rows:
-            return None
-        return pl.DataFrame(rows, schema={"game_id": pl.Int64, "team": pl.Utf8, "qb_id": pl.Int64})
-
-    def _apply_qb_start_probabilities(self, rows: pl.DataFrame) -> pl.DataFrame:
-        """Scale each QB row's `p_active` by the resolver's `P(starts)` for that team-game."""
-        probs: dict[tuple[int, str, int], float] = {}
-        for (gid, team), res in self._resolved.items():
-            for cand in res.candidates:
-                probs[(gid, team, cand.qb_id)] = cand.p_starts
-        if not probs:
-            return rows
-        qb_ids_in_frame: dict[tuple[int, str], set[int]] = {}
-        for r in rows.filter(pl.col("position") == "QB").iter_rows(named=True):
-            qb_ids_in_frame.setdefault((int(r["game_id"]), str(r["team"])), set()).add(
-                int(r["player_id"])
-            )
-        gid_col, team_col, pid_col, pos_col, act_col = (
-            rows["game_id"].to_list(),
-            rows["team"].to_list(),
-            rows["player_id"].to_list(),
-            rows["position"].to_list(),
-            rows["p_active"].to_list(),
-        )
-        adjusted = list(act_col)
-        for i, (gid, team, pid, pos) in enumerate(
-            zip(gid_col, team_col, pid_col, pos_col, strict=True)
-        ):
-            if pos != "QB":
-                continue
-            known = qb_ids_in_frame.get((int(gid), str(team)), set())
-            if not any((int(gid), str(team), q) in probs for q in known):
-                continue
-            adjusted[i] = float(act_col[i]) * probs.get((int(gid), str(team), int(pid)), 0.0)
-        return rows.with_columns(pl.Series("p_active", adjusted, dtype=pl.Float64))
 
     # --------------------------------------------------------------- prediction
 
@@ -422,7 +164,15 @@ class FootballMatchupPredictor:
         proj: pl.DataFrame | None = None
         key_out: set[tuple[int, str]] = set()
         if include_players:
-            proj, key_out = self._stage2_projection(gold, preds, ids)
+            proj, key_out = stage2_projection(
+                self.stage2_model,
+                silver,
+                self._resolved,
+                gold=gold,
+                preds=preds,
+                game_ids=ids,
+                as_of_time_utc=self.as_of_time_utc,
+            )
 
         market_by_game = {
             int(r["game_id"]): r
@@ -456,7 +206,10 @@ class FootballMatchupPredictor:
         for row in merged.iter_rows(named=True):
             gid = int(row["game_id"])
             home, away = str(row["home_team"]), str(row["away_team"])
-            cards = (self._qb_card(row, "home", silver), self._qb_card(row, "away", silver))
+            cards = (
+                qb_card(row, "home", silver, self._resolved),
+                qb_card(row, "away", silver, self._resolved),
+            )
             players: FootballPlayerMatchupProjections | None = None
             if proj is not None:
                 game_proj = proj.filter(pl.col("game_id") == gid)
@@ -465,7 +218,7 @@ class FootballMatchupPredictor:
                     away=game_proj.filter(pl.col("team") == away),
                 )
             has_rows = players is not None and (not players.home.is_empty())
-            warnings = self._warnings(
+            warnings = build_warnings(
                 row,
                 cards,
                 include_players=include_players,
@@ -622,9 +375,7 @@ class FootballMatchupPredictor:
 
 def parse_matchup(raw: str) -> tuple[str, str]:
     """Parse `AWAY@HOME` into normalized `(away, home)` team codes."""
-    if "@" not in raw:
-        raise ValueError(f"Invalid matchup format '{raw}'. Expected 'AWAY@HOME' (e.g., KC@BUF).")
-    away, home = raw.split("@", maxsplit=1)
+    away, home = split_away_home(raw, example="e.g., KC@BUF")
     return normalize_football_team(away.strip()), normalize_football_team(home.strip())
 
 

@@ -10,6 +10,7 @@ from sports_ml.core.evaluation import (
     MulticlassBenchmarkReport,
     compare_multiclass_against_baselines,
 )
+from sports_ml.core.predictor import coalesce_right_columns
 
 
 def score_soccer_prediction_ledger(settings: Settings) -> MulticlassBenchmarkReport:
@@ -46,20 +47,17 @@ def score_soccer_prediction_ledger(settings: Settings) -> MulticlassBenchmarkRep
     if joined.is_empty():
         raise ValueError("No completed FINAL matches matched the soccer prediction ledger yet.")
 
-    for m_col in (
-        "market_prob_home",
-        "market_prob_draw",
-        "market_prob_away",
-        "market_home_decimal_odds",
-        "market_draw_decimal_odds",
-        "market_away_decimal_odds",
-    ):
-        right_col = f"{m_col}_right"
-        if right_col in joined.columns:
-            joined = joined.with_columns(
-                pl.coalesce([pl.col(m_col), pl.col(right_col)]).alias(m_col)
-            ).drop(right_col)
-
+    joined = coalesce_right_columns(
+        joined,
+        (
+            "market_prob_home",
+            "market_prob_draw",
+            "market_prob_away",
+            "market_home_decimal_odds",
+            "market_draw_decimal_odds",
+            "market_away_decimal_odds",
+        ),
+    )
     model_probs = np.column_stack(
         [
             joined["home_win_prob"].to_numpy(),

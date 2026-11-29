@@ -437,7 +437,7 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
      4. `mypy src tests` (static type checking)
      5. `pytest --cov=sports_ml` (unit, schema, and anti-leakage test suite)
 2. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
-   Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources --sport hockey`, verifying live reachability and schema contracts across the Official NHL Web API (`/v1/schedule/now`, `/v1/roster/{TEAM}/current`), MoneyPuck game-by-game CSVs, and DailyFaceoff `__NEXT_DATA__` JSON without coupling PR checks to third-party uptime.
+   Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources` for hockey and soccer, verifying live reachability and schema contracts without coupling PR checks to third-party uptime. Both sports are checked even if one fails; the workflow still fails for any unhealthy source. Upstream outages or access restrictions (such as an Understat maintenance page or a DailyFaceoff HTTP 403) require the provider to restore access.
 
 ---
 

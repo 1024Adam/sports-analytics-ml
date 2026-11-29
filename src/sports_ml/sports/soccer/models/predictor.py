@@ -17,15 +17,11 @@ from typing import Any
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
-from sports_ml.config import Settings, get_settings
+from sports_ml.config import Settings
 from sports_ml.core.cache import resolve_cache_read_path
+from sports_ml.core.predictor import ScheduleMatchupPredictor, ScheduleSpec, append_ledger_row
 from sports_ml.core.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.soccer.constants import normalize_soccer_club
-from sports_ml.sports.soccer.features.goalkeeper import (
-    GK_SHRINKAGE_K,
-    resolve_team_starting_gk_features,
-)
-from sports_ml.sports.soccer.features.team import SOCCER_TEAM_SHRINKAGE_K
 from sports_ml.sports.soccer.ingestion.fpl_api import (
     FPLAPIClient,
     parse_bootstrap_squad_df,
@@ -34,13 +30,16 @@ from sports_ml.sports.soccer.ingestion.lineups import (
     ResolvedSoccerTeamLineup,
     SoccerPreMatchLineupResolver,
 )
-from sports_ml.sports.soccer.ingestion.odds import fetch_espn_epl_date_odds
 from sports_ml.sports.soccer.models.gold_features import build_and_persist_soccer_gold_features
 from sports_ml.sports.soccer.models.ledger_scoring import score_soccer_prediction_ledger
 from sports_ml.sports.soccer.models.matchup_row import synthesize_matchup_row_if_missing
 from sports_ml.sports.soccer.models.player_projections import (
     SoccerPlayerMatchupProjections,
     project_players,
+)
+from sports_ml.sports.soccer.models.predictor_inputs import (
+    collect_confidence_warnings,
+    resolve_matchup_market_odds,
 )
 from sports_ml.sports.soccer.models.stage1_match import Stage1SoccerMatchModel
 from sports_ml.sports.soccer.models.stage2_player import Stage2SoccerPlayerModel
@@ -82,8 +81,21 @@ class SoccerMatchupPrediction(BaseModel):
     player_projections: SoccerPlayerMatchupProjections | None = None
 
 
-class SoccerMatchupPredictor:
+class SoccerMatchupPredictor(
+    ScheduleMatchupPredictor[
+        Stage1SoccerMatchModel, Stage2SoccerPlayerModel, SoccerMatchupPrediction
+    ]
+):
     """Unified two-stage inference service for EPL soccer matchups."""
+
+    schedule = ScheduleSpec(
+        sport="soccer",
+        table="matches.parquet",
+        noun="matches",
+        date_col="match_date",
+        sort_cols=("match_date", "start_time_utc", "match_id"),
+        ingest_hint="Run 'sports-ml ingest --sport soccer' first.",
+    )
 
     def __init__(
         self,
@@ -93,28 +105,13 @@ class SoccerMatchupPredictor:
         stage2_model: Stage2SoccerPlayerModel | None = None,
         settings: Settings | None = None,
     ) -> None:
-        self.metadata = metadata
-        self.stage1_model = stage1_model
-        self.stage2_model = stage2_model
-        self.settings = settings or get_settings()
-        self._live_odds_cache: dict[date, pl.DataFrame] = {}
-
-    @classmethod
-    def from_artifacts(
-        cls,
-        artifact_dir: str | Path,
-        *,
-        settings: Settings | None = None,
-    ) -> SoccerMatchupPredictor:
-        """Load a fingerprinted EPL model bundle from `artifact_dir`."""
-        bundle = ModelRegistry.load_bundle(artifact_dir)
-        resolved_settings = settings or get_settings(root_dir=bundle.bundle_dir.parents[2])
-        return cls(
-            metadata=bundle.metadata,
-            stage1_model=bundle.stage1_model,
-            stage2_model=bundle.stage2_model,
-            settings=resolved_settings,
+        super().__init__(
+            metadata=metadata,
+            stage1_model=stage1_model,
+            stage2_model=stage2_model,
+            settings=settings,
         )
+        self._live_odds_cache: dict[date, pl.DataFrame] = {}
 
     def _load_cached_squad_df(self) -> pl.DataFrame | None:
         bootstrap_cache = resolve_cache_read_path(
@@ -128,88 +125,6 @@ class SoccerMatchupPredictor:
             return parse_bootstrap_squad_df(bootstrap)
         except Exception:
             return None
-
-    def _collect_confidence_warnings(
-        self,
-        team_feat_df: pl.DataFrame,
-        gk_feat_df: pl.DataFrame,
-        squad_df: pl.DataFrame | None,
-        home_code: str,
-        away_code: str,
-        home_lineup_status: str,
-        away_lineup_status: str,
-        home_doubtful_ids: list[int],
-        away_doubtful_ids: list[int],
-    ) -> tuple[list[str], str | None, bool]:
-        warnings: list[str] = []
-        latest_date_str: str | None = None
-        has_understat = True
-
-        if not team_feat_df.is_empty():
-            date_col = "match_date" if "match_date" in team_feat_df.columns else "game_date"
-            max_d = team_feat_df[date_col].max()
-            if max_d is not None:
-                latest_date_str = str(max_d)[:10]
-
-            for t_code in (home_code, away_code):
-                t_rows = team_feat_df.filter(pl.col("team") == t_code)
-                if not t_rows.is_empty():
-                    last_row = t_rows.row(-1, named=True)
-                    if not bool(last_row.get("has_understat_xg", True)):
-                        has_understat = False
-                        warnings.append(
-                            f"{t_code}: Understat xG/PPDA not yet published for most recent match "
-                            "(using shot-based fallback)."
-                        )
-                    if bool(last_row.get("is_promoted_team", False)):
-                        warnings.append(
-                            f"{t_code}: Promoted EFL Championship club prior applied "
-                            "(promoted_team_rating=1390.0)."
-                        )
-                    prior_n = int(last_row.get("team_prior_matches_n", 0))
-                    if prior_n < SOCCER_TEAM_SHRINKAGE_K:
-                        warnings.append(
-                            f"{t_code}: Early-season team sample "
-                            f"(n={prior_n} < k={int(SOCCER_TEAM_SHRINKAGE_K)}); "
-                            "Bayesian prior shrinkage active."
-                        )
-
-        if home_lineup_status != "CONFIRMED_OFFICIAL_XI":
-            warnings.append(
-                f"{home_code}: Starting XI not yet officially confirmed ({home_lineup_status})."
-            )
-        if away_lineup_status != "CONFIRMED_OFFICIAL_XI":
-            warnings.append(
-                f"{away_code}: Starting XI not yet officially confirmed ({away_lineup_status})."
-            )
-
-        if squad_df is not None and not squad_df.is_empty():
-            for t_code, d_ids in ((home_code, home_doubtful_ids), (away_code, away_doubtful_ids)):
-                if d_ids:
-                    d_names = (
-                        squad_df.filter(pl.col("player_id").is_in(d_ids))["web_name"].to_list()
-                        if "web_name" in squad_df.columns
-                        else [str(i) for i in d_ids]
-                    )
-                    warnings.append(
-                        f"{t_code}: Doubtful squad players (<100% chance of playing): "
-                        f"{', '.join(d_names[:4])}."
-                    )
-
-        if not gk_feat_df.is_empty():
-            starters = resolve_team_starting_gk_features(gk_feat_df)
-            for t_code in (home_code, away_code):
-                g_rows = starters.filter(pl.col("team") == t_code)
-                if not g_rows.is_empty():
-                    last_g = g_rows.row(-1, named=True)
-                    g_n = int(last_g.get("gk_prior_matches_n", 0))
-                    if g_n < GK_SHRINKAGE_K:
-                        warnings.append(
-                            f"{t_code}: Starting GK has low sample size "
-                            f"(n={g_n} < k={int(GK_SHRINKAGE_K)}); shrunk toward league mean."
-                        )
-
-        return warnings, latest_date_str, has_understat
 
     def _append_to_prediction_ledger(self, pred: SoccerMatchupPrediction) -> Path:
         ledger_dir = self.settings.paths.predictions_dir
@@ -241,78 +156,13 @@ class SoccerMatchupPredictor:
                 "included_stage2": [pred.player_projections is not None],
             }
         )
-        if ledger_path.exists():
-            existing = pl.read_parquet(ledger_path)
-            combined = pl.concat([existing, new_row], how="diagonal_relaxed").unique(
-                subset=["match_date", "home_team", "away_team", "model_version"],
-                keep="last",
-            )
-        else:
-            combined = new_row
-        combined.write_parquet(ledger_path, compression="zstd")
+        append_ledger_row(
+            ledger_path,
+            new_row,
+            how="diagonal_relaxed",
+            dedupe_subset=["match_date", "home_team", "away_team", "model_version"],
+        )
         return ledger_path
-
-    def _resolve_matchup_market_odds(
-        self,
-        p_row: dict[str, object],
-        home_code: str,
-        away_code: str,
-        match_date: date,
-        *,
-        offline: bool = False,
-    ) -> tuple[float | None, float | None, float | None, float | None, float | None, float | None]:
-        """Resolve evaluation-only de-vigged `1X2` market probabilities and decimal odds."""
-        raw_ph = p_row.get("market_prob_home")
-        raw_pd = p_row.get("market_prob_draw")
-        raw_pa = p_row.get("market_prob_away")
-        raw_dh = p_row.get("market_home_decimal_odds")
-        raw_dd = p_row.get("market_draw_decimal_odds")
-        raw_da = p_row.get("market_away_decimal_odds")
-        if (
-            isinstance(raw_ph, (int, float))
-            and isinstance(raw_pd, (int, float))
-            and isinstance(raw_pa, (int, float))
-        ):
-            return (
-                float(raw_ph),
-                float(raw_pd),
-                float(raw_pa),
-                float(raw_dh) if isinstance(raw_dh, (int, float)) else None,
-                float(raw_dd) if isinstance(raw_dd, (int, float)) else None,
-                float(raw_da) if isinstance(raw_da, (int, float)) else None,
-            )
-
-        if offline:
-            return (None, None, None, None, None, None)
-
-        if match_date not in self._live_odds_cache:
-            self._live_odds_cache[match_date] = fetch_espn_epl_date_odds(match_date, offline=False)
-
-        day_odds = self._live_odds_cache[match_date]
-        if day_odds.is_empty():
-            return (None, None, None, None, None, None)
-
-        matched = day_odds.filter(
-            (pl.col("home_team") == home_code) & (pl.col("away_team") == away_code)
-        )
-        if matched.is_empty():
-            return (None, None, None, None, None, None)
-
-        r = matched.row(-1, named=True)
-        return (
-            float(r["market_prob_home"]) if r.get("market_prob_home") is not None else None,
-            float(r["market_prob_draw"]) if r.get("market_prob_draw") is not None else None,
-            float(r["market_prob_away"]) if r.get("market_prob_away") is not None else None,
-            float(r["market_home_decimal_odds"])
-            if r.get("market_home_decimal_odds") is not None
-            else None,
-            float(r["market_draw_decimal_odds"])
-            if r.get("market_draw_decimal_odds") is not None
-            else None,
-            float(r["market_away_decimal_odds"])
-            if r.get("market_away_decimal_odds") is not None
-            else None,
-        )
 
     def _resolve_lineups(
         self,
@@ -407,7 +257,7 @@ class SoccerMatchupPredictor:
             exp_away_g,
         ) = self._predict_stage1(matchup_row)
 
-        warnings, latest_silver_date, has_us = self._collect_confidence_warnings(
+        warnings, latest_silver_date, has_us = collect_confidence_warnings(
             team_feat_df,
             gk_feat_df,
             squad_df,
@@ -444,12 +294,13 @@ class SoccerMatchupPredictor:
             mkt_d_home,
             mkt_d_draw,
             mkt_d_away,
-        ) = self._resolve_matchup_market_odds(
+        ) = resolve_matchup_market_odds(
             p_row,
             home_code,
             away_code,
             match_date,
             offline=offline,
+            live_odds_cache=self._live_odds_cache,
         )
 
         pred_obj = SoccerMatchupPrediction(
@@ -481,6 +332,33 @@ class SoccerMatchupPredictor:
 
         return pred_obj
 
+    def _normalize_team(self, team: str) -> str:
+        return normalize_soccer_club(team)
+
+    def _build_gold_bundle(self) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+        return build_and_persist_soccer_gold_features(self.settings)
+
+    def _predict_one(
+        self,
+        *,
+        home_team: str,
+        away_team: str,
+        day: date,
+        include_players: bool,
+        offline: bool,
+        persist_ledger: bool,
+        gold_bundle: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame] | None,
+    ) -> SoccerMatchupPrediction:
+        return self.predict_matchup(
+            home_team=home_team,
+            away_team=away_team,
+            match_date=day,
+            include_players=include_players,
+            offline=offline,
+            persist_ledger=persist_ledger,
+            _gold_bundle=gold_bundle,
+        )
+
     def predict_date(
         self,
         match_date: date,
@@ -491,54 +369,13 @@ class SoccerMatchupPredictor:
         persist_ledger: bool = True,
     ) -> list[SoccerMatchupPrediction]:
         """Predict all scheduled EPL matches on `match_date` (or a specific `AWAY@HOME` filter)."""
-        if matchup_filter:
-            cleaned = matchup_filter.upper().replace(" ", "")
-            if "@" in cleaned:
-                away_part, home_part = cleaned.split("@", maxsplit=1)
-            elif "VS" in cleaned:
-                home_part, away_part = cleaned.split("VS", maxsplit=1)
-            else:
-                raise ValueError(
-                    f"Invalid --matchup format '{matchup_filter}'. Expected 'AWAY@HOME'."
-                )
-            return [
-                self.predict_matchup(
-                    home_team=home_part,
-                    away_team=away_part,
-                    match_date=match_date,
-                    include_players=include_players,
-                    offline=offline,
-                    persist_ledger=persist_ledger,
-                )
-            ]
-
-        matches_path = self.settings.paths.silver_dir / "soccer" / "matches.parquet"
-        if not matches_path.exists():
-            raise FileNotFoundError(
-                f"Silver matches table not found at '{matches_path}'. "
-                "Run 'sports-ml ingest --sport soccer' first."
-            )
-
-        matches_df = pl.read_parquet(matches_path)
-        slate_df = matches_df.filter(pl.col("match_date") == match_date)
-        if slate_df.is_empty():
-            slate_df = matches_df.tail(1)
-
-        gold_bundle = build_and_persist_soccer_gold_features(self.settings)
-        results: list[SoccerMatchupPrediction] = []
-        for row in slate_df.iter_rows(named=True):
-            results.append(
-                self.predict_matchup(
-                    home_team=str(row["home_team"]),
-                    away_team=str(row["away_team"]),
-                    match_date=row["match_date"],
-                    include_players=include_players,
-                    offline=offline,
-                    persist_ledger=persist_ledger,
-                    _gold_bundle=gold_bundle,
-                )
-            )
-        return results
+        return self._predict_slate(
+            match_date,
+            include_players=include_players,
+            matchup_filter=matchup_filter,
+            offline=offline,
+            persist_ledger=persist_ledger,
+        )
 
     def predict_team_next_games(
         self,
@@ -551,57 +388,11 @@ class SoccerMatchupPredictor:
         persist_ledger: bool = True,
     ) -> list[SoccerMatchupPrediction]:
         """Predict the next `n_games` scheduled EPL matches for `team` in chronological order."""
-        if n_games < 1:
-            raise ValueError(f"n_games must be >= 1, got {n_games}.")
-
-        team_code = normalize_soccer_club(team)
-        matches_path = self.settings.paths.silver_dir / "soccer" / "matches.parquet"
-        if not matches_path.exists():
-            raise FileNotFoundError(
-                f"Silver matches table not found at '{matches_path}'. "
-                "Run 'sports-ml ingest --sport soccer' first."
-            )
-
-        matches_df = pl.read_parquet(matches_path).sort(
-            ["match_date", "start_time_utc", "match_id"]
+        return self._predict_team_next(
+            team,
+            n_games,
+            from_date=from_date,
+            include_players=include_players,
+            offline=offline,
+            persist_ledger=persist_ledger,
         )
-        team_matches_df = matches_df.filter(
-            (pl.col("home_team") == team_code) | (pl.col("away_team") == team_code)
-        )
-        if team_matches_df.is_empty():
-            raise ValueError(f"No scheduled matches found in Silver table for team '{team_code}'.")
-
-        if from_date is not None:
-            on_or_after = team_matches_df.filter(pl.col("match_date") >= from_date)
-            if on_or_after.is_empty():
-                raise ValueError(
-                    f"No scheduled matches found for team '{team_code}' on or after "
-                    f"{from_date.isoformat()}."
-                )
-            target_df = on_or_after.head(n_games)
-        else:
-            today_utc = datetime.now(tz=UTC).date()
-            fut_matches = team_matches_df.filter(pl.col("game_state") != "FINAL")
-            fut_upcoming = fut_matches.filter(pl.col("match_date") >= today_utc)
-            if not fut_upcoming.is_empty():
-                target_df = fut_upcoming.head(n_games)
-            elif not fut_matches.is_empty():
-                target_df = fut_matches.head(n_games)
-            else:
-                target_df = team_matches_df.tail(n_games)
-
-        gold_bundle = build_and_persist_soccer_gold_features(self.settings)
-        results: list[SoccerMatchupPrediction] = []
-        for row in target_df.iter_rows(named=True):
-            results.append(
-                self.predict_matchup(
-                    home_team=str(row["home_team"]),
-                    away_team=str(row["away_team"]),
-                    match_date=row["match_date"],
-                    include_players=include_players,
-                    offline=offline,
-                    persist_ledger=persist_ledger,
-                    _gold_bundle=gold_bundle,
-                )
-            )
-        return results

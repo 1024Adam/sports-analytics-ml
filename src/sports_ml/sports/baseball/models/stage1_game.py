@@ -17,8 +17,6 @@ Implements:
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import numpy as np
 import polars as pl
 from lightgbm import LGBMClassifier, LGBMRegressor
@@ -38,7 +36,12 @@ from sports_ml.core.ratings import (
     compute_elo_win_probability,
 )
 from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import FoldBoundaryAudit, WalkForwardSplit, WalkForwardValidator
+from sports_ml.core.validation import (
+    FoldBoundaryAudit,
+    WalkForwardSplit,
+    WalkForwardValidator,
+    split_fold_windows,
+)
 from sports_ml.sports.baseball.features.pipeline import (
     BASEBALL_STAGE1_CANDIDATE_FEATURE_COLS,
 )
@@ -535,48 +538,19 @@ def _run_backtest_fold(
     random_seed: int,
 ) -> tuple[pl.DataFrame, FoldBoundaryAudit] | None:
     """Fit on one fold's sub-train/calibration windows and predict its validation window."""
-    fold_train = sort_events_chronologically(split.train_df)
-    fold_val = sort_events_chronologically(split.val_df)
-
-    unique_train_ts = fold_train["start_time_utc"].unique().sort().to_list()
-    if len(unique_train_ts) < 2:
+    windows = split_fold_windows(split, calibration_start_fraction=0.8)
+    if windows is None:
         return None
-
-    cal_split_idx = max(1, int(len(unique_train_ts) * 0.8))
-    cal_cutoff_ts = unique_train_ts[cal_split_idx]
-    gbdt_sub_train = fold_train.filter(pl.col("start_time_utc") < cal_cutoff_ts)
-    cal_sub_val = fold_train.filter(pl.col("start_time_utc") >= cal_cutoff_ts)
-
-    gbdt_max_ts = gbdt_sub_train["start_time_utc"].max()
-    cal_min_ts = cal_sub_val["start_time_utc"].min()
-    cal_max_ts = cal_sub_val["start_time_utc"].max()
-    val_min_ts = fold_val["start_time_utc"].min()
-    val_max_ts = fold_val["start_time_utc"].max()
-
-    assert isinstance(gbdt_max_ts, datetime)
-    assert isinstance(cal_min_ts, datetime)
-    assert isinstance(cal_max_ts, datetime)
-    assert isinstance(val_min_ts, datetime)
-    assert isinstance(val_max_ts, datetime)
-
-    audit = FoldBoundaryAudit(
-        fold_index=split.fold_index,
-        gbdt_train_max_time=gbdt_max_ts,
-        calibrator_min_time=cal_min_ts,
-        calibrator_max_time=cal_max_ts,
-        val_min_time=val_min_ts,
-        val_max_time=val_max_ts,
-    )
 
     model = Stage1BaseballGameModel(
         calibration_method=calibration_method,
         random_seed=random_seed,
     )
-    model.fit(gbdt_sub_train, cal_sub_val)
-    preds = model.predict(fold_val).with_columns(
+    model.fit(windows.gbdt_sub_train, windows.cal_sub_val)
+    preds = model.predict(windows.fold_val).with_columns(
         pl.lit(split.fold_index, dtype=pl.Int32).alias("fold_index")
     )
-    return preds, audit
+    return preds, windows.audit
 
 
 def run_baseball_stage1_walk_forward_backtest(

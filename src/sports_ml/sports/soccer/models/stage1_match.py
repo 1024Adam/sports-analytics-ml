@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime
 
 import numpy as np
 import polars as pl
@@ -35,7 +34,13 @@ from sports_ml.core.evaluation import (
 from sports_ml.core.market import devig_probabilities, is_forbidden_market_column
 from sports_ml.core.ratings import compute_elo_1x2_probabilities
 from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import FoldBoundaryAudit, WalkForwardSplit, WalkForwardValidator
+from sports_ml.core.validation import (
+    FoldBoundaryAudit,
+    WalkForwardSplit,
+    WalkForwardValidator,
+    split_fit_and_calibration,
+    split_fold_windows,
+)
 from sports_ml.sports.soccer.models.stage1_columns import SOCCER_STAGE1_CANDIDATE_FEATURE_COLS
 
 __all__ = [
@@ -352,42 +357,6 @@ class Stage1SoccerMatchModel:
             return np.where(hg > ag, 0, np.where(hg == ag, 1, 2)).astype(np.int64)
         raise ValueError("DataFrame must contain 'outcome_1x2' or ('home_goals', 'away_goals').")
 
-    @staticmethod
-    def _split_fit_and_calibration(
-        train_df: pl.DataFrame, val_df: pl.DataFrame | None
-    ) -> tuple[pl.DataFrame, pl.DataFrame]:
-        """Resolve the GBDT training frame and the chronologically later calibration frame."""
-        if val_df is None:
-            sorted_all = sort_events_chronologically(train_df)
-            unique_ts = sorted_all["start_time_utc"].unique().sort().to_list()
-            if len(unique_ts) >= 4:
-                split_idx = max(1, int(len(unique_ts) * 0.8))
-                cutoff_ts = unique_ts[split_idx]
-                gbdt_train_df = sorted_all.filter(pl.col("start_time_utc") < cutoff_ts)
-                cal_val_df = sorted_all.filter(pl.col("start_time_utc") >= cutoff_ts)
-            else:
-                split_row = max(1, int(sorted_all.height * 0.8))
-                gbdt_train_df = sorted_all.slice(0, split_row)
-                cal_val_df = sorted_all.slice(split_row)
-        else:
-            if val_df.is_empty():
-                raise ValueError("val_df cannot be empty when explicitly provided.")
-            if "start_time_utc" in train_df.columns and "start_time_utc" in val_df.columns:
-                max_train_ts = train_df["start_time_utc"].max()
-                min_val_ts = val_df["start_time_utc"].min()
-                if (
-                    isinstance(max_train_ts, datetime)
-                    and isinstance(min_val_ts, datetime)
-                    and max_train_ts >= min_val_ts
-                ):
-                    raise ValueError(
-                        f"Temporal leakage detected: train max timestamp ({max_train_ts}) "
-                        f">= calibration validation min timestamp ({min_val_ts})."
-                    )
-            gbdt_train_df = train_df
-            cal_val_df = val_df
-        return gbdt_train_df, cal_val_df
-
     def _make_goals_regressor(self, leaves: int, min_child: int) -> LGBMRegressor:
         return LGBMRegressor(
             objective="poisson",
@@ -442,7 +411,7 @@ class Stage1SoccerMatchModel:
         if train_df.is_empty():
             raise ValueError("train_df cannot be empty.")
 
-        gbdt_train_df, cal_val_df = self._split_fit_and_calibration(train_df, val_df)
+        gbdt_train_df, cal_val_df = split_fit_and_calibration(train_df, val_df)
 
         self.feature_columns = self.resolve_feature_columns(gbdt_train_df)
         x_train = self._extract_matrix(gbdt_train_df)
@@ -531,48 +500,19 @@ def _run_backtest_fold(
     random_seed: int,
 ) -> tuple[FoldBoundaryAudit, pl.DataFrame] | None:
     """Fit one fold (GBDT sub-train, calibration sub-val) and predict its validation window."""
-    fold_train = sort_events_chronologically(split.train_df)
-    fold_val = sort_events_chronologically(split.val_df)
-
-    unique_train_ts = fold_train["start_time_utc"].unique().sort().to_list()
-    if len(unique_train_ts) < 2:
+    windows = split_fold_windows(split, calibration_start_fraction=0.8)
+    if windows is None:
         return None
-
-    cal_split_idx = max(1, int(len(unique_train_ts) * 0.8))
-    cal_cutoff_ts = unique_train_ts[cal_split_idx]
-    gbdt_sub_train = fold_train.filter(pl.col("start_time_utc") < cal_cutoff_ts)
-    cal_sub_val = fold_train.filter(pl.col("start_time_utc") >= cal_cutoff_ts)
-
-    gbdt_max_ts = gbdt_sub_train["start_time_utc"].max()
-    cal_min_ts = cal_sub_val["start_time_utc"].min()
-    cal_max_ts = cal_sub_val["start_time_utc"].max()
-    val_min_ts = fold_val["start_time_utc"].min()
-    val_max_ts = fold_val["start_time_utc"].max()
-
-    assert isinstance(gbdt_max_ts, datetime)
-    assert isinstance(cal_min_ts, datetime)
-    assert isinstance(cal_max_ts, datetime)
-    assert isinstance(val_min_ts, datetime)
-    assert isinstance(val_max_ts, datetime)
-
-    audit = FoldBoundaryAudit(
-        fold_index=split.fold_index,
-        gbdt_train_max_time=gbdt_max_ts,
-        calibrator_min_time=cal_min_ts,
-        calibrator_max_time=cal_max_ts,
-        val_min_time=val_min_ts,
-        val_max_time=val_max_ts,
-    )
 
     model = Stage1SoccerMatchModel(
         calibration_method=calibration_method,
         random_seed=random_seed,
     )
-    model.fit(gbdt_sub_train, cal_sub_val)
-    preds = model.predict(fold_val).with_columns(
+    model.fit(windows.gbdt_sub_train, windows.cal_sub_val)
+    preds = model.predict(windows.fold_val).with_columns(
         pl.lit(split.fold_index, dtype=pl.Int32).alias("fold_index")
     )
-    return audit, preds
+    return windows.audit, preds
 
 
 def _resolve_market_arrays(

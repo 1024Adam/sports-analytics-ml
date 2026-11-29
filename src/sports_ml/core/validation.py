@@ -1,4 +1,4 @@
-"""Walk-forward expanding and sliding window time-series cross-validator (`core/validation.py`).
+"""Walk-forward validator, fold boundary audits, and Stage 1 splits (`core/validation.py`).
 
 Guarantees chronological separation (`max(train_time) < min(val_time)`) with
 zero same-timestamp leakage across splits.
@@ -103,3 +103,100 @@ class WalkForwardValidator:
             )
 
         return splits
+
+
+def split_fit_and_calibration(
+    train_df: pl.DataFrame, val_df: pl.DataFrame | None
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Resolve the GBDT training frame and the strictly later calibration frame.
+
+    Without `val_df`, the chronologically sorted `train_df` is cut at 80% of its unique
+    `start_time_utc` values (or 80% of rows when fewer than 4 timestamps exist). With `val_df`,
+    its earliest timestamp must be strictly after the latest training timestamp.
+    """
+    if val_df is None:
+        sorted_all = sort_events_chronologically(train_df)
+        unique_ts = sorted_all["start_time_utc"].unique().sort().to_list()
+        if len(unique_ts) >= 4:
+            split_idx = max(1, int(len(unique_ts) * 0.8))
+            cutoff_ts = unique_ts[split_idx]
+            gbdt_train_df = sorted_all.filter(pl.col("start_time_utc") < cutoff_ts)
+            cal_val_df = sorted_all.filter(pl.col("start_time_utc") >= cutoff_ts)
+        else:
+            split_row = max(1, int(sorted_all.height * 0.8))
+            gbdt_train_df = sorted_all.slice(0, split_row)
+            cal_val_df = sorted_all.slice(split_row)
+    else:
+        if val_df.is_empty():
+            raise ValueError("val_df cannot be empty when explicitly provided.")
+        if "start_time_utc" in train_df.columns and "start_time_utc" in val_df.columns:
+            max_train_ts = train_df["start_time_utc"].max()
+            min_val_ts = val_df["start_time_utc"].min()
+            if (
+                isinstance(max_train_ts, datetime)
+                and isinstance(min_val_ts, datetime)
+                and max_train_ts >= min_val_ts
+            ):
+                raise ValueError(
+                    f"Temporal leakage detected: train max timestamp ({max_train_ts}) "
+                    f">= calibration validation min timestamp ({min_val_ts})."
+                )
+        gbdt_train_df = train_df
+        cal_val_df = val_df
+
+    return gbdt_train_df, cal_val_df
+
+
+@dataclass(frozen=True)
+class FoldWindows:
+    """Chronologically ordered GBDT / calibration / validation windows of one backtest fold."""
+
+    gbdt_sub_train: pl.DataFrame
+    cal_sub_val: pl.DataFrame
+    fold_val: pl.DataFrame
+    audit: FoldBoundaryAudit
+
+
+def split_fold_windows(
+    split: WalkForwardSplit, *, calibration_start_fraction: float
+) -> FoldWindows | None:
+    """Cut a walk-forward fold's training window into GBDT and calibration sub-windows.
+
+    The calibration window starts at the unique training timestamp at index
+    `max(1, int(n_unique * calibration_start_fraction))`. Returns `None` when the fold has fewer
+    than 2 unique training timestamps. The returned audit records every boundary, which satisfies
+    `gbdt_train_max < calibrator_min <= calibrator_max < val_min`.
+    """
+    fold_train = sort_events_chronologically(split.train_df)
+    fold_val = sort_events_chronologically(split.val_df)
+
+    unique_train_ts = fold_train["start_time_utc"].unique().sort().to_list()
+    if len(unique_train_ts) < 2:
+        return None
+
+    cal_split_idx = max(1, int(len(unique_train_ts) * calibration_start_fraction))
+    cal_cutoff_ts = unique_train_ts[cal_split_idx]
+    gbdt_sub_train = fold_train.filter(pl.col("start_time_utc") < cal_cutoff_ts)
+    cal_sub_val = fold_train.filter(pl.col("start_time_utc") >= cal_cutoff_ts)
+
+    gbdt_max_ts = gbdt_sub_train["start_time_utc"].max()
+    cal_min_ts = cal_sub_val["start_time_utc"].min()
+    cal_max_ts = cal_sub_val["start_time_utc"].max()
+    val_min_ts = fold_val["start_time_utc"].min()
+    val_max_ts = fold_val["start_time_utc"].max()
+
+    assert isinstance(gbdt_max_ts, datetime)
+    assert isinstance(cal_min_ts, datetime)
+    assert isinstance(cal_max_ts, datetime)
+    assert isinstance(val_min_ts, datetime)
+    assert isinstance(val_max_ts, datetime)
+
+    audit = FoldBoundaryAudit(
+        fold_index=split.fold_index,
+        gbdt_train_max_time=gbdt_max_ts,
+        calibrator_min_time=cal_min_ts,
+        calibrator_max_time=cal_max_ts,
+        val_min_time=val_min_ts,
+        val_max_time=val_max_ts,
+    )
+    return FoldWindows(gbdt_sub_train, cal_sub_val, fold_val, audit)

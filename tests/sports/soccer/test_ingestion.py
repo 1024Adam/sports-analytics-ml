@@ -34,6 +34,7 @@ from sports_ml.sports.soccer.ingestion import (
     parse_understat_team_matches_payload,
     season_to_football_data_code,
 )
+from sports_ml.sports.soccer.ingestion.health import check_understat_epl_source
 
 
 def _sample_fpl_bootstrap_payload() -> dict[str, Any]:
@@ -426,3 +427,20 @@ def test_cached_clients_and_health_checks_offline(tmp_path: Path) -> None:
     assert m_df.height == 2
     assert b_df.height == 4
     _ = json.dumps(bootstrap)
+
+
+def test_understat_health_reports_html_outage_without_caching(tmp_path: Path) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            text="<html><p>We will come back soon</p></html>",
+            headers={"content-type": "text/html"},
+        )
+    )
+    result = check_understat_epl_source(tmp_path, transport=transport)
+
+    assert not result.healthy
+    assert "invalid JSON" in result.details
+    assert "HTTP 200" in result.details
+    assert "text/html" in result.details
+    assert not (tmp_path / "epl_teams_2024.json.gz").exists()

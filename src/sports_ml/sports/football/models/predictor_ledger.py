@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Final
 
 import numpy as np
@@ -16,6 +15,7 @@ import polars as pl
 
 from sports_ml.config import Settings
 from sports_ml.core.evaluation import BenchmarkComparisonReport, compare_against_baselines
+from sports_ml.core.predictor import append_ledger_row
 from sports_ml.core.registry import ModelMetadata
 from sports_ml.sports.football.models.market_eval import (
     FootballMarketEvaluation,
@@ -37,12 +37,6 @@ _PLAYER_LEDGER_KEYS: Final[tuple[str, ...]] = (
     *PROJECTION_COLUMNS,
     "prob_anytime_td",
 )
-
-
-def _append_parquet(path: Path, new_rows: pl.DataFrame) -> None:
-    if path.exists():
-        new_rows = pl.concat([pl.read_parquet(path), new_rows], how="diagonal_relaxed")
-    new_rows.write_parquet(path, compression="zstd")
 
 
 def append_prediction_ledger(
@@ -91,7 +85,7 @@ def append_prediction_ledger(
             "predicted_at_utc": pl.Datetime("us", "UTC"),
         },
     )
-    _append_parquet(pred_dir / TEAM_LEDGER_NAME, team_rows)
+    append_ledger_row(pred_dir / TEAM_LEDGER_NAME, team_rows)
 
     player_frames = [
         side.select([c for c in _PLAYER_LEDGER_KEYS if c in side.columns])
@@ -105,7 +99,7 @@ def append_prediction_ledger(
             pl.lit(now).cast(pl.Datetime("us", "UTC")).alias("predicted_at_utc"),
             pl.lit(metadata.model_version).alias("model_version"),
         )
-        _append_parquet(pred_dir / PLAYER_LEDGER_NAME, players)
+        append_ledger_row(pred_dir / PLAYER_LEDGER_NAME, players)
 
 
 @dataclass(frozen=True)

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import numpy as np
 import polars as pl
 from lightgbm import LGBMClassifier, LGBMRegressor
 from numpy.typing import NDArray
 
-from sports_ml.core.temporal import sort_events_chronologically
+from sports_ml.core.validation import split_fit_and_calibration
 
 
 def split_gbdt_and_calibration(
@@ -17,36 +15,7 @@ def split_gbdt_and_calibration(
     val_df: pl.DataFrame | None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Chronological `(gbdt_train, calibration_validation)` split with a temporal-leakage guard."""
-    if val_df is None:
-        sorted_all = sort_events_chronologically(train_df)
-        unique_ts = sorted_all["start_time_utc"].unique().sort().to_list()
-        if len(unique_ts) >= 4:
-            split_idx = max(1, int(len(unique_ts) * 0.8))
-            cutoff_ts = unique_ts[split_idx]
-            gbdt_train_df = sorted_all.filter(pl.col("start_time_utc") < cutoff_ts)
-            cal_val_df = sorted_all.filter(pl.col("start_time_utc") >= cutoff_ts)
-        else:
-            split_row = max(1, int(sorted_all.height * 0.8))
-            gbdt_train_df = sorted_all.slice(0, split_row)
-            cal_val_df = sorted_all.slice(split_row)
-    else:
-        if val_df.is_empty():
-            raise ValueError("val_df cannot be empty when explicitly provided.")
-        if "start_time_utc" in train_df.columns and "start_time_utc" in val_df.columns:
-            max_train_ts = train_df["start_time_utc"].max()
-            min_val_ts = val_df["start_time_utc"].min()
-            if (
-                isinstance(max_train_ts, datetime)
-                and isinstance(min_val_ts, datetime)
-                and max_train_ts >= min_val_ts
-            ):
-                raise ValueError(
-                    f"Temporal leakage detected: train max timestamp ({max_train_ts}) "
-                    f">= calibration validation min timestamp ({min_val_ts})."
-                )
-        gbdt_train_df = train_df
-        cal_val_df = val_df
-    return gbdt_train_df, cal_val_df
+    return split_fit_and_calibration(train_df, val_df)
 
 
 def fit_team_run_regressors(

@@ -11,6 +11,7 @@ import polars as pl
 from sports_ml.config import Settings
 from sports_ml.core.cache import read_cached_json
 from sports_ml.core.evaluation import BenchmarkComparisonReport, compare_against_baselines
+from sports_ml.core.predictor import append_ledger_row, coalesce_right_columns
 from sports_ml.core.ratings import compute_elo_win_probability
 from sports_ml.core.registry import ModelMetadata
 from sports_ml.sports.hockey.features.goalie import GOALIE_SHRINKAGE_K
@@ -194,13 +195,7 @@ def append_to_prediction_ledger(
         }
     )
 
-    if ledger_path.exists():
-        existing = pl.read_parquet(ledger_path)
-        combined = pl.concat([existing, new_row], how="diagonal_relaxed")
-    else:
-        combined = new_row
-
-    combined.write_parquet(ledger_path, compression="zstd")
+    append_ledger_row(ledger_path, new_row)
     return ledger_path
 
 
@@ -365,13 +360,9 @@ def score_prediction_ledger(settings: Settings) -> BenchmarkComparisonReport:
     probs = np.asarray(joined["home_win_prob"].to_numpy(), dtype=np.float64)
     y_true = np.asarray(joined["home_win"].cast(pl.Int64).to_numpy(), dtype=np.int64)
 
-    for m_col in ("market_prob_home", "market_home_decimal_odds", "market_away_decimal_odds"):
-        right_col = f"{m_col}_right"
-        if right_col in joined.columns:
-            joined = joined.with_columns(
-                pl.coalesce([pl.col(m_col), pl.col(right_col)]).alias(m_col)
-            ).drop(right_col)
-
+    joined = coalesce_right_columns(
+        joined, ("market_prob_home", "market_home_decimal_odds", "market_away_decimal_odds")
+    )
     market_probs = (
         np.asarray(joined["market_prob_home"].cast(pl.Float64).to_numpy(), dtype=np.float64)
         if "market_prob_home" in joined.columns
