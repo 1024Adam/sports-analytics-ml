@@ -89,7 +89,7 @@ def starred_remove_command(
 def starred_list_command() -> None:
     """List starred teams."""
     from sports_ml.cli import context
-    from sports_ml.cli.starred_adapters import EMPTY_HINT
+    from sports_ml.cli.starred_render import EMPTY_HINT
 
     path, config = _load_starred()
     if not config.teams:
@@ -120,7 +120,7 @@ def run_starred_predict(
     today: bool = False,
 ) -> None:
     from sports_ml.cli import context
-    from sports_ml.cli.starred_adapters import run_starred_command, run_starred_today_command
+    from sports_ml.cli.starred_render import run_starred_command, run_starred_today_command
     from sports_ml.sports.registry import available_sports, get_plugin
 
     console = context.console

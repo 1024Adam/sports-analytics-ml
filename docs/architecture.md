@@ -189,10 +189,14 @@ sports-analytics-ml/
 │   └── sports_ml/
 │       ├── __init__.py
 │       ├── cli/                     # Typer CLI package
-│       │   ├── __init__.py          # Root `sports-ml` app (`ingest|features|train|refresh|backtest|predict|score-predictions|check-sources|compact-cache`)
+│       │   ├── __init__.py          # Re-exports the root `sports-ml` app
+│       │   ├── app.py               # Typer app assembly: command registration only
+│       │   ├── context.py           # Shared Rich console + `UserInputError` -> usage-error mapping
+│       │   ├── commands/            # One thin module per command (`ingest|features|train|refresh|backtest|predict|score|check_sources|cache`), dispatching via `get_plugin(sport)`
 │       │   ├── starred.py           # `sports-ml starred add|remove|list` + `predict --starred` runner
-│       │   └── starred_adapters.py  # Starred-teams adapters over the existing predictors + rendering
-│       ├── refresh.py               # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
+│       │   └── starred_render.py    # Starred-teams run commands and Rich rendering
+│       ├── orchestration/
+│       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
 │       ├── core/                    # SPORT-AGNOSTIC ML ENGINE
 │       │   ├── __init__.py
@@ -206,7 +210,9 @@ sports-analytics-ml/
 │       │   ├── calibration.py       # Out-of-fold Platt / Isotonic probability calibration
 │       │   ├── evaluation.py        # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
 │       │   ├── registry.py          # Artifact serialization, metadata & model registry
-│       │   └── starred.py           # Starred-teams store (TOML, atomic), TeamResolver registry, orchestrator
+│       │   ├── starred.py           # Starred-teams store (TOML, atomic), TeamResolver registry, orchestrator
+│       │   ├── starred_silver.py    # Sport-agnostic starred adapter builders (Silver schedule/ledger readers, locator)
+│       │   └── starred_today.py     # `--today` slate classification over the same adapters
 │       └── sports/
 │           ├── football/            # NFL FOOTBALL PLUGIN (Phase 6)
 │           │   ├── adapter.py       # FootballAdapter implementing SportAdapter
@@ -335,6 +341,17 @@ sports-ml features build --sport hockey
 sports-ml backtest --sport hockey --stage 1
 sports-ml backtest --sport hockey --stage all
 ```
+
+### Starred-Teams Boundary
+Starred teams are one feature split across three layers, each with a single responsibility:
+
+| Layer | Location | Owns |
+| :--- | :--- | :--- |
+| Agnostic engine | `core/starred.py`, `core/starred_today.py`, `core/starred_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
+| Sport hooks | `sports/<sport>/starred.py` | The sport's `TeamResolver` and `build_starred_adapter(...)` over its predictor (`predict_team_next_games`, `predict_matchup`). Exposed to the CLI only through `SportPlugin.team_resolver` / `SportPlugin.build_starred_adapter`. |
+| Composition and UI | `sports/starred.py`, `cli/starred.py`, `cli/starred_render.py` | `sports/starred.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
+
+A new sport therefore adds starred support by implementing two plugin members, with no CLI edits.
 
 ### Python Package API
 ```python

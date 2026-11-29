@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from rich.console import Console
 
 from sports_ml.config import Settings
 from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.core.starred import StarredSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 from sports_ml.sports.plugin import IngestRequest, PredictRequest
-from sports_ml.sports.soccer import reporting, service
+from sports_ml.sports.soccer import reporting, service, starred
 
 
 class SoccerPlugin:
@@ -19,6 +20,19 @@ class SoccerPlugin:
 
     slug = "soccer"
     leagues: tuple[str, ...] = ()
+    team_resolver = starred.SoccerTeamResolver()
+
+    def build_starred_adapter(
+        self,
+        settings: Settings,
+        *,
+        include_players: bool,
+        offline: bool,
+        sync: Callable[[], None],
+    ) -> StarredSportAdapter:
+        return starred.build_starred_adapter(
+            settings, include_players=include_players, offline=offline, sync=sync
+        )
 
     def normalize_league(self, league: str) -> str:
         return "all"

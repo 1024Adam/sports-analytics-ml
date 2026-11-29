@@ -8,7 +8,7 @@ Plugins render with the injected Rich `Console`, never import `sports_ml.cli`, a
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Protocol, runtime_checkable
@@ -17,6 +17,7 @@ from rich.console import Console
 
 from sports_ml.config import Settings
 from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.core.starred import StarredSportAdapter, TeamResolver
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 
 
@@ -59,6 +60,19 @@ class SportPlugin(Protocol):
     slug: str
     # Concrete league filters besides "all" (empty when the sport has no league concept).
     leagues: tuple[str, ...]
+    # Validates/normalizes this sport's starred teams (registered with `core.starred`).
+    team_resolver: TeamResolver
+
+    def build_starred_adapter(
+        self,
+        settings: Settings,
+        *,
+        include_players: bool,
+        offline: bool,
+        sync: Callable[[], None],
+    ) -> StarredSportAdapter:
+        """Starred-teams hooks over this sport's predictor (`sync` is the live refresh)."""
+        ...
 
     def normalize_league(self, league: str) -> str:
         """Validate/canonicalize `--league`; raise `UserInputError` when unsupported."""

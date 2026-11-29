@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ from sports_ml.cli import app
 from sports_ml.config import Settings
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.core.starred import GameSlot, ResolvedTeam, StarredSportAdapter, TeamResolver
 from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,
@@ -25,11 +28,44 @@ from sports_ml.sports.registry import available_sports, register_plugin, unregis
 runner = CliRunner()
 
 
+class _GolfResolver:
+    sport = "golf"
+
+    def resolve(self, team: str, league: str | None) -> ResolvedTeam:
+        return ResolvedTeam(sport="golf", league="pga", team=team.upper(), full_name="Tiger Woods")
+
+
+@dataclass
+class _GolfPrediction:
+    away_team: str = "TW"
+    home_team: str = "RM"
+    away_win_prob: float = 0.6
+    home_win_prob: float = 0.4
+
+
 class FakePlugin:
     """Records every call; implements the full `SportPlugin` protocol."""
 
     slug = "golf"
     leagues: tuple[str, ...] = ("pga",)
+    team_resolver: TeamResolver = _GolfResolver()
+
+    def build_starred_adapter(
+        self,
+        settings: Settings,
+        *,
+        include_players: bool,
+        offline: bool,
+        sync: Callable[[], None],
+    ) -> StarredSportAdapter:
+        kickoff = datetime.now(tz=UTC) + timedelta(days=1)
+        return StarredSportAdapter(
+            "golf",
+            sync,
+            lambda: object(),
+            lambda predictor, entry, n: [_GolfPrediction()],
+            lambda pred: GameSlot(kickoff, False),
+        )
 
     def __init__(self, tmp_path: Path) -> None:
         self.calls: list[tuple[str, Any]] = []
@@ -233,3 +269,21 @@ def test_refresh_league_applies_only_to_plugins_that_offer_it(
     assert targets["hockey"] == "all" and targets["football"] == "all"
     with pytest.raises(UserInputError):
         resolve_refresh_targets(None, "kbo")
+
+
+def test_starred_teams_work_for_a_fake_plugin_without_cli_edits(
+    golf: FakePlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sports_ml.core import starred as core_starred
+
+    monkeypatch.setattr(core_starred, "_RESOLVERS", dict(core_starred._RESOLVERS))
+    monkeypatch.setenv("SPORTS_ML_STARRED_TEAMS_FILE", str(tmp_path / "starred.toml"))
+
+    added = runner.invoke(app, ["starred", "add", "--sport", "golf", "--team", "tw"])
+    assert added.exit_code == 0, added.output
+    assert "Tiger Woods" in added.output
+
+    result = runner.invoke(app, ["predict", "--starred", "--offline"])
+    assert result.exit_code == 0, result.output
+    assert "golf" in result.output and "TW" in result.output
+    assert ("render", 1) in golf.calls
