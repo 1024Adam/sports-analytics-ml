@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from typing import Literal, overload
 
 import numpy as np
+import polars as pl
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
@@ -37,6 +38,27 @@ def is_forbidden_market_column(column_name: str) -> bool:
     """Return `True` if `column_name` belongs to the evaluation-only market/odds namespace."""
     lower = column_name.strip().lower()
     return lower.startswith("market_") or "odds" in lower
+
+
+def filter_forbidden_market_columns(columns: Sequence[str]) -> tuple[str, ...]:
+    """Strip any `market_*` or `*odds*` column names from a candidate feature list."""
+    return tuple(c for c in columns if not is_forbidden_market_column(c))
+
+
+def assert_zero_odds_contamination(columns: Sequence[str]) -> None:
+    """Raise `ValueError` if any column in `columns` violates the market-odds firewall."""
+    contaminated = [c for c in columns if is_forbidden_market_column(c)]
+    if contaminated:
+        raise ValueError(
+            "Market/odds contamination detected in feature columns: "
+            f"{contaminated}. Market columns are strictly evaluation-only."
+        )
+
+
+def strip_market_columns_from_frame(df: pl.DataFrame) -> pl.DataFrame:
+    """Return `df` with all `market_*` and `*odds*` columns removed."""
+    drop_cols = [c for c in df.columns if is_forbidden_market_column(c)]
+    return df.drop(drop_cols) if drop_cols else df
 
 
 @overload

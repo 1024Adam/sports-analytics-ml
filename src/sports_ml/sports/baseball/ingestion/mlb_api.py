@@ -16,6 +16,8 @@ import polars as pl
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from sports_ml.core.cache import read_cached_json, write_cached_json
+from sports_ml.core.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.frames import parse_utc_timestamp
 from sports_ml.sports.baseball.adapter import (
     outs_to_true_innings,
     parse_baseball_ip_to_outs,
@@ -39,16 +41,6 @@ def derive_active_baseball_season(ref_date: date | None = None) -> int:
     """Return the active 4-digit baseball calendar season year (e.g., `2026`)."""
     today = ref_date or datetime.now(tz=UTC).date()
     return int(today.year)
-
-
-def _cast_to_schema(df: pl.DataFrame, schema: dict[str, pl.DataType]) -> pl.DataFrame:
-    if df.is_empty():
-        return pl.DataFrame(schema=schema)
-    exprs = [
-        pl.col(col).cast(dtype) if col in df.columns else pl.lit(None, dtype=dtype).alias(col)
-        for col, dtype in schema.items()
-    ]
-    return df.select(exprs)
 
 
 def _resolve_mlb_venue(venue_name: str, home_team: str) -> tuple[str, str, str, bool, bool]:
@@ -81,17 +73,6 @@ def _resolve_mlb_sub_league(home_team: str, away_team: str) -> str:
             return h_meta.sub_league
         return "INTERLEAGUE_MLB"
     return "AL"
-
-
-def _parse_utc_timestamp(ts_str: str | None, fallback_date: date) -> datetime:
-    if ts_str:
-        cleaned = ts_str.strip().replace("Z", "+00:00")
-        try:
-            dt = datetime.fromisoformat(cleaned)
-            return dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-        except ValueError:
-            pass
-    return datetime(fallback_date.year, fallback_date.month, fallback_date.day, 23, 0, tzinfo=UTC)
 
 
 def _extract_team_code(team_node: Mapping[str, Any]) -> str:
@@ -137,7 +118,7 @@ def parse_mlb_schedule_payload(
             g_date_str = str(g.get("officialDate") or date_str or "2025-04-01")
             game_date = date.fromisoformat(g_date_str[:10])
             season_val = int(season or g.get("season") or game_date.year)
-            start_utc = _parse_utc_timestamp(g.get("gameDate"), game_date)
+            start_utc = parse_utc_timestamp(g.get("gameDate"), game_date, fallback_hour_utc=23)
 
             teams_node = g.get("teams") or {}
             home_node = (teams_node.get("home") or {}) if isinstance(teams_node, Mapping) else {}
@@ -341,7 +322,7 @@ def parse_mlb_schedule_team_logs(
             g_date_str = str(g.get("officialDate") or date_str or "2025-04-01")
             game_date = date.fromisoformat(g_date_str[:10])
             season_val = int(season or g.get("season") or game_date.year)
-            start_utc = _parse_utc_timestamp(g.get("gameDate"), game_date)
+            start_utc = parse_utc_timestamp(g.get("gameDate"), game_date, fallback_hour_utc=23)
 
             home_team = _extract_team_code(home_node.get("team") or home_node)
             away_team = _extract_team_code(away_node.get("team") or away_node)

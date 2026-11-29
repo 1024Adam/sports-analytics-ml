@@ -27,11 +27,12 @@ from __future__ import annotations
 import heapq
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Final
 
 import polars as pl
 
+from sports_ml.core.frames import to_utc as _utc
 from sports_ml.sports.football.ingestion.lineups import (
     GAME_STATUS_MULTIPLIER,
     PRACTICE_STATUS_MULTIPLIER,
@@ -112,10 +113,6 @@ class StartProbabilityTracker:
     def update(self, designation: str, played: bool) -> None:
         self.counts[designation][1] += 1.0
         self.counts[designation][0] += float(played)
-
-
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 @dataclass

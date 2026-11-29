@@ -19,6 +19,7 @@ import numpy as np
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
+from sports_ml.core.frames import safe_ratio as _safe_ratio
 from sports_ml.core.shrinkage import bayesian_shrinkage
 from sports_ml.core.temporal import pregame_ewma, pregame_exposure_rate
 from sports_ml.sports.football.constants import normalize_football_team
@@ -421,10 +422,6 @@ def _num_den_exprs() -> list[pl.Expr]:
             exprs.append(pl.col(opp_num).cast(pl.Float64).alias(f"def_{m.name}_num"))
             exprs.append(pl.col(opp_den).cast(pl.Float64).alias(f"def_{m.name}_den"))
     return exprs
-
-
-def _safe_ratio(num: pl.Expr, den: pl.Expr) -> pl.Expr:
-    return num / pl.when(den > 0.0).then(den).otherwise(None)
 
 
 def build_team_rolling_features(

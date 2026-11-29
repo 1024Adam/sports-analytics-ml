@@ -10,6 +10,7 @@ from pathlib import Path
 
 import polars as pl
 
+from sports_ml.core.frames import cast_to_schema as _cast_to_schema
 from sports_ml.sports.hockey.constants import (
     SILVER_GAMES_SCHEMA,
     SILVER_GOALIE_GAME_LOGS_SCHEMA,
@@ -20,16 +21,6 @@ from sports_ml.sports.hockey.constants import (
     normalize_tricode,
 )
 from sports_ml.sports.hockey.ingestion.shifts import enrich_skater_micro_logs_with_shifts
-
-
-def _cast_to_schema(df: pl.DataFrame, schema: dict[str, pl.DataType]) -> pl.DataFrame:
-    if df.is_empty():
-        return pl.DataFrame(schema=schema)
-    exprs = [
-        pl.col(col).cast(dtype) if col in df.columns else pl.lit(None, dtype=dtype).alias(col)
-        for col, dtype in schema.items()
-    ]
-    return df.select(exprs)
 
 
 class HockeySilverReconciler:

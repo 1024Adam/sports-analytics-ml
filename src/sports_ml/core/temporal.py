@@ -114,6 +114,19 @@ def pregame_ewma(
     )
 
 
+def pregame_share_expr(
+    for_col: str,
+    against_col: str,
+    window: int,
+    group_by: str | Sequence[str],
+) -> pl.Expr:
+    """Compute leak-free shifted rolling share `sum(for) / (sum(for) + sum(against))`."""
+    f_sum = pregame_rolling_sum(for_col, window=window, group_by=group_by)
+    a_sum = pregame_rolling_sum(against_col, window=window, group_by=group_by)
+    denom = f_sum + a_sum
+    return f_sum / pl.when(denom > 0.0).then(denom).otherwise(None)
+
+
 def pregame_exposure_rate(
     numerator_col: str,
     exposure_col: str,

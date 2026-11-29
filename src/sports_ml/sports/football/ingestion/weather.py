@@ -36,6 +36,7 @@ import httpx
 import polars as pl
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from sports_ml.core.http import is_retryable
 from sports_ml.sports.football.constants import (
     COVERED_ROOF_TYPES,
     FOOTBALL_STADIUMS,
@@ -91,14 +92,6 @@ GAME_WEATHER_SCHEMA: Final[dict[str, pl.DataType]] = {
 }
 
 
-def _is_retryable(exc: BaseException) -> bool:
-    if isinstance(exc, httpx.TransportError):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code == 429 or exc.response.status_code >= 500
-    return False
-
-
 class ForecastUnavailableError(RuntimeError):
     """Raised in offline mode (or on a permanent API error) when a forecast cannot be served."""
 
@@ -141,7 +134,7 @@ class OpenMeteoForecastClient:
             reraise=True,
             stop=stop_after_attempt(self.retry_attempts),
             wait=wait_exponential(multiplier=self.retry_min_wait, min=self.retry_min_wait, max=8.0),
-            retry=retry_if_exception(_is_retryable),
+            retry=retry_if_exception(is_retryable),
         )
         def _get() -> dict[str, Any]:
             with httpx.Client(

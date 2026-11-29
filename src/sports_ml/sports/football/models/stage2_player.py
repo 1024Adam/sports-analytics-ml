@@ -29,6 +29,7 @@ from scipy.stats import poisson
 from sklearn.linear_model import Ridge
 
 from sports_ml.config import RANDOM_SEED
+from sports_ml.core.frames import safe_div as _safe_div
 from sports_ml.sports.football.constants import POSITION_PRIORS, YPRR_PRIORS
 from sports_ml.sports.football.features.player_columns import (
     STAGE2_PLAYER_FEATURE_COLUMNS,
@@ -141,10 +142,6 @@ def _gamma_sf(threshold: float, mean: NDArray[np.float64], cv: float) -> NDArray
 
 def _zero_inflated(p: NDArray[np.float64], full: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.asarray(np.clip(p * full, 0.0, 1.0), dtype=np.float64)
-
-
-def _safe_div(num: NDArray[np.float64], den: NDArray[np.float64]) -> NDArray[np.float64]:
-    return np.divide(num, den, out=np.zeros_like(num), where=den > 1e-12)
 
 
 def add_threshold_probabilities(

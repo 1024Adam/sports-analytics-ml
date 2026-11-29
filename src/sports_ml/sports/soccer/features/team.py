@@ -26,10 +26,10 @@ from sports_ml.core.temporal import (
     pregame_ewma,
     pregame_exposure_rate,
     pregame_rolling_mean,
-    pregame_rolling_sum,
     pregame_sample_count,
     sort_events_chronologically,
 )
+from sports_ml.core.temporal import pregame_share_expr as _pregame_share_expr
 from sports_ml.sports.soccer.constants import get_stadium_metadata, normalize_soccer_club
 from sports_ml.sports.soccer.ingestion.non_league_fixtures import (
     EUROPEAN_COMPETITION_TYPES,
@@ -186,18 +186,6 @@ def _annotate_promoted_and_matches_14d(sorted_df: pl.DataFrame) -> pl.DataFrame:
         pl.Series("venue_lon", lon_out, dtype=pl.Float64),
         pl.Series("venue_timezone", tz_out, dtype=pl.Utf8),
     )
-
-
-def _pregame_share_expr(
-    for_col: str,
-    against_col: str,
-    window: int,
-    group_by: str,
-) -> pl.Expr:
-    f_sum = pregame_rolling_sum(for_col, window=window, group_by=group_by)
-    a_sum = pregame_rolling_sum(against_col, window=window, group_by=group_by)
-    denom = f_sum + a_sum
-    return f_sum / pl.when(denom > 0.0).then(denom).otherwise(None)
 
 
 def compute_cross_competition_fatigue_features(

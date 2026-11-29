@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 import polars as pl
 
+from sports_ml.core.frames import cast_to_schema as _cast_to_schema
 from sports_ml.core.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.football.adapter import gsis_id_to_int
 from sports_ml.sports.football.constants import (
@@ -82,16 +83,6 @@ def assert_games_quarantined(games_df: pl.DataFrame) -> None:
     leaked = sorted(QUARANTINED_SCHEDULE_COLUMNS.intersection(games_df.columns))
     if leaked:
         raise ValueError(f"Quarantined schedule columns present in Silver games: {leaked}.")
-
-
-def _cast_to_schema(df: pl.DataFrame, schema: dict[str, pl.DataType]) -> pl.DataFrame:
-    if df.is_empty():
-        return pl.DataFrame(schema=schema)
-    exprs = [
-        pl.col(col).cast(dtype) if col in df.columns else pl.lit(None, dtype=dtype).alias(col)
-        for col, dtype in schema.items()
-    ]
-    return df.select(exprs)
 
 
 def _gsis_or_none(value: Any) -> int | None:

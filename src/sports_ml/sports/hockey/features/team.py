@@ -17,10 +17,10 @@ from sports_ml.core.temporal import (
     pregame_ewma,
     pregame_exposure_rate,
     pregame_rolling_mean,
-    pregame_rolling_sum,
     pregame_sample_count,
     sort_events_chronologically,
 )
+from sports_ml.core.temporal import pregame_share_expr as _pregame_share_expr
 
 TEAM_SHRINKAGE_K: Final[float] = 8.0
 DEFAULT_TEAM_WINDOWS: Final[tuple[int, ...]] = (5, 10, 25)
@@ -68,19 +68,6 @@ def _ensure_team_log_columns(df: pl.DataFrame) -> pl.DataFrame:
         pl.lit(val, dtype=dtype).alias(col) for col, val, dtype in defaults if col not in df.columns
     ]
     return df.with_columns(missing_exprs) if missing_exprs else df
-
-
-def _pregame_share_expr(
-    for_col: str,
-    against_col: str,
-    window: int,
-    group_by: str,
-) -> pl.Expr:
-    """Compute leak-free shifted rolling share `sum(for) / (sum(for) + sum(against))`."""
-    f_sum = pregame_rolling_sum(for_col, window=window, group_by=group_by)
-    a_sum = pregame_rolling_sum(against_col, window=window, group_by=group_by)
-    denom = f_sum + a_sum
-    return f_sum / pl.when(denom > 0.0).then(denom).otherwise(None)
 
 
 def build_team_rolling_features(

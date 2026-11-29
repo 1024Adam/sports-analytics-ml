@@ -7,12 +7,13 @@ fundamental models while preserving `market_*` columns for evaluation-only bench
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Final
 
-import polars as pl
-
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.market import (
+    assert_zero_odds_contamination,
+    filter_forbidden_market_columns,
+    strip_market_columns_from_frame,
+)
 from sports_ml.sports.soccer.features.goalkeeper import (
     build_goalkeeper_rolling_features,
     resolve_team_starting_gk_features,
@@ -28,28 +29,6 @@ from sports_ml.sports.soccer.features.team import (
 )
 from sports_ml.sports.soccer.models.stage1_match import SOCCER_STAGE1_CANDIDATE_FEATURE_COLS
 from sports_ml.sports.soccer.models.stage2_player import SOCCER_STAGE2_OUTFIELD_FEATURE_COLS
-
-
-def filter_forbidden_market_columns(columns: Sequence[str]) -> tuple[str, ...]:
-    """Strip any `market_*` or `*odds*` column names from a candidate feature list."""
-    return tuple(c for c in columns if not is_forbidden_market_column(c))
-
-
-def assert_zero_odds_contamination(columns: Sequence[str]) -> None:
-    """Raise `ValueError` if any column in `columns` violates the market-odds firewall."""
-    contaminated = [c for c in columns if is_forbidden_market_column(c)]
-    if contaminated:
-        raise ValueError(
-            "Market/odds contamination detected in feature columns: "
-            f"{contaminated}. Market columns are strictly evaluation-only."
-        )
-
-
-def strip_market_columns_from_frame(df: pl.DataFrame) -> pl.DataFrame:
-    """Return a copy of `df` with all `market_*` and `*odds*` columns removed."""
-    drop_cols = [c for c in df.columns if is_forbidden_market_column(c)]
-    return df.drop(drop_cols) if drop_cols else df
-
 
 STAGE1_FEATURE_COLUMNS: Final[tuple[str, ...]] = filter_forbidden_market_columns(
     SOCCER_STAGE1_CANDIDATE_FEATURE_COLS

@@ -12,12 +12,13 @@ Every snapshot carries `as_of_time_utc`; a resolver call only reads rows with
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Final, Literal
 
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
+from sports_ml.core.frames import to_utc as _utc
 from sports_ml.sports.football.constants import normalize_football_team
 
 TIER1_CUTOFF_MINUTES: Final[int] = 90
@@ -99,10 +100,6 @@ def status_play_probability(report_status: str | None, practice_status: str | No
         if practice.startswith(token):
             return mult
     return 1.0
-
-
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 class FootballStartingQBResolver:

@@ -20,6 +20,7 @@ from typing import Final, NamedTuple
 
 import polars as pl
 
+from sports_ml.core.frames import safe_ratio as _safe_ratio
 from sports_ml.core.shrinkage import bayesian_shrinkage
 from sports_ml.core.temporal import pregame_exposure_rate
 from sports_ml.sports.football.constants import TEAM_MICRO_NGS_COLUMNS, TEAM_MICRO_PBP_COLUMNS
@@ -106,10 +107,6 @@ _REQUIRED_LOG_COLUMNS: Final[tuple[str, ...]] = (
     *TEAM_MICRO_NGS_COLUMNS,
     "has_ngs",
 )
-
-
-def _safe_ratio(num: pl.Expr, den: pl.Expr) -> pl.Expr:
-    return num / pl.when(den > 0.0).then(den).otherwise(None)
 
 
 def _team_rows(games_df: pl.DataFrame) -> pl.DataFrame:

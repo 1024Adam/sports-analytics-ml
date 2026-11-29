@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -19,6 +19,8 @@ import polars as pl
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from sports_ml.core.cache import read_cached_json, write_cached_json
+from sports_ml.core.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.frames import parse_utc_timestamp
 from sports_ml.sports.baseball.adapter import (
     outs_to_true_innings,
     parse_baseball_ip_to_outs,
@@ -61,16 +63,6 @@ _NPB_VENUE_KEYWORDS: Final[list[tuple[tuple[str, ...], str]]] = [
     (("BELLUNA", "METLIFE", "SEIBU DOME", "ベルーナ", "西武ドーム"), "NPB_BELLUNA_DOME"),
     (("ES CON", "HOKKAIDO", "エスコン"), "NPB_ES_CON_FIELD"),
 ]
-
-
-def _cast_to_schema(df: pl.DataFrame, schema: dict[str, pl.DataType]) -> pl.DataFrame:
-    if df.is_empty():
-        return pl.DataFrame(schema=schema)
-    exprs = [
-        pl.col(col).cast(dtype) if col in df.columns else pl.lit(None, dtype=dtype).alias(col)
-        for col, dtype in schema.items()
-    ]
-    return df.select(exprs)
 
 
 def namespace_npb_game_id(raw_id: int | str) -> int:
@@ -162,18 +154,6 @@ def _compute_npb_woba_num(
     )
 
 
-def _parse_utc_timestamp(ts_str: str | None, fallback_date: date) -> datetime:
-    if ts_str:
-        cleaned = ts_str.strip().replace("Z", "+00:00")
-        try:
-            dt = datetime.fromisoformat(cleaned)
-            return dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-        except ValueError:
-            pass
-    # Typical NPB night game starts at 18:00 JST = 09:00 UTC
-    return datetime(fallback_date.year, fallback_date.month, fallback_date.day, 9, 0, tzinfo=UTC)
-
-
 def parse_npb_schedule_payload(
     payload: Mapping[str, Any] | Sequence[Mapping[str, Any]],
     *,
@@ -199,7 +179,10 @@ def parse_npb_schedule_payload(
         date_str = str(g.get("game_date") or g.get("date") or "2025-04-01")
         game_date = date.fromisoformat(date_str[:10])
         season_val = int(season or g.get("season") or game_date.year)
-        start_utc = _parse_utc_timestamp(g.get("start_time_utc") or g.get("start_time"), game_date)
+        # Typical NPB night game starts at 18:00 JST = 09:00 UTC
+        start_utc = parse_utc_timestamp(
+            g.get("start_time_utc") or g.get("start_time"), game_date, fallback_hour_utc=9
+        )
 
         home_team = normalize_baseball_team(str(g.get("home_team") or g.get("home") or "YOM"))
         away_team = normalize_baseball_team(str(g.get("away_team") or g.get("away") or "HAN"))
