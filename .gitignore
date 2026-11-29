@@ -1,5 +1,5 @@
 # Data Lakehouse & Model Artifacts (never commit raw/processed data or binaries)
-data/
+/data/
 artifacts/
 *.parquet
 *.pkl

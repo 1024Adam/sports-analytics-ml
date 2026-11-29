@@ -585,5 +585,6 @@ Live pre-game predictions surface explicit confidence indicators in the `Predict
 * **Git SHA is audit-only.** `git_commit_sha` is recorded for traceability and is not enforced.
 * **What the hashes do not cover.** They protect against corruption, partial writes, and swapping a pickle alone, **not** against someone who can rewrite both the pickle and `metadata.json`.
 * **Atomic publication.** A bundle is written to a staging directory, loaded back and validated, and only then swapped into place, so a failed publish never leaves a half-written bundle (the previous bundle is restored on failure).
+* **Process-shared writes.** Raw Gzip and NFL Parquet/weather caches and prediction-ledger updates use per-target POSIX file locks with a 30-second timeout; model bundle publication is serialized per sport. Lock files are retained under the user's system temporary directory so processes cannot bypass a lock by racing to recreate an unlinked lock file. This is local-host coordination, not distributed locking; lock timeout errors are surfaced to the caller.
 
 

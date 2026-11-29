@@ -10,6 +10,8 @@ window.
 from __future__ import annotations
 
 import io
+import os
+import tempfile
 import time
 from datetime import date
 from functools import partial
@@ -28,6 +30,7 @@ from tenacity import (
 
 from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
 from sports_ml.core.data.http import is_retryable
+from sports_ml.core.data.locks import file_lock
 
 NFLVERSE_RELEASE_BASE_URL: Final[str] = (
     "https://github.com/nflverse/nflverse-data/releases/download"
@@ -239,9 +242,15 @@ class NflverseClient:
             write_gzip_bytes(path, raw)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(path)
+        with file_lock(path):
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as tmp_file:
+                    tmp_file.write(raw)
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     def fetch_asset(
         self,

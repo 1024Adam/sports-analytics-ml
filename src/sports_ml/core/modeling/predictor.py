@@ -8,6 +8,8 @@ semantics (binary vs. 1X2), confidence-warning content and ledger columns.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -16,6 +18,7 @@ from typing import Any, ClassVar, Generic, Literal, TypeVar
 import polars as pl
 
 from sports_ml.config import Settings, get_settings
+from sports_ml.core.data.locks import file_lock
 from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 
 S1 = TypeVar("S1")
@@ -91,14 +94,26 @@ def append_ledger_row(
 
     Existing columns are aligned with `how`; `dedupe_subset` keeps only the last row per key.
     """
-    if ledger_path.exists():
-        existing = pl.read_parquet(ledger_path)
-        combined = pl.concat([existing, new_rows], how=how)
-        if dedupe_subset is not None:
-            combined = combined.unique(subset=dedupe_subset, keep="last", maintain_order=True)
-    else:
-        combined = new_rows
-    combined.write_parquet(ledger_path, compression="zstd")
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(ledger_path):
+        if ledger_path.exists():
+            existing = pl.read_parquet(ledger_path)
+            combined = pl.concat([existing, new_rows], how=how)
+            if dedupe_subset is not None:
+                combined = combined.unique(subset=dedupe_subset, keep="last", maintain_order=True)
+        else:
+            combined = new_rows
+
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{ledger_path.name}.", suffix=".tmp", dir=ledger_path.parent
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            combined.write_parquet(tmp_path, compression="zstd")
+            os.replace(tmp_path, ledger_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
 
 def coalesce_right_columns(joined: pl.DataFrame, columns: tuple[str, ...]) -> pl.DataFrame:

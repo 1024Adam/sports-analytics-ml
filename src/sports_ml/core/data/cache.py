@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +20,8 @@ from typing import Any
 
 import polars as pl
 from pydantic import BaseModel, ConfigDict
+
+from sports_ml.core.data.locks import file_lock
 
 
 class CacheCompactionReport(BaseModel):
@@ -66,14 +70,21 @@ def write_gzip_bytes(
     """Atomically write Gzip-compressed bytes and remove any legacy uncompressed sibling file."""
     target_gz = _ensure_gz_path(gz_path)
     target_gz.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_gz.with_name(f".{target_gz.name}.tmp")
-    compressed = gzip.compress(raw_bytes, compresslevel=compresslevel)
-    tmp_path.write_bytes(compressed)
-    tmp_path.replace(target_gz)
+    with file_lock(target_gz):
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target_gz.name}.", suffix=".tmp", dir=target_gz.parent
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as tmp_file:
+                tmp_file.write(gzip.compress(raw_bytes, compresslevel=compresslevel))
+            os.replace(tmp_path, target_gz)
 
-    legacy_path = _legacy_uncompressed_path(target_gz)
-    if legacy_path != target_gz and legacy_path.exists():
-        legacy_path.unlink(missing_ok=True)
+            legacy_path = _legacy_uncompressed_path(target_gz)
+            if legacy_path != target_gz and legacy_path.exists():
+                legacy_path.unlink(missing_ok=True)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     return target_gz
 

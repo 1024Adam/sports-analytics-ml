@@ -20,6 +20,8 @@ from typing import Any
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
+from sports_ml.core.data.locks import file_lock
+
 
 class SchemaMismatchError(ValueError):
     """Raised when live inference features do not match the saved model schema fingerprint."""
@@ -219,33 +221,36 @@ class ModelRegistry:
         )
 
         sport_dir.mkdir(parents=True, exist_ok=True)
-        # Staging lives beside the targets so the final renames stay on one filesystem.
-        staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=sport_dir))
-        try:
-            staged = staging_root / "bundle"
-            staged.mkdir()
-            (staged / "metadata.json").write_text(
-                metadata.model_dump_json(indent=2), encoding="utf-8"
-            )
-            (staged / "stage1_model.pkl").write_bytes(stage1_bytes)
-            if stage2_bytes is not None:
-                (staged / "stage2_model.pkl").write_bytes(stage2_bytes)
+        with file_lock(self.artifacts_dir / f".{sport}.publish"):
+            # Staging lives beside the targets so the final renames stay on one filesystem.
+            staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=sport_dir))
+            try:
+                staged = staging_root / "bundle"
+                staged.mkdir()
+                (staged / "metadata.json").write_text(
+                    metadata.model_dump_json(indent=2), encoding="utf-8"
+                )
+                (staged / "stage1_model.pkl").write_bytes(stage1_bytes)
+                if stage2_bytes is not None:
+                    (staged / "stage2_model.pkl").write_bytes(stage2_bytes)
 
-            loaded = self.load_bundle(staged)
-            if require_stage2 and (
-                loaded.stage2_model is None or loaded.metadata.stage2_schema_sha256 is None
-            ):
-                raise ValueError("Staged bundle is missing a valid Stage 2 model and fingerprint.")
+                loaded = self.load_bundle(staged)
+                if require_stage2 and (
+                    loaded.stage2_model is None or loaded.metadata.stage2_schema_sha256 is None
+                ):
+                    raise ValueError(
+                        "Staged bundle is missing a valid Stage 2 model and fingerprint."
+                    )
 
-            replacements: list[tuple[Path, Path]] = []
-            for index, target in enumerate(targets):
-                new_dir = staged if index == 0 else staging_root / f"copy-{index}"
-                if index > 0:
-                    shutil.copytree(staged, new_dir)
-                replacements.append((target, new_dir))
-            self._publish(replacements, staging_root)
-        finally:
-            shutil.rmtree(staging_root, ignore_errors=True)
+                replacements: list[tuple[Path, Path]] = []
+                for index, target in enumerate(targets):
+                    new_dir = staged if index == 0 else staging_root / f"copy-{index}"
+                    if index > 0:
+                        shutil.copytree(staged, new_dir)
+                    replacements.append((target, new_dir))
+                self._publish(replacements, staging_root)
+            finally:
+                shutil.rmtree(staging_root, ignore_errors=True)
 
         return targets[0]
 
