@@ -182,6 +182,93 @@ def _parse_fixture_datetime(
     return parsed_date, datetime.combine(parsed_date, parsed_time, tzinfo=UTC)
 
 
+def _team_centric_row(
+    rec: Mapping[str, Any], season: int, m_date: date, dt_utc: datetime, comp_type: str
+) -> dict[str, Any]:
+    """Schedule row from a team-centric record (`team`, `opponent`, `is_home`)."""
+    team_code = normalize_soccer_club(str(rec["team"]))
+    opp_code = normalize_soccer_club(str(rec.get("opponent") or "OPP"))
+    raw_is_home = rec.get("is_home")
+    if isinstance(raw_is_home, str):
+        is_home = raw_is_home.strip().lower() in {"true", "1", "h", "home", "yes"}
+    else:
+        is_home = bool(raw_is_home) if raw_is_home is not None else True
+
+    raw_et = rec.get("extra_time_played")
+    if isinstance(raw_et, str):
+        extra_time = raw_et.strip().lower() in {"true", "1", "yes", "et", "aet"}
+    else:
+        extra_time = bool(raw_et) if raw_et is not None else False
+
+    raw_load = rec.get("squad_minutes_load")
+    squad_load = (
+        float(raw_load)
+        if raw_load is not None and str(raw_load).strip() != ""
+        else (DEFAULT_EXTRA_TIME_SQUAD_MINUTES if extra_time else DEFAULT_REGULATION_SQUAD_MINUTES)
+    )
+    raw_lat = rec.get("venue_lat")
+    raw_lon = rec.get("venue_lon")
+    lat_val = float(raw_lat) if raw_lat is not None and str(raw_lat).strip() != "" else None
+    lon_val = float(raw_lon) if raw_lon is not None and str(raw_lon).strip() != "" else None
+    v_lat, v_lon = resolve_fixture_venue_coords(
+        team_code, opp_code, comp_type, is_home, lat_val, lon_val
+    )
+    return {
+        "season": season,
+        "match_date": m_date,
+        "start_time_utc": dt_utc,
+        "team": team_code,
+        "opponent": opp_code,
+        "competition_type": comp_type,
+        "is_home": is_home,
+        "venue_lat": v_lat,
+        "venue_lon": v_lon,
+        "extra_time_played": extra_time,
+        "squad_minutes_load": squad_load,
+    }
+
+
+def _match_centric_rows(
+    rec: Mapping[str, Any], season: int, m_date: date, dt_utc: datetime, comp_type: str
+) -> list[dict[str, Any]]:
+    """Schedule rows (one per EPL side) from a match-centric record (`home_team`, `away_team`)."""
+    h_code = normalize_soccer_club(str(rec["home_team"]))
+    a_code = normalize_soccer_club(str(rec["away_team"]))
+    raw_et = rec.get("extra_time_played")
+    extra_time = bool(raw_et) if raw_et is not None else False
+    squad_load = float(
+        rec.get("squad_minutes_load")
+        or (DEFAULT_EXTRA_TIME_SQUAD_MINUTES if extra_time else DEFAULT_REGULATION_SQUAD_MINUTES)
+    )
+    raw_lat = rec.get("venue_lat")
+    raw_lon = rec.get("venue_lon")
+    lat_val = float(raw_lat) if raw_lat is not None else None
+    lon_val = float(raw_lon) if raw_lon is not None else None
+
+    rows: list[dict[str, Any]] = []
+    for side_team, side_opp, side_home in ((h_code, a_code, True), (a_code, h_code, False)):
+        if side_team in EPL_CLUBS or comp_type == "EPL":
+            v_lat, v_lon = resolve_fixture_venue_coords(
+                side_team, side_opp, comp_type, side_home, lat_val, lon_val
+            )
+            rows.append(
+                {
+                    "season": season,
+                    "match_date": m_date,
+                    "start_time_utc": dt_utc,
+                    "team": side_team,
+                    "opponent": side_opp,
+                    "competition_type": comp_type,
+                    "is_home": side_home,
+                    "venue_lat": v_lat,
+                    "venue_lon": v_lon,
+                    "extra_time_played": extra_time,
+                    "squad_minutes_load": squad_load,
+                }
+            )
+    return rows
+
+
 def parse_non_league_fixtures_records(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -213,90 +300,9 @@ def parse_non_league_fixtures_records(
         # Support both team-centric records (`team`, `opponent`, `is_home`) and
         # match-centric records (`home_team`, `away_team`)
         if "team" in rec and rec.get("team"):
-            team_code = normalize_soccer_club(str(rec["team"]))
-            opp_code = normalize_soccer_club(str(rec.get("opponent") or "OPP"))
-            raw_is_home = rec.get("is_home")
-            if isinstance(raw_is_home, str):
-                is_home = raw_is_home.strip().lower() in {"true", "1", "h", "home", "yes"}
-            else:
-                is_home = bool(raw_is_home) if raw_is_home is not None else True
-
-            raw_et = rec.get("extra_time_played")
-            if isinstance(raw_et, str):
-                extra_time = raw_et.strip().lower() in {"true", "1", "yes", "et", "aet"}
-            else:
-                extra_time = bool(raw_et) if raw_et is not None else False
-
-            raw_load = rec.get("squad_minutes_load")
-            squad_load = (
-                float(raw_load)
-                if raw_load is not None and str(raw_load).strip() != ""
-                else (
-                    DEFAULT_EXTRA_TIME_SQUAD_MINUTES
-                    if extra_time
-                    else DEFAULT_REGULATION_SQUAD_MINUTES
-                )
-            )
-            raw_lat = rec.get("venue_lat")
-            raw_lon = rec.get("venue_lon")
-            lat_val = float(raw_lat) if raw_lat is not None and str(raw_lat).strip() != "" else None
-            lon_val = float(raw_lon) if raw_lon is not None and str(raw_lon).strip() != "" else None
-            v_lat, v_lon = resolve_fixture_venue_coords(
-                team_code, opp_code, comp_type, is_home, lat_val, lon_val
-            )
-            rows.append(
-                {
-                    "season": season,
-                    "match_date": m_date,
-                    "start_time_utc": dt_utc,
-                    "team": team_code,
-                    "opponent": opp_code,
-                    "competition_type": comp_type,
-                    "is_home": is_home,
-                    "venue_lat": v_lat,
-                    "venue_lon": v_lon,
-                    "extra_time_played": extra_time,
-                    "squad_minutes_load": squad_load,
-                }
-            )
+            rows.append(_team_centric_row(rec, season, m_date, dt_utc, comp_type))
         elif "home_team" in rec and "away_team" in rec:
-            h_code = normalize_soccer_club(str(rec["home_team"]))
-            a_code = normalize_soccer_club(str(rec["away_team"]))
-            raw_et = rec.get("extra_time_played")
-            extra_time = bool(raw_et) if raw_et is not None else False
-            squad_load = float(
-                rec.get("squad_minutes_load")
-                or (
-                    DEFAULT_EXTRA_TIME_SQUAD_MINUTES
-                    if extra_time
-                    else DEFAULT_REGULATION_SQUAD_MINUTES
-                )
-            )
-            raw_lat = rec.get("venue_lat")
-            raw_lon = rec.get("venue_lon")
-            lat_val = float(raw_lat) if raw_lat is not None else None
-            lon_val = float(raw_lon) if raw_lon is not None else None
-
-            for side_team, side_opp, side_home in ((h_code, a_code, True), (a_code, h_code, False)):
-                if side_team in EPL_CLUBS or comp_type == "EPL":
-                    v_lat, v_lon = resolve_fixture_venue_coords(
-                        side_team, side_opp, comp_type, side_home, lat_val, lon_val
-                    )
-                    rows.append(
-                        {
-                            "season": season,
-                            "match_date": m_date,
-                            "start_time_utc": dt_utc,
-                            "team": side_team,
-                            "opponent": side_opp,
-                            "competition_type": comp_type,
-                            "is_home": side_home,
-                            "venue_lat": v_lat,
-                            "venue_lon": v_lon,
-                            "extra_time_played": extra_time,
-                            "squad_minutes_load": squad_load,
-                        }
-                    )
+            rows.extend(_match_centric_rows(rec, season, m_date, dt_utc, comp_type))
 
     if not rows:
         return pl.DataFrame(schema=SILVER_CLUB_ALL_COMPETITIONS_SCHEDULE_SCHEMA)

@@ -17,6 +17,7 @@ from sports_ml.core.shrinkage import shrink_scalar
 from sports_ml.core.temporal import sort_events_chronologically
 from sports_ml.sports.baseball.constants import (
     SHRINKAGE_K_TEAM_GAMES,
+    LeagueSabermetricPriors,
     get_league_sabermetric_priors,
     normalize_baseball_team,
     resolve_team_league,
@@ -134,25 +135,10 @@ class _ClubReliefIndex:
         return results
 
 
-def build_bullpen_pregame_features(
-    games_df: pl.DataFrame,
+def _build_bullpen_indexes(
     team_logs_df: pl.DataFrame,
-    pitcher_logs_df: pl.DataFrame | None = None,
-) -> pl.DataFrame:
-    """Compute strictly pre-game bullpen skill and 3-day fatigue features for `games_df`.
-
-    For every game `(start_time_utc, event_seq)`:
-    - `bp_pitches_last_1d`: Relief pitches thrown by the team on `game_date - 1d` (plus
-      earlier same-day Game 1 relief pitches when evaluating Game 2 of a doubleheader!).
-    - `bp_pitches_last_3d` & `bp_outs_last_3d`: Relief pitches and outs over the prior 3
-      calendar days (`0 <= (game_date - prev_date).days <= 3` and `< (start_time_utc, event_seq)`).
-    - `high_leverage_arms_unavailable_count`: Number of the club's top-3 relievers (by
-      prior relief appearances/outs) who pitched on consecutive prior days (`d-1` and `d-2`),
-      pitched earlier today in Game 1 of a doubleheader, or threw `>= 28` pitches yesterday.
-    """
-    if games_df.is_empty():
-        return games_df
-
+    pitcher_logs_df: pl.DataFrame | None,
+) -> tuple[dict[str, _ClubTeamIndex], dict[str, _ClubReliefIndex]]:
     team_hist_by_club: dict[str, list[dict[str, Any]]] = {}
     if not team_logs_df.is_empty():
         t_work = team_logs_df
@@ -180,8 +166,14 @@ def build_bullpen_pregame_features(
 
     team_idx = {c: _ClubTeamIndex(rows) for c, rows in team_hist_by_club.items()}
     rp_idx = {c: _ClubReliefIndex(rows) for c, rows in rp_hist_by_club.items()}
+    return team_idx, rp_idx
 
-    games = list(games_df.iter_rows(named=True))
+
+def _high_leverage_unavailable_counts(
+    games: list[dict[str, Any]],
+    rp_idx: dict[str, _ClubReliefIndex],
+) -> tuple[list[tuple[datetime, int]], dict[tuple[int, str], int]]:
+    """Per-game keys and `(game_index, side) -> fatigued top-3 reliever count`."""
     game_keys: list[tuple[datetime, int]] = []
     hl_queries: dict[str, list[tuple[tuple[datetime, int], int, str]]] = {}
     for gi, g in enumerate(games):
@@ -198,6 +190,87 @@ def build_bullpen_pregame_features(
             continue
         for gi, side, count in index.high_leverage_unavailable(queries, games):
             hl_counts[(gi, side)] = count
+    return game_keys, hl_counts
+
+
+def _shrunk_bullpen_quality(
+    recent_rp: list[dict[str, Any]],
+    recent_t: list[dict[str, Any]],
+    lg_priors: LeagueSabermetricPriors,
+) -> tuple[float, float]:
+    """Shrunk `(bp_xfip, bp_k_minus_bb_pct)` from relief logs, falling back to team logs/priors."""
+    if recent_rp:
+        tot_rp_outs = sum(int(r.get("outs_pitched") or 0) for r in recent_rp)
+        tot_rp_bf = sum(int(r.get("batters_faced") or 0) for r in recent_rp)
+        tot_rp_k = sum(int(r.get("k_recorded") or 0) for r in recent_rp)
+        tot_rp_bb = sum(
+            max(
+                0,
+                int(r.get("bb_allowed") or 0)
+                - int(r.get("ibb_allowed") or 0)
+                + int(r.get("hbp_allowed") or 0),
+            )
+            for r in recent_rp
+        )
+        tot_rp_hr = sum(int(r.get("hr_allowed") or 0) for r in recent_rp)
+        tot_rp_fb = sum(int(r.get("fb_count") or 0) for r in recent_rp)
+        rp_ip = max(tot_rp_outs / 3.0, 1.0)
+        if tot_rp_fb > 0:
+            raw_bp_xfip = (
+                13.0 * (tot_rp_fb * lg_priors.lg_hr_per_fb) + 3.0 * tot_rp_bb - 2.0 * tot_rp_k
+            ) / rp_ip + lg_priors.fip_constant
+        else:
+            raw_bp_xfip = (
+                13.0 * tot_rp_hr + 3.0 * tot_rp_bb - 2.0 * tot_rp_k
+            ) / rp_ip + lg_priors.fip_constant
+        raw_bp_k_bb = (tot_rp_k - tot_rp_bb) / max(tot_rp_bf, 1)
+        bp_xfip_s = shrink_scalar(
+            raw_bp_xfip, len(recent_t) or 10, lg_priors.lg_bp_xfip, SHRINKAGE_K_TEAM_GAMES
+        )
+        bp_k_bb_s = shrink_scalar(
+            raw_bp_k_bb,
+            len(recent_t) or 10,
+            lg_priors.lg_sp_k_pct - lg_priors.lg_sp_bb_pct + 0.020,
+            SHRINKAGE_K_TEAM_GAMES,
+        )
+    elif recent_t:
+        tot_bp_outs = sum(int(t.get("bullpen_outs_pitched") or 0) for t in recent_t)
+        tot_bp_er = sum(int(t.get("bullpen_er") or 0) for t in recent_t)
+        bp_ip = max(tot_bp_outs / 3.0, 1.0)
+        raw_bp_era = 9.0 * tot_bp_er / bp_ip
+        bp_xfip_s = shrink_scalar(
+            raw_bp_era, len(recent_t), lg_priors.lg_bp_xfip, SHRINKAGE_K_TEAM_GAMES
+        )
+        bp_k_bb_s = lg_priors.lg_sp_k_pct - lg_priors.lg_sp_bb_pct + 0.020
+    else:
+        bp_xfip_s = lg_priors.lg_bp_xfip
+        bp_k_bb_s = lg_priors.lg_sp_k_pct - lg_priors.lg_sp_bb_pct + 0.020
+    return bp_xfip_s, bp_k_bb_s
+
+
+def build_bullpen_pregame_features(
+    games_df: pl.DataFrame,
+    team_logs_df: pl.DataFrame,
+    pitcher_logs_df: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Compute strictly pre-game bullpen skill and 3-day fatigue features for `games_df`.
+
+    For every game `(start_time_utc, event_seq)`:
+    - `bp_pitches_last_1d`: Relief pitches thrown by the team on `game_date - 1d` (plus
+      earlier same-day Game 1 relief pitches when evaluating Game 2 of a doubleheader!).
+    - `bp_pitches_last_3d` & `bp_outs_last_3d`: Relief pitches and outs over the prior 3
+      calendar days (`0 <= (game_date - prev_date).days <= 3` and `< (start_time_utc, event_seq)`).
+    - `high_leverage_arms_unavailable_count`: Number of the club's top-3 relievers (by
+      prior relief appearances/outs) who pitched on consecutive prior days (`d-1` and `d-2`),
+      pitched earlier today in Game 1 of a doubleheader, or threw `>= 28` pitches yesterday.
+    """
+    if games_df.is_empty():
+        return games_df
+
+    team_idx, rp_idx = _build_bullpen_indexes(team_logs_df, pitcher_logs_df)
+
+    games = list(games_df.iter_rows(named=True))
+    game_keys, hl_counts = _high_leverage_unavailable_counts(games, rp_idx)
 
     out_rows: list[dict[str, Any]] = []
     for gi, g in enumerate(games):
@@ -226,55 +299,7 @@ def build_bullpen_pregame_features(
                 recent_t = t_index.last_prior(g_key, 30)
 
             recent_rp = r_index.recent_prior(g_key, g_date, 45) if r_index is not None else []
-
-            if recent_rp:
-                tot_rp_outs = sum(int(r.get("outs_pitched") or 0) for r in recent_rp)
-                tot_rp_bf = sum(int(r.get("batters_faced") or 0) for r in recent_rp)
-                tot_rp_k = sum(int(r.get("k_recorded") or 0) for r in recent_rp)
-                tot_rp_bb = sum(
-                    max(
-                        0,
-                        int(r.get("bb_allowed") or 0)
-                        - int(r.get("ibb_allowed") or 0)
-                        + int(r.get("hbp_allowed") or 0),
-                    )
-                    for r in recent_rp
-                )
-                tot_rp_hr = sum(int(r.get("hr_allowed") or 0) for r in recent_rp)
-                tot_rp_fb = sum(int(r.get("fb_count") or 0) for r in recent_rp)
-                rp_ip = max(tot_rp_outs / 3.0, 1.0)
-                if tot_rp_fb > 0:
-                    raw_bp_xfip = (
-                        13.0 * (tot_rp_fb * lg_priors.lg_hr_per_fb)
-                        + 3.0 * tot_rp_bb
-                        - 2.0 * tot_rp_k
-                    ) / rp_ip + lg_priors.fip_constant
-                else:
-                    raw_bp_xfip = (
-                        13.0 * tot_rp_hr + 3.0 * tot_rp_bb - 2.0 * tot_rp_k
-                    ) / rp_ip + lg_priors.fip_constant
-                raw_bp_k_bb = (tot_rp_k - tot_rp_bb) / max(tot_rp_bf, 1)
-                bp_xfip_s = shrink_scalar(
-                    raw_bp_xfip, len(recent_t) or 10, lg_priors.lg_bp_xfip, SHRINKAGE_K_TEAM_GAMES
-                )
-                bp_k_bb_s = shrink_scalar(
-                    raw_bp_k_bb,
-                    len(recent_t) or 10,
-                    lg_priors.lg_sp_k_pct - lg_priors.lg_sp_bb_pct + 0.020,
-                    SHRINKAGE_K_TEAM_GAMES,
-                )
-            elif recent_t:
-                tot_bp_outs = sum(int(t.get("bullpen_outs_pitched") or 0) for t in recent_t)
-                tot_bp_er = sum(int(t.get("bullpen_er") or 0) for t in recent_t)
-                bp_ip = max(tot_bp_outs / 3.0, 1.0)
-                raw_bp_era = 9.0 * tot_bp_er / bp_ip
-                bp_xfip_s = shrink_scalar(
-                    raw_bp_era, len(recent_t), lg_priors.lg_bp_xfip, SHRINKAGE_K_TEAM_GAMES
-                )
-                bp_k_bb_s = lg_priors.lg_sp_k_pct - lg_priors.lg_sp_bb_pct + 0.020
-            else:
-                bp_xfip_s = lg_priors.lg_bp_xfip
-                bp_k_bb_s = lg_priors.lg_sp_k_pct - lg_priors.lg_sp_bb_pct + 0.020
+            bp_xfip_s, bp_k_bb_s = _shrunk_bullpen_quality(recent_rp, recent_t, lg_priors)
 
             unavail_hl_count = hl_counts.get((gi, side), 0)
 

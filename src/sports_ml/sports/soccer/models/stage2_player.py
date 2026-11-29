@@ -330,6 +330,31 @@ class Stage2SoccerPlayerModel:
 
         n = player_features_df.height
         x_mat = self._extract_matrix(player_features_df)
+
+        proj_minutes, avail_w = self._project_minutes(player_features_df, x_mat, n)
+        (
+            struct_shots,
+            struct_sot,
+            struct_goals,
+            struct_assists,
+            gk_env_mod,
+            pace_env_mod,
+        ) = self._structural_counts(player_features_df, n, proj_minutes)
+        gbdt_shots, gbdt_sot, gbdt_goals, gbdt_assists = self._gbdt_counts(
+            x_mat, gk_env_mod, pace_env_mod
+        )
+        return self._blend_and_reconcile(
+            player_features_df,
+            proj_minutes,
+            avail_w,
+            (struct_shots, struct_sot, struct_goals, struct_assists),
+            (gbdt_shots, gbdt_sot, gbdt_goals, gbdt_assists),
+        )
+
+    def _project_minutes(
+        self, player_features_df: pl.DataFrame, x_mat: NDArray[np.float64], n: int
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        assert self._minutes_model is not None
         w_gbdt = self.gbdt_blend_weight
 
         # 1. Outfield Minutes Projector in [0, 90] scaled by availability_weight
@@ -360,7 +385,18 @@ class Stage2SoccerPlayerModel:
             0.0,
             90.0,
         )
+        return proj_minutes, avail_w
 
+    def _structural_counts(
+        self, player_features_df: pl.DataFrame, n: int, proj_minutes: NDArray[np.float64]
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+    ]:
         # 2. Structural per-90 priors conditioned on opponent defense, GK GSAA/90, & Stage 1
         shots_90 = np.asarray(
             player_features_df["rolling_shots_per_90"].cast(pl.Float64).to_numpy(),
@@ -447,6 +483,25 @@ class Stage2SoccerPlayerModel:
             1e-5,
             4.0,
         )
+        return (
+            struct_shots,
+            struct_sot,
+            struct_goals,
+            struct_assists,
+            gk_env_mod,
+            pace_env_mod,
+        )
+
+    def _gbdt_counts(
+        self,
+        x_mat: NDArray[np.float64],
+        gk_env_mod: NDArray[np.float64],
+        pace_env_mod: NDArray[np.float64],
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        assert self._shots_model is not None
+        assert self._sot_model is not None
+        assert self._goals_model is not None
+        assert self._assists_model is not None
 
         gbdt_shots = np.clip(
             np.asarray(self._shots_model.predict(x_mat), dtype=np.float64), 0.0, 12.0
@@ -466,6 +521,23 @@ class Stage2SoccerPlayerModel:
             * gk_env_mod
             * pace_env_mod
         )
+        return gbdt_shots, gbdt_sot, gbdt_goals, gbdt_assists
+
+    def _blend_and_reconcile(
+        self,
+        player_features_df: pl.DataFrame,
+        proj_minutes: NDArray[np.float64],
+        avail_w: NDArray[np.float64],
+        struct_counts: tuple[
+            NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]
+        ],
+        gbdt_counts: tuple[
+            NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]
+        ],
+    ) -> pl.DataFrame:
+        w_gbdt = self.gbdt_blend_weight
+        struct_shots, struct_sot, struct_goals, struct_assists = struct_counts
+        gbdt_shots, gbdt_sot, gbdt_goals, gbdt_assists = gbdt_counts
 
         proj_shots = np.clip(
             (w_gbdt * gbdt_shots + (1.0 - w_gbdt) * struct_shots) * np.clip(avail_w, 0.0, 1.0),

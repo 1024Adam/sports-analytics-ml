@@ -424,7 +424,21 @@ def build_soccer_roster_strength_features(
         outfield_feat, all_comp_schedule_df=all_comp_schedule_df
     )
 
-    working = outfield_feat
+    working = _zero_excluded_proj_minutes(outfield_feat, excluded_ids_by_match_team, event_col)
+    agg_df = _aggregate_position_strength(working, event_col)
+
+    return (
+        agg_df.join(missing_df, on=[event_col, "team"], how="left")
+        .join(xi_load_df, on=[event_col, "team"], how="left")
+        .with_columns(pl.col("active_xi_14d_all_comp_minutes").fill_null(0.0))
+    )
+
+
+def _zero_excluded_proj_minutes(
+    working: pl.DataFrame,
+    excluded_ids_by_match_team: Mapping[tuple[int, str], Sequence[int]] | None,
+    event_col: str,
+) -> pl.DataFrame:
     if excluded_ids_by_match_team:
         # Zero out projected minutes weight for players excluded by pre-match injury/suspension
         excluded_pairs = [
@@ -444,7 +458,11 @@ def build_soccer_roster_strength_features(
                 )
                 .drop("_is_excl")
             )
+    return working
 
+
+def _aggregate_position_strength(working: pl.DataFrame, event_col: str) -> pl.DataFrame:
+    """Minutes-share-weighted FWD/MID/DEF per-90 aggregates per `(event, team)`."""
     pos_sum = pl.col("proj_minutes").sum().over([event_col, "team", "position_group"])
     weighted = working.with_columns(
         (pl.col("proj_minutes") / pl.when(pos_sum > 0.0).then(pos_sum).otherwise(1.0)).alias(
@@ -525,8 +543,4 @@ def build_soccer_roster_strength_features(
         )
     )
 
-    return (
-        agg_df.join(missing_df, on=[event_col, "team"], how="left")
-        .join(xi_load_df, on=[event_col, "team"], how="left")
-        .with_columns(pl.col("active_xi_14d_all_comp_minutes").fill_null(0.0))
-    )
+    return agg_df

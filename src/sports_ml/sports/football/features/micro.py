@@ -120,27 +120,20 @@ def _team_rows(games_df: pl.DataFrame) -> pl.DataFrame:
     return pl.concat([home, away]).with_columns(pl.col("season").cast(pl.Int32))
 
 
-def build_micro_team_features(
-    games_df: pl.DataFrame,
-    micro_logs: pl.DataFrame | None,
-    *,
-    k_games: float = K_MICRO_GAMES,
-    window: int = ROLL_WINDOW,
-) -> pl.DataFrame:
-    """Per-`(game_id, team)` pre-game micro values (`MICRO_TEAM_FEATURES` + imputation flags)."""
-    own_cols = [*TEAM_MICRO_PBP_COLUMNS, *TEAM_MICRO_NGS_COLUMNS, "has_ngs"]
-    long = _team_rows(games_df)
+def _micro_frame(micro_logs: pl.DataFrame | None, own_cols: list[str]) -> pl.DataFrame:
     if micro_logs is None or micro_logs.is_empty():
-        micro = pl.DataFrame(
+        return pl.DataFrame(
             schema={"game_id": pl.Int64, "team": pl.Utf8, **{c: pl.Float64 for c in own_cols}}
         )
-    else:
-        missing = [c for c in _REQUIRED_LOG_COLUMNS if c not in micro_logs.columns]
-        if missing:
-            raise ValueError(f"Micro logs are missing required columns: {missing}.")
-        micro = micro_logs.select(
-            "game_id", "team", *[pl.col(c).cast(pl.Float64) for c in own_cols]
-        )
+    missing = [c for c in _REQUIRED_LOG_COLUMNS if c not in micro_logs.columns]
+    if missing:
+        raise ValueError(f"Micro logs are missing required columns: {missing}.")
+    return micro_logs.select("game_id", "team", *[pl.col(c).cast(pl.Float64) for c in own_cols])
+
+
+def _join_own_and_opponent(
+    long: pl.DataFrame, micro: pl.DataFrame, own_cols: list[str]
+) -> pl.DataFrame:
     own = micro.with_columns(pl.lit(True).alias("_played")).rename(
         {c: f"s_{c}" for c in [*own_cols, "_played"]}
     )
@@ -149,14 +142,18 @@ def build_micro_team_features(
         .rename({c: f"o_{c}" for c in [*own_cols, "_played"]})
         .rename({"team": "opponent"})
     )
-    long = (
+    return (
         long.join(own, on=["game_id", "team"], how="left")
         .join(opp, on=["game_id", "opponent"], how="left")
         .with_columns(pl.col("s__played").fill_null(False))
         .sort("start_time_utc", "event_seq", "game_id", "team")
     )
 
-    group = ["team", "season"]
+
+def _attach_exposure_counters(
+    long: pl.DataFrame, group: list[str]
+) -> tuple[pl.DataFrame, list[tuple[MicroMetric, str]]]:
+    """Per-side num/den columns and shifted (pre-game) counts of games carrying exposure."""
     prefixes: list[tuple[MicroMetric, str]] = []
     exprs: list[pl.Expr] = []
     for m in MICRO_METRICS:
@@ -182,7 +179,13 @@ def build_micro_team_features(
         pl.col("_played_f").cum_sum().shift(1).over("team").fill_null(0.0).alias("_hist_all"),
         pl.col("_ngs_f").cum_sum().shift(1).over("team").fill_null(0.0).alias("_ngs_hist_all"),
     )
+    return long, prefixes
 
+
+def _attach_prior_season_aggregates(
+    long: pl.DataFrame, prefixes: list[tuple[MicroMetric, str]]
+) -> pl.DataFrame:
+    """Join last season's team and league sums (`season + 1`) used as shrinkage priors."""
     played = long.filter(pl.col("s__played"))
     team_prev = (
         played.group_by("team", "season")
@@ -206,10 +209,18 @@ def build_micro_team_features(
         )
         .with_columns((pl.col("season") + 1).alias("season"))
     )
-    long = long.join(team_prev, on=["team", "season"], how="left").join(
+    return long.join(team_prev, on=["team", "season"], how="left").join(
         league_prev, on="season", how="left"
     )
 
+
+def _attach_shrunk_rolling_values(
+    long: pl.DataFrame,
+    prefixes: list[tuple[MicroMetric, str]],
+    k_games: float,
+    window: int,
+    group: list[str],
+) -> pl.DataFrame:
     feats: list[pl.Expr] = []
     league_rates: list[pl.Expr] = []
     for m, p in prefixes:
@@ -226,12 +237,16 @@ def build_micro_team_features(
         n_w = pl.min_horizontal(pl.col(f"{p}_gcum"), pl.lit(float(window)))
         feats.append(bayesian_shrinkage(roll, n_w, prior, k_games).alias(f"_v_{p}"))
         league_rates.append(league_rate.alias(f"_lg_{p}"))
-    long = long.with_columns(*feats, *league_rates)
+    return long.with_columns(*feats, *league_rates)
+
+
+def _attach_team_values(long: pl.DataFrame) -> pl.DataFrame:
+    """Per-team values: offense-only rates or `off - def` / `def - off` edges."""
 
     def v(name: str, side: str) -> pl.Expr:
         return pl.col(f"_v_{side}_{name}")
 
-    long = long.with_columns(
+    return long.with_columns(
         v("proe", "off").alias("proe"),
         v("neutral_pace", "off").alias("neutral_pace"),
         (v("pressure_rate", "def") - v("pressure_rate", "off")).alias("pressure_rate_edge"),
@@ -256,6 +271,26 @@ def build_micro_team_features(
         (pl.col("_hist_all") == 0.0).cast(pl.Int8).alias("micro_is_imputed"),
         (pl.col("_ngs_hist_all") == 0.0).cast(pl.Int8).alias("ngs_is_imputed"),
     )
+
+
+def build_micro_team_features(
+    games_df: pl.DataFrame,
+    micro_logs: pl.DataFrame | None,
+    *,
+    k_games: float = K_MICRO_GAMES,
+    window: int = ROLL_WINDOW,
+) -> pl.DataFrame:
+    """Per-`(game_id, team)` pre-game micro values (`MICRO_TEAM_FEATURES` + imputation flags)."""
+    own_cols = [*TEAM_MICRO_PBP_COLUMNS, *TEAM_MICRO_NGS_COLUMNS, "has_ngs"]
+    long = _team_rows(games_df)
+    micro = _micro_frame(micro_logs, own_cols)
+    long = _join_own_and_opponent(long, micro, own_cols)
+
+    group = ["team", "season"]
+    long, prefixes = _attach_exposure_counters(long, group)
+    long = _attach_prior_season_aggregates(long, prefixes)
+    long = _attach_shrunk_rolling_values(long, prefixes, k_games, window, group)
+    long = _attach_team_values(long)
     return long.select(
         "game_id", "event_seq", "team", *MICRO_TEAM_FEATURES, "micro_is_imputed", "ngs_is_imputed"
     ).sort("game_id", "team")

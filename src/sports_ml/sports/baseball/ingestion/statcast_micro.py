@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import polars as pl
 
@@ -70,6 +70,124 @@ def _read_pitch_frame(source: pl.DataFrame | Path | bytes) -> pl.DataFrame:
     return pl.read_csv(resolved if resolved is not None else source)
 
 
+class _PitchExprs(NamedTuple):
+    is_fb: pl.Expr
+    is_whiff: pl.Expr
+    is_out_zone: pl.Expr
+    is_chase: pl.Expr
+    is_first_p: pl.Expr
+    is_fp_strike: pl.Expr
+    is_bip: pl.Expr
+    is_hard_hit: pl.Expr
+    is_sweet_spot: pl.Expr
+    is_barrel: pl.Expr
+
+
+def _pitch_exprs() -> _PitchExprs:
+    return _PitchExprs(
+        is_fb=pl.col("pitch_type").is_in(["FF", "SI", "FC", "FA"]),
+        is_whiff=pl.col("is_whiff").cast(pl.Float64),
+        is_out_zone=pl.col("is_out_of_zone").cast(pl.Float64),
+        is_chase=(pl.col("is_out_of_zone") & pl.col("is_swing")).cast(pl.Float64),
+        is_first_p=pl.col("is_first_pitch").cast(pl.Float64),
+        is_fp_strike=(pl.col("is_first_pitch") & pl.col("is_strike")).cast(pl.Float64),
+        is_bip=pl.col("launch_speed").is_not_null(),
+        is_hard_hit=(pl.col("launch_speed") >= 95.0).cast(pl.Float64),
+        is_sweet_spot=((pl.col("launch_angle") >= 8.0) & (pl.col("launch_angle") <= 32.0)).cast(
+            pl.Float64
+        ),
+        is_barrel=pl.col("is_barrel").cast(pl.Float64),
+    )
+
+
+def _aggregate_pitcher_micro(working: pl.DataFrame, e: _PitchExprs) -> pl.DataFrame:
+    return (
+        working.group_by(
+            [
+                "game_id",
+                "event_seq",
+                "game_date",
+                "start_time_utc",
+                "season",
+                "league",
+                "pitcher_id",
+                "pitcher_team",
+            ]
+        )
+        .agg(
+            pl.when(e.is_fb)
+            .then(pl.col("release_speed"))
+            .otherwise(None)
+            .mean()
+            .alias("avg_fastball_velo"),
+            e.is_whiff.mean().fill_null(0.110).alias("swstr_pct"),
+            (e.is_chase.sum() / e.is_out_zone.sum().clip(lower_bound=1.0))
+            .fill_null(0.285)
+            .alias("o_swing_pct"),
+            (e.is_fp_strike.sum() / e.is_first_p.sum().clip(lower_bound=1.0))
+            .fill_null(0.610)
+            .alias("f_strike_pct"),
+            pl.col("estimated_woba_using_speedangle")
+            .mean()
+            .fill_null(0.312)
+            .alias("xwoba_against"),
+            pl.when(e.is_bip)
+            .then(e.is_barrel)
+            .otherwise(None)
+            .mean()
+            .fill_null(0.068)
+            .alias("barrel_pct_against"),
+        )
+        .rename({"pitcher_id": "player_id", "pitcher_team": "team"})
+        .with_columns(
+            pl.col("team").map_elements(normalize_baseball_team, return_dtype=pl.Utf8),
+            pl.col("avg_fastball_velo").fill_null(93.8),
+        )
+        .sort(["game_date", "start_time_utc", "event_seq", "game_id", "player_id"])
+    )
+
+
+def _aggregate_batter_micro(working: pl.DataFrame, e: _PitchExprs) -> pl.DataFrame:
+    return (
+        working.group_by(
+            [
+                "game_id",
+                "event_seq",
+                "game_date",
+                "start_time_utc",
+                "season",
+                "league",
+                "batter_id",
+                "batter_team",
+            ]
+        )
+        .agg(
+            pl.col("estimated_woba_using_speedangle").mean().fill_null(0.315).alias("batter_xwoba"),
+            (e.is_barrel.sum() / e.is_first_p.sum().clip(lower_bound=1.0))
+            .fill_null(0.045)
+            .alias("batter_barrel_per_pa"),
+            pl.when(e.is_bip)
+            .then(e.is_hard_hit)
+            .otherwise(None)
+            .mean()
+            .fill_null(0.390)
+            .alias("batter_hard_hit_pct"),
+            pl.when(e.is_bip)
+            .then(e.is_sweet_spot)
+            .otherwise(None)
+            .mean()
+            .fill_null(0.335)
+            .alias("batter_sweet_spot_pct"),
+            (e.is_chase.sum() / e.is_out_zone.sum().clip(lower_bound=1.0))
+            .fill_null(0.285)
+            .alias("batter_chase_pct"),
+        )
+        .rename({"batter_id": "player_id", "batter_team": "team"})
+        .with_columns(pl.col("team").map_elements(normalize_baseball_team, return_dtype=pl.Utf8))
+        .sort(["game_date", "start_time_utc", "event_seq", "game_id", "player_id"])
+    )
+
+
 def aggregate_statcast_pitches_to_micro_logs(
     source: pl.DataFrame | Path | bytes,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -87,102 +205,9 @@ def aggregate_statcast_pitches_to_micro_logs(
     if "league" not in working.columns:
         working = working.with_columns(pl.lit("MLB", dtype=pl.Utf8).alias("league"))
 
-    is_fb = pl.col("pitch_type").is_in(["FF", "SI", "FC", "FA"])
-    is_whiff = pl.col("is_whiff").cast(pl.Float64)
-    is_out_zone = pl.col("is_out_of_zone").cast(pl.Float64)
-    is_chase = (pl.col("is_out_of_zone") & pl.col("is_swing")).cast(pl.Float64)
-    is_first_p = pl.col("is_first_pitch").cast(pl.Float64)
-    is_fp_strike = (pl.col("is_first_pitch") & pl.col("is_strike")).cast(pl.Float64)
-    is_bip = pl.col("launch_speed").is_not_null()
-    is_hard_hit = (pl.col("launch_speed") >= 95.0).cast(pl.Float64)
-    is_sweet_spot = ((pl.col("launch_angle") >= 8.0) & (pl.col("launch_angle") <= 32.0)).cast(
-        pl.Float64
-    )
-    is_barrel = pl.col("is_barrel").cast(pl.Float64)
-
-    pitcher_micro = (
-        working.group_by(
-            [
-                "game_id",
-                "event_seq",
-                "game_date",
-                "start_time_utc",
-                "season",
-                "league",
-                "pitcher_id",
-                "pitcher_team",
-            ]
-        )
-        .agg(
-            pl.when(is_fb)
-            .then(pl.col("release_speed"))
-            .otherwise(None)
-            .mean()
-            .alias("avg_fastball_velo"),
-            is_whiff.mean().fill_null(0.110).alias("swstr_pct"),
-            (is_chase.sum() / is_out_zone.sum().clip(lower_bound=1.0))
-            .fill_null(0.285)
-            .alias("o_swing_pct"),
-            (is_fp_strike.sum() / is_first_p.sum().clip(lower_bound=1.0))
-            .fill_null(0.610)
-            .alias("f_strike_pct"),
-            pl.col("estimated_woba_using_speedangle")
-            .mean()
-            .fill_null(0.312)
-            .alias("xwoba_against"),
-            pl.when(is_bip)
-            .then(is_barrel)
-            .otherwise(None)
-            .mean()
-            .fill_null(0.068)
-            .alias("barrel_pct_against"),
-        )
-        .rename({"pitcher_id": "player_id", "pitcher_team": "team"})
-        .with_columns(
-            pl.col("team").map_elements(normalize_baseball_team, return_dtype=pl.Utf8),
-            pl.col("avg_fastball_velo").fill_null(93.8),
-        )
-        .sort(["game_date", "start_time_utc", "event_seq", "game_id", "player_id"])
-    )
-
-    batter_micro = (
-        working.group_by(
-            [
-                "game_id",
-                "event_seq",
-                "game_date",
-                "start_time_utc",
-                "season",
-                "league",
-                "batter_id",
-                "batter_team",
-            ]
-        )
-        .agg(
-            pl.col("estimated_woba_using_speedangle").mean().fill_null(0.315).alias("batter_xwoba"),
-            (is_barrel.sum() / is_first_p.sum().clip(lower_bound=1.0))
-            .fill_null(0.045)
-            .alias("batter_barrel_per_pa"),
-            pl.when(is_bip)
-            .then(is_hard_hit)
-            .otherwise(None)
-            .mean()
-            .fill_null(0.390)
-            .alias("batter_hard_hit_pct"),
-            pl.when(is_bip)
-            .then(is_sweet_spot)
-            .otherwise(None)
-            .mean()
-            .fill_null(0.335)
-            .alias("batter_sweet_spot_pct"),
-            (is_chase.sum() / is_out_zone.sum().clip(lower_bound=1.0))
-            .fill_null(0.285)
-            .alias("batter_chase_pct"),
-        )
-        .rename({"batter_id": "player_id", "batter_team": "team"})
-        .with_columns(pl.col("team").map_elements(normalize_baseball_team, return_dtype=pl.Utf8))
-        .sort(["game_date", "start_time_utc", "event_seq", "game_id", "player_id"])
-    )
+    exprs = _pitch_exprs()
+    pitcher_micro = _aggregate_pitcher_micro(working, exprs)
+    batter_micro = _aggregate_batter_micro(working, exprs)
 
     return (
         pitcher_micro.select(

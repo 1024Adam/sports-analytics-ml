@@ -13,122 +13,69 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Final, NamedTuple
+from typing import Final
 
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict
 
 from sports_ml.core.frames import safe_ratio as _safe_ratio
 from sports_ml.core.shrinkage import bayesian_shrinkage
 from sports_ml.core.temporal import pregame_ewma, pregame_exposure_rate
 from sports_ml.sports.football.constants import normalize_football_team
-
-K_TEAM_GAMES: Final[float] = 8.0
-EWMA_ALPHA: Final[float] = 0.30
-ROLLING_WINDOWS: Final[tuple[int, ...]] = (4, 8)
-PRIOR_WEIGHT_MIN: Final[float] = 0.35
-PRIOR_WEIGHT_MAX: Final[float] = 0.85
-DEFAULT_ROSTER_CONTINUITY: Final[float] = 0.60
-COACH_CHANGE_PRIOR_MULTIPLIER: Final[float] = 0.85
-PYTHAGOREAN_EXPONENT: Final[float] = 2.37
-FUMBLE_LOSS_RATE: Final[float] = 0.50
-ONE_SCORE_MARGIN: Final[int] = 8
-TURNOVER_DIFF_K: Final[float] = 16.0
-CLOSE_GAME_K: Final[float] = 4.0
-RED_ZONE_K_DRIVES: Final[float] = 20.0
-LEAGUE_RED_ZONE_TD_RATE: Final[float] = 0.57
-RIDGE_PLAYS_SCALE: Final[float] = 50.0
-CONTINUITY_CUTOFF_MINUTES: Final[int] = 90
-STARTER_DEPTH_RANK_MAX: Final[int] = 2
-
-
-class TeamMetric(NamedTuple):
-    """An exposure-normalized team metric `sum(num) / sum(den)` and its league default."""
-
-    name: str
-    num: str
-    den: str
-    default: float
-    defensive: bool = True
-
-
-TEAM_METRICS: Final[tuple[TeamMetric, ...]] = (
-    TeamMetric("epa_per_play", "f_off_epa", "f_off_plays", 0.0),
-    TeamMetric("pass_epa_per_dropback", "f_off_pass_epa", "f_off_dropbacks", 0.0),
-    TeamMetric("rush_epa_per_rush", "f_off_rush_epa", "f_off_rushes", -0.07),
-    TeamMetric("success_rate", "f_off_success", "f_off_plays", 0.45),
-    TeamMetric("early_down_success_rate", "f_off_early_success", "f_off_early_plays", 0.46),
-    TeamMetric("explosive_play_rate", "f_off_explosive", "f_off_plays", 0.09),
-    TeamMetric("sack_rate", "off_sacks_taken", "off_dropbacks", 0.07),
-    TeamMetric("turnover_rate", "off_turnovers", "off_plays", 0.017),
-    TeamMetric("points_per_drive", "f_off_drive_points", "f_off_drives", 1.95),
-    TeamMetric("penalty_yards_per_game", "penalty_yards", "_one", 50.0, defensive=False),
+from sports_ml.sports.football.features.team_config import (
+    CLOSE_GAME_K,
+    CONTINUITY_CUTOFF_MINUTES,
+    DEFAULT_ROSTER_CONTINUITY,
+    EWMA_ALPHA,
+    FUMBLE_LOSS_RATE,
+    K_TEAM_GAMES,
+    LEAGUE_RED_ZONE_TD_RATE,
+    ONE_SCORE_MARGIN,
+    PRIOR_WEIGHT_MAX,
+    PRIOR_WEIGHT_MIN,
+    PYTHAGOREAN_EXPONENT,
+    RED_ZONE_K_DRIVES,
+    RIDGE_PLAYS_SCALE,
+    ROLLING_WINDOWS,
+    STARTER_DEPTH_RANK_MAX,
+    TEAM_METRICS,
+    TURNOVER_DIFF_K,
+    VARIANTS,
+    TeamFeatureConfig,
+    TeamMetric,
+    metric_sides,
+    prior_season_weight_from_continuity,
+    team_feature_column_names,
 )
 
-VARIANTS: Final[tuple[str, ...]] = ("std", *(f"roll{w}" for w in ROLLING_WINDOWS), "ewma")
-
-
-class TeamFeatureConfig(BaseModel):
-    """Tunable cold-start and rolling parameters (defaults match the module constants)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    k_team_games: float = K_TEAM_GAMES
-    ewma_alpha: float = EWMA_ALPHA
-    rolling_windows: tuple[int, ...] = ROLLING_WINDOWS
-    prior_weight_min: float = PRIOR_WEIGHT_MIN
-    prior_weight_max: float = PRIOR_WEIGHT_MAX
-    ridge_lambda: float = K_TEAM_GAMES
-
-
-def metric_sides(metric: TeamMetric) -> tuple[str, ...]:
-    """Return `('off', 'def')` for two-sided metrics and `('off',)` otherwise."""
-    return ("off", "def") if metric.defensive else ("off",)
-
-
-def team_feature_column_names() -> tuple[str, ...]:
-    """Return the ordered per-team feature column names produced by the builder."""
-    cols: list[str] = []
-    for metric in TEAM_METRICS:
-        for side in metric_sides(metric):
-            cols.extend(f"{side}_{metric.name}_{variant}" for variant in VARIANTS)
-    cols.extend(
-        [
-            "adj_off_epa",
-            "adj_def_epa",
-            "adj_epa_net",
-            "turnover_diff_pg",
-            "turnover_regression_signal",
-            "fumble_luck_pg",
-            "close_game_win_pct",
-            "pythag_win_pct",
-            "pythag_luck",
-            "rz_td_rate",
-            "games_played_pre",
-            "roster_continuity",
-            "prior_season_weight",
-        ]
-    )
-    return tuple(cols)
-
-
-# ---------------------------------------------------------------------------------------
-# Roster continuity (returning production, head-coach change)
-# ---------------------------------------------------------------------------------------
-
-
-def prior_season_weight_from_continuity(
-    continuity: float,
-    *,
-    coach_changed: bool = False,
-    config: TeamFeatureConfig | None = None,
-) -> float:
-    """Map roster continuity `[0, 1]` (and a head-coach change) to the prior-season weight."""
-    cfg = config or TeamFeatureConfig()
-    c = min(max(float(continuity), 0.0), 1.0)
-    weight = cfg.prior_weight_min + (cfg.prior_weight_max - cfg.prior_weight_min) * c
-    return weight * (COACH_CHANGE_PRIOR_MULTIPLIER if coach_changed else 1.0)
+__all__ = [
+    "CLOSE_GAME_K",
+    "CONTINUITY_CUTOFF_MINUTES",
+    "DEFAULT_ROSTER_CONTINUITY",
+    "EWMA_ALPHA",
+    "FUMBLE_LOSS_RATE",
+    "K_TEAM_GAMES",
+    "LEAGUE_RED_ZONE_TD_RATE",
+    "ONE_SCORE_MARGIN",
+    "PRIOR_WEIGHT_MAX",
+    "PRIOR_WEIGHT_MIN",
+    "PYTHAGOREAN_EXPONENT",
+    "RED_ZONE_K_DRIVES",
+    "RIDGE_PLAYS_SCALE",
+    "ROLLING_WINDOWS",
+    "STARTER_DEPTH_RANK_MAX",
+    "TEAM_METRICS",
+    "TURNOVER_DIFF_K",
+    "VARIANTS",
+    "TeamFeatureConfig",
+    "TeamMetric",
+    "build_roster_continuity",
+    "build_team_rolling_features",
+    "compute_adjusted_epa_ratings",
+    "metric_sides",
+    "prior_season_weight_from_continuity",
+    "team_feature_column_names",
+]
 
 
 def _team_game_rows(games_df: pl.DataFrame) -> pl.DataFrame:
@@ -424,24 +371,9 @@ def _num_den_exprs() -> list[pl.Expr]:
     return exprs
 
 
-def build_team_rolling_features(
-    games_df: pl.DataFrame,
-    team_logs: pl.DataFrame,
-    *,
-    roster_continuity: pl.DataFrame | None = None,
-    config: TeamFeatureConfig | None = None,
+def _attach_continuity(
+    long: pl.DataFrame, roster_continuity: pl.DataFrame | None, default_w: float
 ) -> pl.DataFrame:
-    """Build per-`(game_id, team)` pre-game team features for every game (incl. upcoming).
-
-    `games_df` supplies the schedule (completed and `FUT` games); `team_logs` the completed
-    Silver team-game logs. Output columns are `game_id, event_seq, team` plus
-    `team_feature_column_names()`.
-    """
-    cfg = config or TeamFeatureConfig()
-    long = _assemble_long_frame(games_df, team_logs)
-    group = ["team", "season"]
-    default_w = cfg.prior_weight_min + 0.6 * (cfg.prior_weight_max - cfg.prior_weight_min)
-
     if roster_continuity is not None and not roster_continuity.is_empty():
         long = long.join(
             roster_continuity.select("game_id", "team", "roster_continuity", "prior_season_weight"),
@@ -453,15 +385,29 @@ def build_team_rolling_features(
             pl.lit(None, dtype=pl.Float64).alias("roster_continuity"),
             pl.lit(None, dtype=pl.Float64).alias("prior_season_weight"),
         )
-    long = long.with_columns(
+    return long.with_columns(
         pl.col("roster_continuity").fill_null(DEFAULT_ROSTER_CONTINUITY),
         pl.col("prior_season_weight").fill_null(default_w),
     )
 
-    long = long.with_columns(*_num_den_exprs())
-    nd_cols = [c for c in long.columns if c.endswith(("_num", "_den"))]
 
-    # Extra to-date counters for luck features
+_EXTRA_COLUMNS: Final[tuple[str, ...]] = (
+    "_close",
+    "_win",
+    "_close_win",
+    "_pf",
+    "_pa",
+    "_fum",
+    "_fum_lost",
+    "_rz",
+    "_rz_td",
+    "_to_diff",
+    "_played_f",
+)
+
+
+def _attach_luck_counters(long: pl.DataFrame) -> pl.DataFrame:
+    """Per-game counters feeding the luck / regression signals (`_EXTRA_COLUMNS`)."""
     long = long.with_columns(
         (pl.col("s_points_for") - pl.col("s_points_against")).alias("_pd"),
         (pl.col("o_off_turnovers") - pl.col("s_off_turnovers")).alias("_to_diff"),
@@ -478,7 +424,7 @@ def build_team_rolling_features(
         pl.when(pl.col("_pd").is_not_null()).then(pl.col("_close")).alias("_close"),
         pl.when(pl.col("_pd").is_not_null()).then(pl.col("_win")).alias("_win"),
     )
-    long = long.with_columns(
+    return long.with_columns(
         (pl.col("_close") * pl.col("_win")).alias("_close_win"),
         (pl.col("s_points_for").cast(pl.Float64)).alias("_pf"),
         (pl.col("s_points_against").cast(pl.Float64)).alias("_pa"),
@@ -488,19 +434,12 @@ def build_team_rolling_features(
         pl.col("s_off_rz_td_drives").cast(pl.Float64).alias("_rz_td"),
         pl.col("_played").cast(pl.Float64).alias("_played_f"),
     )
-    extra_cols = [
-        "_close",
-        "_win",
-        "_close_win",
-        "_pf",
-        "_pa",
-        "_fum",
-        "_fum_lost",
-        "_rz",
-        "_rz_td",
-        "_to_diff",
-        "_played_f",
-    ]
+
+
+def _attach_to_date_counters(
+    long: pl.DataFrame, nd_cols: list[str], extra_cols: list[str], group: list[str]
+) -> pl.DataFrame:
+    """Shifted cumulative sums (strictly pre-game) and per-game rates for every counter."""
 
     def to_date(col: str) -> pl.Expr:
         return (
@@ -514,7 +453,7 @@ def build_team_rolling_features(
             .alias(f"{col}_cum")
         )
 
-    long = long.with_columns(
+    return long.with_columns(
         *[to_date(c) for c in [*nd_cols, *extra_cols]],
         *[
             _safe_ratio(pl.col(f"{p}_num"), pl.col(f"{p}_den")).alias(f"{p}_pg")
@@ -522,9 +461,10 @@ def build_team_rolling_features(
         ],
     ).with_columns(pl.col("_played_f_cum").alias("games_played_pre"))
 
-    # Prior-season (team) and previous-league aggregates joined on season + 1
+
+def _attach_prior_aggregates(long: pl.DataFrame, agg_cols: list[str]) -> pl.DataFrame:
+    """Join prior-season (team) and previous-league aggregates on `season + 1`."""
     played = long.filter(pl.col("_played"))
-    agg_cols = [*nd_cols, *extra_cols]
     team_prev = (
         played.group_by("team", "season")
         .agg([pl.col(c).cast(pl.Float64).sum().alias(f"pt_{c}") for c in agg_cols])
@@ -535,12 +475,15 @@ def build_team_rolling_features(
         .agg([pl.col(c).cast(pl.Float64).sum().alias(f"pl_{c}") for c in agg_cols])
         .with_columns((pl.col("season") + 1).alias("season"))
     )
-    long = long.join(team_prev, on=["team", "season"], how="left").join(
+    return long.join(team_prev, on=["team", "season"], how="left").join(
         league_prev, on="season", how="left"
     )
 
-    w = pl.col("prior_season_weight")
-    n = pl.col("games_played_pre")
+
+def _metric_feature_exprs(
+    cfg: TeamFeatureConfig, w: pl.Expr, n: pl.Expr, group: list[str]
+) -> list[pl.Expr]:
+    """Shrunk season-to-date, rolling-window, and EWMA rate per metric and side."""
 
     def prior_expr(prefix: str, default: float) -> pl.Expr:
         team_rate = _safe_ratio(pl.col(f"pt_{prefix}_num"), pl.col(f"pt_{prefix}_den"))
@@ -576,9 +519,11 @@ def build_team_rolling_features(
                     pregame_ewma(f"{p}_pg", cfg.ewma_alpha, group), n, prior, cfg.k_team_games
                 ).alias(f"{p}_ewma")
             )
-    long = long.with_columns(*feature_exprs)
+    return feature_exprs
 
-    # Luck / regression signals
+
+def _attach_luck_features(long: pl.DataFrame, cfg: TeamFeatureConfig, w: pl.Expr) -> pl.DataFrame:
+    """Luck / regression signals from the to-date counters (all pre-game)."""
     games_td = pl.col("_played_f_cum")
     to_rate = _safe_ratio(pl.col("_to_diff_cum"), games_td)
     pyth_num = pl.col("_pf_cum") ** PYTHAGOREAN_EXPONENT
@@ -593,7 +538,7 @@ def build_team_rolling_features(
     rz_prior = pl.coalesce(
         w * rz_prev + (1.0 - w) * LEAGUE_RED_ZONE_TD_RATE, pl.lit(LEAGUE_RED_ZONE_TD_RATE)
     )
-    long = long.with_columns(
+    return long.with_columns(
         bayesian_shrinkage(to_rate, games_td, 0.0, TURNOVER_DIFF_K).alias("_to_shrunk"),
         to_rate.fill_null(0.0).alias("turnover_diff_pg"),
         (
@@ -622,7 +567,11 @@ def build_team_rolling_features(
         (pl.col("_to_shrunk") - pl.col("turnover_diff_pg")).alias("turnover_regression_signal")
     )
 
-    # Ridge strength-of-schedule (earlier-week games only)
+
+def _attach_adjusted_ratings(
+    long: pl.DataFrame, cfg: TeamFeatureConfig, default_w: float
+) -> pl.DataFrame:
+    """Ridge strength-of-schedule ratings fit on earlier-week games only."""
     epa_pg = pl.col("s_f_off_epa") / pl.when(pl.col("s_f_off_plays") > 0).then(
         pl.col("s_f_off_plays")
     )
@@ -644,7 +593,7 @@ def build_team_rolling_features(
         config=cfg,
         default_prior_weight=default_w,
     )
-    long = (
+    return (
         long.join(adj, on=["game_id", "team"], how="left")
         .with_columns(
             pl.col("adj_off_epa").fill_null(0.0),
@@ -652,6 +601,39 @@ def build_team_rolling_features(
         )
         .with_columns((pl.col("adj_off_epa") - pl.col("adj_def_epa")).alias("adj_epa_net"))
     )
+
+
+def build_team_rolling_features(
+    games_df: pl.DataFrame,
+    team_logs: pl.DataFrame,
+    *,
+    roster_continuity: pl.DataFrame | None = None,
+    config: TeamFeatureConfig | None = None,
+) -> pl.DataFrame:
+    """Build per-`(game_id, team)` pre-game team features for every game (incl. upcoming).
+
+    `games_df` supplies the schedule (completed and `FUT` games); `team_logs` the completed
+    Silver team-game logs. Output columns are `game_id, event_seq, team` plus
+    `team_feature_column_names()`.
+    """
+    cfg = config or TeamFeatureConfig()
+    long = _assemble_long_frame(games_df, team_logs)
+    group = ["team", "season"]
+    default_w = cfg.prior_weight_min + 0.6 * (cfg.prior_weight_max - cfg.prior_weight_min)
+
+    long = _attach_continuity(long, roster_continuity, default_w)
+    long = long.with_columns(*_num_den_exprs())
+    nd_cols = [c for c in long.columns if c.endswith(("_num", "_den"))]
+    long = _attach_luck_counters(long)
+    extra_cols = list(_EXTRA_COLUMNS)
+    long = _attach_to_date_counters(long, nd_cols, extra_cols, group)
+    long = _attach_prior_aggregates(long, [*nd_cols, *extra_cols])
+
+    w = pl.col("prior_season_weight")
+    n = pl.col("games_played_pre")
+    long = long.with_columns(*_metric_feature_exprs(cfg, w, n, group))
+    long = _attach_luck_features(long, cfg, w)
+    long = _attach_adjusted_ratings(long, cfg, default_w)
 
     keep = ["game_id", "event_seq", "team", *team_feature_column_names()]
     return long.select(keep).sort("game_id", "team")

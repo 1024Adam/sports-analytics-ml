@@ -126,6 +126,109 @@ def _extract_1x2_odds_from_row(
     return (None, None, None, None, None, None, None)
 
 
+_BOX_SCHEMA: Final[dict[str, pl.DataType]] = {
+    "season": pl.Int32(),
+    "match_date": pl.Date(),
+    "team": pl.Utf8(),
+    "opponent": pl.Utf8(),
+    "is_home": pl.Boolean(),
+    "goals_for": pl.Int16(),
+    "goals_against": pl.Int16(),
+    "shots_for": pl.Int16(),
+    "shots_against": pl.Int16(),
+    "sot_for": pl.Int16(),
+    "sot_against": pl.Int16(),
+    "corners_for": pl.Int16(),
+    "corners_against": pl.Int16(),
+    "fouls_for": pl.Int16(),
+    "fouls_against": pl.Int16(),
+    "yellow_cards": pl.Int16(),
+    "red_cards": pl.Int16(),
+}
+
+
+def _parse_match_outcome(
+    row: Mapping[str, Any],
+) -> tuple[int | None, int | None, str, int | None, int | None, int | None, int | None]:
+    """Return `(home_goals, away_goals, game_state, outcome_1x2, home_win, is_draw, away_win)`."""
+    fthg_raw = str(row.get("FTHG") or "").strip()
+    ftag_raw = str(row.get("FTAG") or "").strip()
+    if fthg_raw != "" and ftag_raw != "":
+        h_goals = int(float(fthg_raw))
+        a_goals = int(float(ftag_raw))
+        if h_goals > a_goals:
+            return h_goals, a_goals, "FINAL", 0, 1, 0, 0
+        if h_goals == a_goals:
+            return h_goals, a_goals, "FINAL", 1, 0, 1, 0
+        return h_goals, a_goals, "FINAL", 2, 0, 0, 1
+    return None, None, "FUT", None, None, None, None
+
+
+def _build_box_rows(
+    row: Mapping[str, Any],
+    season: int,
+    m_date: date,
+    home_team: str,
+    away_team: str,
+    h_goals: int,
+    a_goals: int,
+) -> list[dict[str, Any]]:
+    """Build the home and away boxscore rows for a completed match."""
+    hs = int(float(row.get("HS") or 12))
+    as_ = int(float(row.get("AS") or 10))
+    hst = int(float(row.get("HST") or 4))
+    ast = int(float(row.get("AST") or 4))
+    hc = int(float(row.get("HC") or 5))
+    ac = int(float(row.get("AC") or 4))
+    hf = int(float(row.get("HF") or 10))
+    af = int(float(row.get("AF") or 11))
+    hy = int(float(row.get("HY") or 2))
+    ay = int(float(row.get("AY") or 2))
+    hr = int(float(row.get("HR") or 0))
+    ar = int(float(row.get("AR") or 0))
+
+    return [
+        {
+            "season": season,
+            "match_date": m_date,
+            "team": home_team,
+            "opponent": away_team,
+            "is_home": True,
+            "goals_for": h_goals,
+            "goals_against": a_goals,
+            "shots_for": hs,
+            "shots_against": as_,
+            "sot_for": hst,
+            "sot_against": ast,
+            "corners_for": hc,
+            "corners_against": ac,
+            "fouls_for": hf,
+            "fouls_against": af,
+            "yellow_cards": hy,
+            "red_cards": hr,
+        },
+        {
+            "season": season,
+            "match_date": m_date,
+            "team": away_team,
+            "opponent": home_team,
+            "is_home": False,
+            "goals_for": a_goals,
+            "goals_against": h_goals,
+            "shots_for": as_,
+            "shots_against": hs,
+            "sot_for": ast,
+            "sot_against": hst,
+            "corners_for": ac,
+            "corners_against": hc,
+            "fouls_for": af,
+            "fouls_against": hf,
+            "yellow_cards": ay,
+            "red_cards": ar,
+        },
+    ]
+
+
 def parse_football_data_csv(
     csv_text: str,
     *,
@@ -153,27 +256,15 @@ def parse_football_data_csv(
         home_team = normalize_soccer_club(raw_home)
         away_team = normalize_soccer_club(raw_away)
 
-        fthg_raw = str(row.get("FTHG") or "").strip()
-        ftag_raw = str(row.get("FTAG") or "").strip()
-        if fthg_raw != "" and ftag_raw != "":
-            h_goals = int(float(fthg_raw))
-            a_goals = int(float(ftag_raw))
-            game_state = "FINAL"
-            if h_goals > a_goals:
-                outcome_1x2, home_win, is_draw, away_win = 0, 1, 0, 0
-            elif h_goals == a_goals:
-                outcome_1x2, home_win, is_draw, away_win = 1, 0, 1, 0
-            else:
-                outcome_1x2, home_win, is_draw, away_win = 2, 0, 0, 1
-        else:
-            h_goals = None
-            a_goals = None
-            game_state = "FUT"
-            outcome_1x2 = None
-            home_win = None
-            is_draw = None
-            away_win = None
-
+        (
+            h_goals,
+            a_goals,
+            game_state,
+            outcome_1x2,
+            home_win,
+            is_draw,
+            away_win,
+        ) = _parse_match_outcome(row)
         (
             mkt_h_odds,
             mkt_d_odds,
@@ -214,82 +305,11 @@ def parse_football_data_csv(
         )
 
         if game_state == "FINAL" and h_goals is not None and a_goals is not None:
-            hs = int(float(row.get("HS") or 12))
-            as_ = int(float(row.get("AS") or 10))
-            hst = int(float(row.get("HST") or 4))
-            ast = int(float(row.get("AST") or 4))
-            hc = int(float(row.get("HC") or 5))
-            ac = int(float(row.get("AC") or 4))
-            hf = int(float(row.get("HF") or 10))
-            af = int(float(row.get("AF") or 11))
-            hy = int(float(row.get("HY") or 2))
-            ay = int(float(row.get("AY") or 2))
-            hr = int(float(row.get("HR") or 0))
-            ar = int(float(row.get("AR") or 0))
-
-            box_rows.append(
-                {
-                    "season": int(season),
-                    "match_date": m_date,
-                    "team": home_team,
-                    "opponent": away_team,
-                    "is_home": True,
-                    "goals_for": h_goals,
-                    "goals_against": a_goals,
-                    "shots_for": hs,
-                    "shots_against": as_,
-                    "sot_for": hst,
-                    "sot_against": ast,
-                    "corners_for": hc,
-                    "corners_against": ac,
-                    "fouls_for": hf,
-                    "fouls_against": af,
-                    "yellow_cards": hy,
-                    "red_cards": hr,
-                }
-            )
-            box_rows.append(
-                {
-                    "season": int(season),
-                    "match_date": m_date,
-                    "team": away_team,
-                    "opponent": home_team,
-                    "is_home": False,
-                    "goals_for": a_goals,
-                    "goals_against": h_goals,
-                    "shots_for": as_,
-                    "shots_against": hs,
-                    "sot_for": ast,
-                    "sot_against": hst,
-                    "corners_for": ac,
-                    "corners_against": hc,
-                    "fouls_for": af,
-                    "fouls_against": hf,
-                    "yellow_cards": ay,
-                    "red_cards": ar,
-                }
+            box_rows.extend(
+                _build_box_rows(row, int(season), m_date, home_team, away_team, h_goals, a_goals)
             )
 
-    box_schema = {
-        "season": pl.Int32(),
-        "match_date": pl.Date(),
-        "team": pl.Utf8(),
-        "opponent": pl.Utf8(),
-        "is_home": pl.Boolean(),
-        "goals_for": pl.Int16(),
-        "goals_against": pl.Int16(),
-        "shots_for": pl.Int16(),
-        "shots_against": pl.Int16(),
-        "sot_for": pl.Int16(),
-        "sot_against": pl.Int16(),
-        "corners_for": pl.Int16(),
-        "corners_against": pl.Int16(),
-        "fouls_for": pl.Int16(),
-        "fouls_against": pl.Int16(),
-        "yellow_cards": pl.Int16(),
-        "red_cards": pl.Int16(),
-    }
-
+    box_schema = _BOX_SCHEMA
     matches_df = (
         pl.DataFrame(match_rows, schema=SILVER_MATCHES_SCHEMA).sort(
             ["match_date", "start_time_utc", "event_seq", "match_id"]

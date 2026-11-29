@@ -16,7 +16,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
 
 import numpy as np
 import polars as pl
@@ -33,125 +32,19 @@ from sports_ml.core.evaluation import (
     MulticlassBenchmarkReport,
     compare_multiclass_against_baselines,
 )
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.market import devig_probabilities, is_forbidden_market_column
 from sports_ml.core.ratings import compute_elo_1x2_probabilities
 from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import FoldBoundaryAudit, WalkForwardValidator
+from sports_ml.core.validation import FoldBoundaryAudit, WalkForwardSplit, WalkForwardValidator
+from sports_ml.sports.soccer.models.stage1_columns import SOCCER_STAGE1_CANDIDATE_FEATURE_COLS
 
-SOCCER_STAGE1_CANDIDATE_FEATURE_COLS: Final[tuple[str, ...]] = (
-    "elo_diff_pre",
-    "elo_home_win_prob",
-    "elo_draw_prob",
-    "elo_away_win_prob",
-    "npxgd_per_90_w10_diff",
-    "diff_open_play_npxgd_90",
-    "diff_set_piece_xg_edge",
-    "npxgf_pct_w10_diff",
-    "pressing_intensity_diff",
-    "deep_completions_per_90_w10_diff",
-    "rest_advantage",
-    "gk_gsaa_per_90_diff",
-    "fwd_npxg_per_90_diff",
-    "mid_xg_chain_per_90_diff",
-    "elo_home_pre",
-    "elo_away_pre",
-    "npxgf_per_90_w10_home",
-    "npxgf_per_90_w10_away",
-    "npxga_per_90_w10_home",
-    "npxga_per_90_w10_away",
-    "npxgd_per_90_w10_home",
-    "npxgd_per_90_w10_away",
-    "open_play_xgf_per_90_w10_home",
-    "open_play_xgf_per_90_w10_away",
-    "open_play_xga_per_90_w10_home",
-    "open_play_xga_per_90_w10_away",
-    "open_play_npxgd_per_90_w10_home",
-    "open_play_npxgd_per_90_w10_away",
-    "set_piece_xgf_per_90_w10_home",
-    "set_piece_xgf_per_90_w10_away",
-    "set_piece_xga_per_90_w10_home",
-    "set_piece_xga_per_90_w10_away",
-    "tied_state_npxgd_per_90_w10_home",
-    "tied_state_npxgd_per_90_w10_away",
-    "box_shot_share_w10_home",
-    "box_shot_share_w10_away",
-    "throughball_xgf_per_90_w10_home",
-    "throughball_xgf_per_90_w10_away",
-    "npxgf_pct_w10_home",
-    "npxgf_pct_w10_away",
-    "npxgf_pct_ewma_home",
-    "npxgf_pct_ewma_away",
-    "npxgd_per_90_ewma_home",
-    "npxgd_per_90_ewma_away",
-    "xgf_per_90_w10_home",
-    "xgf_per_90_w10_away",
-    "xga_per_90_w10_home",
-    "xga_per_90_w10_away",
-    "shots_per_90_w10_home",
-    "shots_per_90_w10_away",
-    "sot_pct_w10_home",
-    "sot_pct_w10_away",
-    "ppda_w10_home",
-    "ppda_w10_away",
-    "opp_ppda_w10_home",
-    "opp_ppda_w10_away",
-    "deep_completions_per_90_w10_home",
-    "deep_completions_per_90_w10_away",
-    "corner_share_w10_home",
-    "corner_share_w10_away",
-    "finishing_above_xg_w10_home",
-    "finishing_above_xg_w10_away",
-    "defensive_ga_above_xga_w10_home",
-    "defensive_ga_above_xga_w10_away",
-    "rest_days_home",
-    "rest_days_away",
-    "true_all_comp_rest_days_home",
-    "true_all_comp_rest_days_away",
-    "is_midweek_turnaround_home",
-    "is_midweek_turnaround_away",
-    "had_midweek_european_match_home",
-    "had_midweek_european_match_away",
-    "had_midweek_away_european_match_home",
-    "had_midweek_away_european_match_away",
-    "european_travel_km_last_7d_home",
-    "european_travel_km_last_7d_away",
-    "matches_last_14d_home",
-    "matches_last_14d_away",
-    "all_comp_matches_last_14d_home",
-    "all_comp_matches_last_14d_away",
-    "all_comp_matches_last_28d_home",
-    "all_comp_matches_last_28d_away",
-    "cup_extra_time_last_7d_home",
-    "cup_extra_time_last_7d_away",
-    "travel_km_prev_game_home",
-    "travel_km_prev_game_away",
-    "is_promoted_team_home",
-    "is_promoted_team_away",
-    "gsaa_per_90_shrunk_home",
-    "gsaa_per_90_shrunk_away",
-    "save_pct_shrunk_home",
-    "save_pct_shrunk_away",
-    "clean_sheet_rate_shrunk_home",
-    "clean_sheet_rate_shrunk_away",
-    "gk_days_rest_home",
-    "gk_days_rest_away",
-    "fwd_weighted_npxg_per_90_home",
-    "fwd_weighted_npxg_per_90_away",
-    "fwd_weighted_xa_per_90_home",
-    "fwd_weighted_xa_per_90_away",
-    "mid_weighted_npxg_per_90_home",
-    "mid_weighted_npxg_per_90_away",
-    "mid_weighted_xa_per_90_home",
-    "mid_weighted_xa_per_90_away",
-    "mid_weighted_xg_chain_per_90_home",
-    "mid_weighted_xg_chain_per_90_away",
-    "def_weighted_xg_buildup_per_90_home",
-    "def_weighted_xg_buildup_per_90_away",
-    "missing_regular_minutes_home",
-    "missing_regular_minutes_away",
-    "active_xi_14d_all_comp_minutes_home",
-    "active_xi_14d_all_comp_minutes_away",
-)
+__all__ = [
+    "SOCCER_STAGE1_CANDIDATE_FEATURE_COLS",
+    "SoccerStage1BacktestResult",
+    "Stage1SoccerMatchModel",
+    "compute_dixon_coles_1x2_probabilities",
+    "run_soccer_stage1_walk_forward_backtest",
+]
 
 
 def compute_dixon_coles_1x2_probabilities(
@@ -217,6 +110,22 @@ class SoccerStage1BacktestResult:
     oof_predictions: pl.DataFrame
     benchmark_report: MulticlassBenchmarkReport
     fold_audits: list[FoldBoundaryAudit]
+
+
+def _pad_missing_classes(
+    x_train: NDArray[np.float64], y_train: NDArray[np.int64]
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    """Ensure all 3 classes (0, 1, 2) are represented for LightGBM multiclass fitting."""
+    present_classes = set(np.unique(y_train).tolist())
+    if len(present_classes) < 3:
+        pad_x = [x_train]
+        pad_y = [y_train]
+        for missing_c in (0, 1, 2):
+            if missing_c not in present_classes:
+                pad_x.append(x_train[:1])
+                pad_y.append(np.array([missing_c], dtype=np.int64))
+        return np.vstack(pad_x), np.concatenate(pad_y)
+    return x_train, y_train
 
 
 class Stage1SoccerMatchModel:
@@ -443,15 +352,11 @@ class Stage1SoccerMatchModel:
             return np.where(hg > ag, 0, np.where(hg == ag, 1, 2)).astype(np.int64)
         raise ValueError("DataFrame must contain 'outcome_1x2' or ('home_goals', 'away_goals').")
 
-    def fit(
-        self,
-        train_df: pl.DataFrame,
-        val_df: pl.DataFrame | None = None,
-    ) -> Stage1SoccerMatchModel:
-        """Fit Multiclass LightGBM, Poisson goal regressors, and out-of-fold 3-way calibrator."""
-        if train_df.is_empty():
-            raise ValueError("train_df cannot be empty.")
-
+    @staticmethod
+    def _split_fit_and_calibration(
+        train_df: pl.DataFrame, val_df: pl.DataFrame | None
+    ) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """Resolve the GBDT training frame and the chronologically later calibration frame."""
         if val_df is None:
             sorted_all = sort_events_chronologically(train_df)
             unique_ts = sorted_all["start_time_utc"].unique().sort().to_list()
@@ -481,25 +386,69 @@ class Stage1SoccerMatchModel:
                     )
             gbdt_train_df = train_df
             cal_val_df = val_df
+        return gbdt_train_df, cal_val_df
+
+    def _make_goals_regressor(self, leaves: int, min_child: int) -> LGBMRegressor:
+        return LGBMRegressor(
+            objective="poisson",
+            n_estimators=max(25, self.n_estimators // 2),
+            learning_rate=self.learning_rate,
+            num_leaves=leaves,
+            min_child_samples=min_child,
+            random_state=self.random_seed,
+            n_jobs=1,
+            verbose=-1,
+        )
+
+    def _fit_goal_regressors(
+        self,
+        gbdt_train_df: pl.DataFrame,
+        x_train: NDArray[np.float64],
+        leaves: int,
+        min_child: int,
+    ) -> None:
+        y_hg = np.clip(
+            np.asarray(
+                gbdt_train_df["home_goals"].cast(pl.Float64).to_numpy(),
+                dtype=np.float64,
+            ),
+            0.0,
+            None,
+        )
+        y_ag = np.clip(
+            np.asarray(
+                gbdt_train_df["away_goals"].cast(pl.Float64).to_numpy(),
+                dtype=np.float64,
+            ),
+            0.0,
+            None,
+        )
+        self._default_home_goals = max(0.4, float(np.mean(y_hg)))
+        self._default_away_goals = max(0.4, float(np.mean(y_ag)))
+
+        reg_h = self._make_goals_regressor(leaves, min_child)
+        reg_a = self._make_goals_regressor(leaves, min_child)
+        reg_h.fit(x_train, y_hg)
+        reg_a.fit(x_train, y_ag)
+        self._home_goals_regressor = reg_h
+        self._away_goals_regressor = reg_a
+
+    def fit(
+        self,
+        train_df: pl.DataFrame,
+        val_df: pl.DataFrame | None = None,
+    ) -> Stage1SoccerMatchModel:
+        """Fit Multiclass LightGBM, Poisson goal regressors, and out-of-fold 3-way calibrator."""
+        if train_df.is_empty():
+            raise ValueError("train_df cannot be empty.")
+
+        gbdt_train_df, cal_val_df = self._split_fit_and_calibration(train_df, val_df)
 
         self.feature_columns = self.resolve_feature_columns(gbdt_train_df)
         x_train = self._extract_matrix(gbdt_train_df)
         y_train = self._extract_target_1x2(gbdt_train_df)
 
-        # Ensure all 3 classes (0, 1, 2) are represented for LightGBM multiclass fitting
-        present_classes = set(np.unique(y_train).tolist())
-        if len(present_classes) < 3:
-            pad_x = [x_train]
-            pad_y = [y_train]
-            for missing_c in (0, 1, 2):
-                if missing_c not in present_classes:
-                    pad_x.append(x_train[:1])
-                    pad_y.append(np.array([missing_c], dtype=np.int64))
-            x_fit = np.vstack(pad_x)
-            y_fit = np.concatenate(pad_y)
-        else:
-            x_fit = x_train
-            y_fit = y_train
+        x_fit, y_fit = _pad_missing_classes(x_train, y_train)
 
         min_child = max(5, min(35, x_fit.shape[0] // 8))
         leaves = max(3, min(self.num_leaves, max(3, x_fit.shape[0] // 6)))
@@ -524,49 +473,7 @@ class Stage1SoccerMatchModel:
         self._classifier = clf
 
         if {"home_goals", "away_goals"}.issubset(gbdt_train_df.columns):
-            y_hg = np.clip(
-                np.asarray(
-                    gbdt_train_df["home_goals"].cast(pl.Float64).to_numpy(),
-                    dtype=np.float64,
-                ),
-                0.0,
-                None,
-            )
-            y_ag = np.clip(
-                np.asarray(
-                    gbdt_train_df["away_goals"].cast(pl.Float64).to_numpy(),
-                    dtype=np.float64,
-                ),
-                0.0,
-                None,
-            )
-            self._default_home_goals = max(0.4, float(np.mean(y_hg)))
-            self._default_away_goals = max(0.4, float(np.mean(y_ag)))
-
-            reg_h = LGBMRegressor(
-                objective="poisson",
-                n_estimators=max(25, self.n_estimators // 2),
-                learning_rate=self.learning_rate,
-                num_leaves=leaves,
-                min_child_samples=min_child,
-                random_state=self.random_seed,
-                n_jobs=1,
-                verbose=-1,
-            )
-            reg_a = LGBMRegressor(
-                objective="poisson",
-                n_estimators=max(25, self.n_estimators // 2),
-                learning_rate=self.learning_rate,
-                num_leaves=leaves,
-                min_child_samples=min_child,
-                random_state=self.random_seed,
-                n_jobs=1,
-                verbose=-1,
-            )
-            reg_h.fit(x_train, y_hg)
-            reg_a.fit(x_train, y_ag)
-            self._home_goals_regressor = reg_h
-            self._away_goals_regressor = reg_a
+            self._fit_goal_regressors(gbdt_train_df, x_train, leaves, min_child)
 
         raw_val_probs = self._raw_blended_probs(cal_val_df)
         y_val = self._extract_target_1x2(cal_val_df)
@@ -617,6 +524,102 @@ class Stage1SoccerMatchModel:
         )
 
 
+def _run_backtest_fold(
+    split: WalkForwardSplit,
+    *,
+    calibration_method: CalibrationMethod,
+    random_seed: int,
+) -> tuple[FoldBoundaryAudit, pl.DataFrame] | None:
+    """Fit one fold (GBDT sub-train, calibration sub-val) and predict its validation window."""
+    fold_train = sort_events_chronologically(split.train_df)
+    fold_val = sort_events_chronologically(split.val_df)
+
+    unique_train_ts = fold_train["start_time_utc"].unique().sort().to_list()
+    if len(unique_train_ts) < 2:
+        return None
+
+    cal_split_idx = max(1, int(len(unique_train_ts) * 0.8))
+    cal_cutoff_ts = unique_train_ts[cal_split_idx]
+    gbdt_sub_train = fold_train.filter(pl.col("start_time_utc") < cal_cutoff_ts)
+    cal_sub_val = fold_train.filter(pl.col("start_time_utc") >= cal_cutoff_ts)
+
+    gbdt_max_ts = gbdt_sub_train["start_time_utc"].max()
+    cal_min_ts = cal_sub_val["start_time_utc"].min()
+    cal_max_ts = cal_sub_val["start_time_utc"].max()
+    val_min_ts = fold_val["start_time_utc"].min()
+    val_max_ts = fold_val["start_time_utc"].max()
+
+    assert isinstance(gbdt_max_ts, datetime)
+    assert isinstance(cal_min_ts, datetime)
+    assert isinstance(cal_max_ts, datetime)
+    assert isinstance(val_min_ts, datetime)
+    assert isinstance(val_max_ts, datetime)
+
+    audit = FoldBoundaryAudit(
+        fold_index=split.fold_index,
+        gbdt_train_max_time=gbdt_max_ts,
+        calibrator_min_time=cal_min_ts,
+        calibrator_max_time=cal_max_ts,
+        val_min_time=val_min_ts,
+        val_max_time=val_max_ts,
+    )
+
+    model = Stage1SoccerMatchModel(
+        calibration_method=calibration_method,
+        random_seed=random_seed,
+    )
+    model.fit(gbdt_sub_train, cal_sub_val)
+    preds = model.predict(fold_val).with_columns(
+        pl.lit(split.fold_index, dtype=pl.Int32).alias("fold_index")
+    )
+    return audit, preds
+
+
+def _resolve_market_arrays(
+    oof_df: pl.DataFrame,
+) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+    """Evaluation-only market `1X2` probabilities and decimal odds from out-of-fold frames."""
+    market_probs: NDArray[np.float64] | None = None
+    market_decimal_odds: NDArray[np.float64] | None = None
+    odds_cols = {
+        "market_home_decimal_odds",
+        "market_draw_decimal_odds",
+        "market_away_decimal_odds",
+    }
+    prob_cols = {"market_prob_home", "market_prob_draw", "market_prob_away"}
+    if prob_cols.issubset(oof_df.columns):
+        market_probs = np.column_stack(
+            [
+                oof_df["market_prob_home"].cast(pl.Float64).to_numpy(),
+                oof_df["market_prob_draw"].cast(pl.Float64).to_numpy(),
+                oof_df["market_prob_away"].cast(pl.Float64).to_numpy(),
+            ]
+        )
+        if odds_cols.issubset(oof_df.columns):
+            market_decimal_odds = np.column_stack(
+                [
+                    oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
+                    oof_df["market_draw_decimal_odds"].cast(pl.Float64).to_numpy(),
+                    oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
+                ]
+            )
+    elif odds_cols.issubset(oof_df.columns):
+        raw_odds = np.column_stack(
+            [
+                oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
+                oof_df["market_draw_decimal_odds"].cast(pl.Float64).to_numpy(),
+                oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
+            ]
+        )
+        valid_rows = np.all(np.isfinite(raw_odds) & (raw_odds > 1.0), axis=1)
+        if int(np.sum(valid_rows)) > 0:
+            mkt_mat = np.full((oof_df.height, 3), np.nan, dtype=np.float64)
+            mkt_mat[valid_rows] = devig_probabilities(raw_odds[valid_rows], method="power")
+            market_probs = mkt_mat
+            market_decimal_odds = raw_odds
+    return market_probs, market_decimal_odds
+
+
 def run_soccer_stage1_walk_forward_backtest(
     features_df: pl.DataFrame,
     *,
@@ -644,49 +647,13 @@ def run_soccer_stage1_walk_forward_backtest(
     fold_audits: list[FoldBoundaryAudit] = []
 
     for split in splits:
-        fold_train = sort_events_chronologically(split.train_df)
-        fold_val = sort_events_chronologically(split.val_df)
-
-        unique_train_ts = fold_train["start_time_utc"].unique().sort().to_list()
-        if len(unique_train_ts) < 2:
+        fold = _run_backtest_fold(
+            split, calibration_method=calibration_method, random_seed=random_seed
+        )
+        if fold is None:
             continue
-
-        cal_split_idx = max(1, int(len(unique_train_ts) * 0.8))
-        cal_cutoff_ts = unique_train_ts[cal_split_idx]
-        gbdt_sub_train = fold_train.filter(pl.col("start_time_utc") < cal_cutoff_ts)
-        cal_sub_val = fold_train.filter(pl.col("start_time_utc") >= cal_cutoff_ts)
-
-        gbdt_max_ts = gbdt_sub_train["start_time_utc"].max()
-        cal_min_ts = cal_sub_val["start_time_utc"].min()
-        cal_max_ts = cal_sub_val["start_time_utc"].max()
-        val_min_ts = fold_val["start_time_utc"].min()
-        val_max_ts = fold_val["start_time_utc"].max()
-
-        assert isinstance(gbdt_max_ts, datetime)
-        assert isinstance(cal_min_ts, datetime)
-        assert isinstance(cal_max_ts, datetime)
-        assert isinstance(val_min_ts, datetime)
-        assert isinstance(val_max_ts, datetime)
-
-        fold_audits.append(
-            FoldBoundaryAudit(
-                fold_index=split.fold_index,
-                gbdt_train_max_time=gbdt_max_ts,
-                calibrator_min_time=cal_min_ts,
-                calibrator_max_time=cal_max_ts,
-                val_min_time=val_min_ts,
-                val_max_time=val_max_ts,
-            )
-        )
-
-        model = Stage1SoccerMatchModel(
-            calibration_method=calibration_method,
-            random_seed=random_seed,
-        )
-        model.fit(gbdt_sub_train, cal_sub_val)
-        preds = model.predict(fold_val).with_columns(
-            pl.lit(split.fold_index, dtype=pl.Int32).alias("fold_index")
-        )
+        audit, preds = fold
+        fold_audits.append(audit)
         oof_frames.append(preds)
 
     if not oof_frames:
@@ -712,46 +679,7 @@ def run_soccer_stage1_walk_forward_backtest(
             ]
         )
 
-    market_probs: NDArray[np.float64] | None = None
-    market_decimal_odds: NDArray[np.float64] | None = None
-    odds_cols = {
-        "market_home_decimal_odds",
-        "market_draw_decimal_odds",
-        "market_away_decimal_odds",
-    }
-    prob_cols = {"market_prob_home", "market_prob_draw", "market_prob_away"}
-    if prob_cols.issubset(oof_df.columns):
-        market_probs = np.column_stack(
-            [
-                oof_df["market_prob_home"].cast(pl.Float64).to_numpy(),
-                oof_df["market_prob_draw"].cast(pl.Float64).to_numpy(),
-                oof_df["market_prob_away"].cast(pl.Float64).to_numpy(),
-            ]
-        )
-        if odds_cols.issubset(oof_df.columns):
-            market_decimal_odds = np.column_stack(
-                [
-                    oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
-                    oof_df["market_draw_decimal_odds"].cast(pl.Float64).to_numpy(),
-                    oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
-                ]
-            )
-    elif odds_cols.issubset(oof_df.columns):
-        from sports_ml.core.market import devig_probabilities
-
-        raw_odds = np.column_stack(
-            [
-                oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
-                oof_df["market_draw_decimal_odds"].cast(pl.Float64).to_numpy(),
-                oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
-            ]
-        )
-        valid_rows = np.all(np.isfinite(raw_odds) & (raw_odds > 1.0), axis=1)
-        if int(np.sum(valid_rows)) > 0:
-            mkt_mat = np.full((oof_df.height, 3), np.nan, dtype=np.float64)
-            mkt_mat[valid_rows] = devig_probabilities(raw_odds[valid_rows], method="power")
-            market_probs = mkt_mat
-            market_decimal_odds = raw_odds
+    market_probs, market_decimal_odds = _resolve_market_arrays(oof_df)
 
     report = compare_multiclass_against_baselines(
         model_probs,

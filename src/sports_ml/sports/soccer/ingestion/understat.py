@@ -25,6 +25,21 @@ DEFAULT_USER_AGENT: Final[str] = (
     "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
 )
 
+_TEAM_MATCH_SCHEMA: Final[dict[str, pl.DataType]] = {
+    "season": pl.Int32(),
+    "match_date": pl.Date(),
+    "team": pl.Utf8(),
+    "is_home": pl.Boolean(),
+    "xgf": pl.Float64(),
+    "xga": pl.Float64(),
+    "npxgf": pl.Float64(),
+    "npxga": pl.Float64(),
+    "ppda": pl.Float64(),
+    "opp_ppda": pl.Float64(),
+    "deep_completions": pl.Int16(),
+    "opp_deep_completions": pl.Int16(),
+}
+
 
 def _to_float(val: Any, default: float = 0.0) -> float:
     if val is None or val == "":
@@ -41,6 +56,135 @@ def _compute_ppda(att_Allowed: Any, def_actions: Any) -> float:
     return att / def_act
 
 
+def _team_rows_from_teams_data(payload: Mapping[str, Any], season: int) -> list[dict[str, Any]]:
+    """Rows from Understat's `teamsData` mapping `{team_id: {"title": ..., "history": [...]}}`."""
+    rows: list[dict[str, Any]] = []
+    for team_entry in payload.values():
+        if not isinstance(team_entry, Mapping):
+            continue
+        team_code = normalize_soccer_club(str(team_entry.get("title") or ""))
+        for h in team_entry.get("history", []):
+            dt_str = str(h.get("date") or "")
+            if not dt_str:
+                continue
+            m_date = date.fromisoformat(dt_str[:10])
+            side = str(h.get("h_a") or "h").lower()
+            is_home = side == "h"
+
+            ppda_dict = h.get("ppda") or {}
+            opp_ppda_dict = h.get("ppda_allowed") or {}
+            ppda_val = (
+                _compute_ppda(ppda_dict.get("att"), ppda_dict.get("def"))
+                if isinstance(ppda_dict, Mapping)
+                else float(ppda_dict or 11.5)
+            )
+            opp_ppda_val = (
+                _compute_ppda(opp_ppda_dict.get("att"), opp_ppda_dict.get("def"))
+                if isinstance(opp_ppda_dict, Mapping)
+                else float(opp_ppda_dict or 11.5)
+            )
+
+            rows.append(
+                {
+                    "season": int(season),
+                    "match_date": m_date,
+                    "team": team_code,
+                    "is_home": is_home,
+                    "xgf": float(h.get("xG") or 0.0),
+                    "xga": float(h.get("xGA") or 0.0),
+                    "npxgf": float(h.get("npxG") or h.get("xG") or 0.0),
+                    "npxga": float(h.get("npxGA") or h.get("xGA") or 0.0),
+                    "ppda": ppda_val,
+                    "opp_ppda": opp_ppda_val,
+                    "deep_completions": int(h.get("deep") or 0),
+                    "opp_deep_completions": int(h.get("deep_allowed") or 0),
+                }
+            )
+    return rows
+
+
+def _team_rows_from_match_list(
+    payload: Sequence[Mapping[str, Any]], season: int
+) -> list[dict[str, Any]]:
+    """Two team rows (home and away) per match-centric record."""
+    rows: list[dict[str, Any]] = []
+    for item in payload:
+        dt_str = str(item.get("datetime") or item.get("date") or "")
+        if not dt_str:
+            continue
+        m_date = date.fromisoformat(dt_str[:10])
+        h_info = item.get("h") or {}
+        a_info = item.get("a") or {}
+        home_team = normalize_soccer_club(
+            str(
+                (h_info.get("title") or h_info.get("short_title"))
+                if isinstance(h_info, Mapping)
+                else item.get("home_team", "")
+            )
+        )
+        away_team = normalize_soccer_club(
+            str(
+                (a_info.get("title") or a_info.get("short_title"))
+                if isinstance(a_info, Mapping)
+                else item.get("away_team", "")
+            )
+        )
+        xg_info = item.get("xG") or {}
+        npxg_info = item.get("npxG") or {}
+        h_xg = _to_float(xg_info.get("h") if isinstance(xg_info, Mapping) else item.get("home_xg"))
+        a_xg = _to_float(xg_info.get("a") if isinstance(xg_info, Mapping) else item.get("away_xg"))
+        h_npxg = _to_float(
+            npxg_info.get("h")
+            if isinstance(npxg_info, Mapping) and npxg_info.get("h") is not None
+            else item.get("home_npxg"),
+            default=h_xg,
+        )
+        a_npxg = _to_float(
+            npxg_info.get("a")
+            if isinstance(npxg_info, Mapping) and npxg_info.get("a") is not None
+            else item.get("away_npxg"),
+            default=a_xg,
+        )
+        h_ppda = float(item.get("home_ppda") or 11.0)
+        a_ppda = float(item.get("away_ppda") or 11.0)
+        h_deep = int(item.get("home_deep") or 6)
+        a_deep = int(item.get("away_deep") or 6)
+
+        rows.append(
+            {
+                "season": int(season),
+                "match_date": m_date,
+                "team": home_team,
+                "is_home": True,
+                "xgf": h_xg,
+                "xga": a_xg,
+                "npxgf": h_npxg,
+                "npxga": a_npxg,
+                "ppda": h_ppda,
+                "opp_ppda": a_ppda,
+                "deep_completions": h_deep,
+                "opp_deep_completions": a_deep,
+            }
+        )
+        rows.append(
+            {
+                "season": int(season),
+                "match_date": m_date,
+                "team": away_team,
+                "is_home": False,
+                "xgf": a_xg,
+                "xga": h_xg,
+                "npxgf": a_npxg,
+                "npxga": h_npxg,
+                "ppda": a_ppda,
+                "opp_ppda": h_ppda,
+                "deep_completions": a_deep,
+                "opp_deep_completions": h_deep,
+            }
+        )
+    return rows
+
+
 def parse_understat_team_matches_payload(
     payload: Mapping[str, Any] | Sequence[Mapping[str, Any]],
     *,
@@ -52,144 +196,13 @@ def parse_understat_team_matches_payload(
     1. A list of match records containing `h`, `a`, `xG`, `npxG`, `ppda`, `deep`, `datetime`, or
     2. A mapping of `{team_id: {"title": ..., "history": [...]}}` from Understat's `teamsData`.
     """
-    rows: list[dict[str, Any]] = []
+    rows = (
+        _team_rows_from_teams_data(payload, season)
+        if isinstance(payload, Mapping)
+        else _team_rows_from_match_list(payload, season)
+    )
 
-    if isinstance(payload, Mapping):
-        for team_entry in payload.values():
-            if not isinstance(team_entry, Mapping):
-                continue
-            team_code = normalize_soccer_club(str(team_entry.get("title") or ""))
-            for h in team_entry.get("history", []):
-                dt_str = str(h.get("date") or "")
-                if not dt_str:
-                    continue
-                m_date = date.fromisoformat(dt_str[:10])
-                side = str(h.get("h_a") or "h").lower()
-                is_home = side == "h"
-
-                ppda_dict = h.get("ppda") or {}
-                opp_ppda_dict = h.get("ppda_allowed") or {}
-                ppda_val = (
-                    _compute_ppda(ppda_dict.get("att"), ppda_dict.get("def"))
-                    if isinstance(ppda_dict, Mapping)
-                    else float(ppda_dict or 11.5)
-                )
-                opp_ppda_val = (
-                    _compute_ppda(opp_ppda_dict.get("att"), opp_ppda_dict.get("def"))
-                    if isinstance(opp_ppda_dict, Mapping)
-                    else float(opp_ppda_dict or 11.5)
-                )
-
-                rows.append(
-                    {
-                        "season": int(season),
-                        "match_date": m_date,
-                        "team": team_code,
-                        "is_home": is_home,
-                        "xgf": float(h.get("xG") or 0.0),
-                        "xga": float(h.get("xGA") or 0.0),
-                        "npxgf": float(h.get("npxG") or h.get("xG") or 0.0),
-                        "npxga": float(h.get("npxGA") or h.get("xGA") or 0.0),
-                        "ppda": ppda_val,
-                        "opp_ppda": opp_ppda_val,
-                        "deep_completions": int(h.get("deep") or 0),
-                        "opp_deep_completions": int(h.get("deep_allowed") or 0),
-                    }
-                )
-    else:
-        for item in payload:
-            dt_str = str(item.get("datetime") or item.get("date") or "")
-            if not dt_str:
-                continue
-            m_date = date.fromisoformat(dt_str[:10])
-            h_info = item.get("h") or {}
-            a_info = item.get("a") or {}
-            home_team = normalize_soccer_club(
-                str(
-                    (h_info.get("title") or h_info.get("short_title"))
-                    if isinstance(h_info, Mapping)
-                    else item.get("home_team", "")
-                )
-            )
-            away_team = normalize_soccer_club(
-                str(
-                    (a_info.get("title") or a_info.get("short_title"))
-                    if isinstance(a_info, Mapping)
-                    else item.get("away_team", "")
-                )
-            )
-            xg_info = item.get("xG") or {}
-            npxg_info = item.get("npxG") or {}
-            h_xg = _to_float(
-                xg_info.get("h") if isinstance(xg_info, Mapping) else item.get("home_xg")
-            )
-            a_xg = _to_float(
-                xg_info.get("a") if isinstance(xg_info, Mapping) else item.get("away_xg")
-            )
-            h_npxg = _to_float(
-                npxg_info.get("h")
-                if isinstance(npxg_info, Mapping) and npxg_info.get("h") is not None
-                else item.get("home_npxg"),
-                default=h_xg,
-            )
-            a_npxg = _to_float(
-                npxg_info.get("a")
-                if isinstance(npxg_info, Mapping) and npxg_info.get("a") is not None
-                else item.get("away_npxg"),
-                default=a_xg,
-            )
-            h_ppda = float(item.get("home_ppda") or 11.0)
-            a_ppda = float(item.get("away_ppda") or 11.0)
-            h_deep = int(item.get("home_deep") or 6)
-            a_deep = int(item.get("away_deep") or 6)
-
-            rows.append(
-                {
-                    "season": int(season),
-                    "match_date": m_date,
-                    "team": home_team,
-                    "is_home": True,
-                    "xgf": h_xg,
-                    "xga": a_xg,
-                    "npxgf": h_npxg,
-                    "npxga": a_npxg,
-                    "ppda": h_ppda,
-                    "opp_ppda": a_ppda,
-                    "deep_completions": h_deep,
-                    "opp_deep_completions": a_deep,
-                }
-            )
-            rows.append(
-                {
-                    "season": int(season),
-                    "match_date": m_date,
-                    "team": away_team,
-                    "is_home": False,
-                    "xgf": a_xg,
-                    "xga": h_xg,
-                    "npxgf": a_npxg,
-                    "npxga": h_npxg,
-                    "ppda": a_ppda,
-                    "opp_ppda": h_ppda,
-                    "deep_completions": a_deep,
-                    "opp_deep_completions": h_deep,
-                }
-            )
-
-    schema = {
-        "season": pl.Int32(),
-        "match_date": pl.Date(),
-        "team": pl.Utf8(),
-        "is_home": pl.Boolean(),
-        "xgf": pl.Float64(),
-        "xga": pl.Float64(),
-        "npxgf": pl.Float64(),
-        "npxga": pl.Float64(),
-        "ppda": pl.Float64(),
-        "opp_ppda": pl.Float64(),
-        "deep_completions": pl.Int16(),
-        "opp_deep_completions": pl.Int16(),
-    }
+    schema = _TEAM_MATCH_SCHEMA
     if not rows:
         return pl.DataFrame(schema=schema)
     return (

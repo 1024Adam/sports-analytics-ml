@@ -12,6 +12,7 @@ import gzip
 import json
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +158,153 @@ def cache_stem(path: Path) -> str:
 _LEGACY_MP_TEAMS_RE = re.compile(r"^teams_(\d{4})\.csv(\.gz)?$")
 
 
+@dataclass
+class _CompactionTally:
+    estimated_bytes_after: int
+    files_compacted: int = 0
+    duplicates_removed: int = 0
+
+
+def _total_file_bytes(raw_dir: Path) -> int:
+    files = [p for p in raw_dir.rglob("*") if p.is_file() and not p.name.startswith(".")]
+    return sum(p.stat().st_size for p in files)
+
+
+def _find_moneypuck_dirs(raw_dir: Path) -> set[Path]:
+    mp_dirs: set[Path] = set()
+    if (raw_dir / "moneypuck").is_dir():
+        mp_dirs.add(raw_dir / "moneypuck")
+    if raw_dir.name == "moneypuck":
+        mp_dirs.add(raw_dir)
+    for candidate_mp in raw_dir.rglob("moneypuck"):
+        if candidate_mp.is_dir():
+            mp_dirs.add(candidate_mp)
+    return mp_dirs
+
+
+def _compact_moneypuck_dir(
+    mp_dir: Path,
+    tally: _CompactionTally,
+    handled_paths: set[Path],
+    dry_run: bool,
+) -> None:
+    team_files = [
+        p
+        for p in sorted(mp_dir.iterdir())
+        if p.is_file() and _LEGACY_MP_TEAMS_RE.match(p.name) is not None
+    ]
+    if not team_files:
+        return
+
+    target_all_gz = mp_dir / "teams_all.csv.gz"
+    target_all_meta = mp_dir / "teams_all.meta.json"
+    existing_all = resolve_cache_read_path(target_all_gz)
+
+    # Pick the newest/largest file as canonical cumulative source
+    best_source = max(
+        team_files,
+        key=lambda p: (p.stat().st_size, p.stat().st_mtime),
+    )
+    raw_payload = (
+        gzip.decompress(best_source.read_bytes())
+        if best_source.suffix == ".gz"
+        else best_source.read_bytes()
+    )
+    if existing_all is not None:
+        existing_bytes = read_cached_bytes(target_all_gz)
+        if len(existing_bytes) > len(raw_payload):
+            raw_payload = existing_bytes
+
+    compressed_payload = gzip.compress(raw_payload, compresslevel=6)
+    best_stem = cache_stem(best_source)
+    best_meta = mp_dir / f"{best_stem}.meta.json"
+
+    # Calculate size delta for dry-run and reporting
+    old_group_bytes = sum(p.stat().st_size for p in team_files)
+    if existing_all is not None and existing_all not in team_files:
+        old_group_bytes += existing_all.stat().st_size
+
+    meta_removed_bytes = 0
+    for tf in team_files:
+        stem = cache_stem(tf)
+        meta_file = mp_dir / f"{stem}.meta.json"
+        if meta_file.exists():
+            meta_removed_bytes += meta_file.stat().st_size
+            handled_paths.add(meta_file)
+        handled_paths.add(tf)
+
+    new_meta_bytes = 0
+    if target_all_meta.exists():
+        new_meta_bytes = target_all_meta.stat().st_size
+    elif best_meta.exists():
+        new_meta_bytes = best_meta.stat().st_size
+
+    tally.estimated_bytes_after += (
+        len(compressed_payload) + new_meta_bytes - old_group_bytes - meta_removed_bytes
+    )
+
+    # Count compacted vs removed duplicates
+    if existing_all is not None and existing_all.suffix == ".gz":
+        tally.duplicates_removed += len(team_files)
+    else:
+        tally.files_compacted += 1
+        tally.duplicates_removed += max(0, len(team_files) - 1)
+
+    if not dry_run:
+        write_gzip_bytes(target_all_gz, raw_payload, compresslevel=6)
+        # Verify readable by Polars before deleting legacy files
+        _ = pl.read_csv(target_all_gz, n_rows=5)
+        if not target_all_meta.exists() and best_meta.exists():
+            target_all_meta.write_bytes(best_meta.read_bytes())
+        for tf in team_files:
+            tf.unlink(missing_ok=True)
+            stem = cache_stem(tf)
+            meta_file = mp_dir / f"{stem}.meta.json"
+            if meta_file != target_all_meta and meta_file.exists():
+                meta_file.unlink(missing_ok=True)
+
+
+def _compress_remaining_files(
+    raw_dir: Path,
+    tally: _CompactionTally,
+    handled_paths: set[Path],
+    dry_run: bool,
+) -> None:
+    remaining_files = [
+        p
+        for p in sorted(raw_dir.rglob("*"))
+        if p.is_file()
+        and p not in handled_paths
+        and not p.name.startswith(".")
+        and not p.name.endswith(".meta.json")
+        and p.suffix in {".csv", ".json"}
+    ]
+
+    for file_path in remaining_files:
+        gz_target = _ensure_gz_path(file_path)
+        raw_bytes = file_path.read_bytes()
+        old_size = file_path.stat().st_size
+
+        if gz_target.exists():
+            # Already has a `.gz` sibling -> redundant uncompressed copy
+            tally.duplicates_removed += 1
+            tally.estimated_bytes_after -= old_size
+            if not dry_run:
+                file_path.unlink(missing_ok=True)
+            continue
+
+        compressed_bytes = gzip.compress(raw_bytes, compresslevel=6)
+        tally.files_compacted += 1
+        tally.estimated_bytes_after += len(compressed_bytes) - old_size
+
+        if not dry_run:
+            write_gzip_bytes(gz_target, raw_bytes, compresslevel=6)
+            # Verify integrity of written `.gz`
+            decompressed = read_cached_bytes(gz_target)
+            if decompressed != raw_bytes:
+                raise RuntimeError(f"Gzip verification failed for '{gz_target}'.")
+
+
 def compact_raw_cache_directory(
     raw_dir: Path,
     *,
@@ -180,148 +328,23 @@ def compact_raw_cache_directory(
             bytes_saved=0,
         )
 
-    all_initial_files = [
-        p for p in raw_dir.rglob("*") if p.is_file() and not p.name.startswith(".")
-    ]
-    bytes_before = sum(p.stat().st_size for p in all_initial_files)
-
-    files_compacted = 0
-    duplicates_removed = 0
-    estimated_bytes_after = bytes_before
+    bytes_before = _total_file_bytes(raw_dir)
+    tally = _CompactionTally(estimated_bytes_after=bytes_before)
 
     # Step 1: Deduplicate legacy MoneyPuck `teams_YYYY.csv[.gz]` into `teams_all.csv.gz`
-    mp_dirs: set[Path] = set()
-    if (raw_dir / "moneypuck").is_dir():
-        mp_dirs.add(raw_dir / "moneypuck")
-    if raw_dir.name == "moneypuck":
-        mp_dirs.add(raw_dir)
-    for candidate_mp in raw_dir.rglob("moneypuck"):
-        if candidate_mp.is_dir():
-            mp_dirs.add(candidate_mp)
-
     handled_paths: set[Path] = set()
-
-    for mp_dir in sorted(mp_dirs):
-        team_files = [
-            p
-            for p in sorted(mp_dir.iterdir())
-            if p.is_file() and _LEGACY_MP_TEAMS_RE.match(p.name) is not None
-        ]
-        if not team_files:
-            continue
-
-        target_all_gz = mp_dir / "teams_all.csv.gz"
-        target_all_meta = mp_dir / "teams_all.meta.json"
-        existing_all = resolve_cache_read_path(target_all_gz)
-
-        # Pick the newest/largest file as canonical cumulative source
-        best_source = max(
-            team_files,
-            key=lambda p: (p.stat().st_size, p.stat().st_mtime),
-        )
-        raw_payload = (
-            gzip.decompress(best_source.read_bytes())
-            if best_source.suffix == ".gz"
-            else best_source.read_bytes()
-        )
-        if existing_all is not None:
-            existing_bytes = read_cached_bytes(target_all_gz)
-            if len(existing_bytes) > len(raw_payload):
-                raw_payload = existing_bytes
-
-        compressed_payload = gzip.compress(raw_payload, compresslevel=6)
-        best_stem = cache_stem(best_source)
-        best_meta = mp_dir / f"{best_stem}.meta.json"
-
-        # Calculate size delta for dry-run and reporting
-        old_group_bytes = sum(p.stat().st_size for p in team_files)
-        if existing_all is not None and existing_all not in team_files:
-            old_group_bytes += existing_all.stat().st_size
-
-        meta_removed_bytes = 0
-        for tf in team_files:
-            stem = cache_stem(tf)
-            meta_file = mp_dir / f"{stem}.meta.json"
-            if meta_file.exists():
-                meta_removed_bytes += meta_file.stat().st_size
-                handled_paths.add(meta_file)
-            handled_paths.add(tf)
-
-        new_meta_bytes = 0
-        if target_all_meta.exists():
-            new_meta_bytes = target_all_meta.stat().st_size
-        elif best_meta.exists():
-            new_meta_bytes = best_meta.stat().st_size
-
-        estimated_bytes_after += (
-            len(compressed_payload) + new_meta_bytes - old_group_bytes - meta_removed_bytes
-        )
-
-        # Count compacted vs removed duplicates
-        if existing_all is not None and existing_all.suffix == ".gz":
-            duplicates_removed += len(team_files)
-        else:
-            files_compacted += 1
-            duplicates_removed += max(0, len(team_files) - 1)
-
-        if not dry_run:
-            write_gzip_bytes(target_all_gz, raw_payload, compresslevel=6)
-            # Verify readable by Polars before deleting legacy files
-            _ = pl.read_csv(target_all_gz, n_rows=5)
-            if not target_all_meta.exists() and best_meta.exists():
-                target_all_meta.write_bytes(best_meta.read_bytes())
-            for tf in team_files:
-                tf.unlink(missing_ok=True)
-                stem = cache_stem(tf)
-                meta_file = mp_dir / f"{stem}.meta.json"
-                if meta_file != target_all_meta and meta_file.exists():
-                    meta_file.unlink(missing_ok=True)
+    for mp_dir in sorted(_find_moneypuck_dirs(raw_dir)):
+        _compact_moneypuck_dir(mp_dir, tally, handled_paths, dry_run)
 
     # Step 2: Compress all remaining uncompressed `.csv` and `.json` (excluding `*.meta.json`)
-    remaining_files = [
-        p
-        for p in sorted(raw_dir.rglob("*"))
-        if p.is_file()
-        and p not in handled_paths
-        and not p.name.startswith(".")
-        and not p.name.endswith(".meta.json")
-        and p.suffix in {".csv", ".json"}
-    ]
+    _compress_remaining_files(raw_dir, tally, handled_paths, dry_run)
 
-    for file_path in remaining_files:
-        gz_target = _ensure_gz_path(file_path)
-        raw_bytes = file_path.read_bytes()
-        old_size = file_path.stat().st_size
-
-        if gz_target.exists():
-            # Already has a `.gz` sibling -> redundant uncompressed copy
-            duplicates_removed += 1
-            estimated_bytes_after -= old_size
-            if not dry_run:
-                file_path.unlink(missing_ok=True)
-            continue
-
-        compressed_bytes = gzip.compress(raw_bytes, compresslevel=6)
-        files_compacted += 1
-        estimated_bytes_after += len(compressed_bytes) - old_size
-
-        if not dry_run:
-            write_gzip_bytes(gz_target, raw_bytes, compresslevel=6)
-            # Verify integrity of written `.gz`
-            decompressed = read_cached_bytes(gz_target)
-            if decompressed != raw_bytes:
-                raise RuntimeError(f"Gzip verification failed for '{gz_target}'.")
-
-    if dry_run:
-        bytes_after = max(0, estimated_bytes_after)
-    else:
-        final_files = [p for p in raw_dir.rglob("*") if p.is_file() and not p.name.startswith(".")]
-        bytes_after = sum(p.stat().st_size for p in final_files)
+    bytes_after = max(0, tally.estimated_bytes_after) if dry_run else _total_file_bytes(raw_dir)
 
     bytes_saved = max(0, bytes_before - bytes_after)
     return CacheCompactionReport(
-        files_compacted=files_compacted,
-        duplicates_removed=duplicates_removed,
+        files_compacted=tally.files_compacted,
+        duplicates_removed=tally.duplicates_removed,
         bytes_before=bytes_before,
         bytes_after=bytes_after,
         bytes_saved=bytes_saved,

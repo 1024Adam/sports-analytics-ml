@@ -12,49 +12,46 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
-import numpy as np
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
 from sports_ml.config import Settings, get_settings
 from sports_ml.core.cache import resolve_cache_read_path
-from sports_ml.core.evaluation import (
-    MulticlassBenchmarkReport,
-    compare_multiclass_against_baselines,
-)
-from sports_ml.core.ratings import compute_elo_1x2_probabilities
 from sports_ml.core.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.soccer.constants import normalize_soccer_club
 from sports_ml.sports.soccer.features.goalkeeper import (
     GK_SHRINKAGE_K,
-    build_goalkeeper_rolling_features,
     resolve_team_starting_gk_features,
 )
-from sports_ml.sports.soccer.features.player import build_soccer_stage2_player_features
-from sports_ml.sports.soccer.features.team import (
-    SOCCER_TEAM_SHRINKAGE_K,
-    build_soccer_stage1_match_features,
-    build_soccer_team_rolling_features,
-)
+from sports_ml.sports.soccer.features.team import SOCCER_TEAM_SHRINKAGE_K
 from sports_ml.sports.soccer.ingestion.fpl_api import (
     FPLAPIClient,
     parse_bootstrap_squad_df,
 )
-from sports_ml.sports.soccer.ingestion.lineups import SoccerPreMatchLineupResolver
+from sports_ml.sports.soccer.ingestion.lineups import (
+    ResolvedSoccerTeamLineup,
+    SoccerPreMatchLineupResolver,
+)
 from sports_ml.sports.soccer.ingestion.odds import fetch_espn_epl_date_odds
+from sports_ml.sports.soccer.models.gold_features import build_and_persist_soccer_gold_features
+from sports_ml.sports.soccer.models.ledger_scoring import score_soccer_prediction_ledger
+from sports_ml.sports.soccer.models.matchup_row import synthesize_matchup_row_if_missing
+from sports_ml.sports.soccer.models.player_projections import (
+    SoccerPlayerMatchupProjections,
+    project_players,
+)
 from sports_ml.sports.soccer.models.stage1_match import Stage1SoccerMatchModel
 from sports_ml.sports.soccer.models.stage2_player import Stage2SoccerPlayerModel
 
-
-class SoccerPlayerMatchupProjections(BaseModel):
-    """Container for Stage 2 outfield and goalkeeper projection DataFrames."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
-
-    home_outfield: pl.DataFrame
-    away_outfield: pl.DataFrame
-    goalkeepers: pl.DataFrame
+__all__ = [
+    "SoccerMatchupPrediction",
+    "SoccerMatchupPredictor",
+    "SoccerPlayerMatchupProjections",
+    "build_and_persist_soccer_gold_features",
+    "score_soccer_prediction_ledger",
+]
 
 
 class SoccerMatchupPrediction(BaseModel):
@@ -83,83 +80,6 @@ class SoccerMatchupPrediction(BaseModel):
     has_understat_xg: bool = True
     warnings: list[str] = Field(default_factory=list)
     player_projections: SoccerPlayerMatchupProjections | None = None
-
-
-def build_and_persist_soccer_gold_features(
-    settings: Settings,
-) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Build and write Gold EPL Stage 1 and Stage 2 feature matrices from Silver Parquet tables."""
-    silver_dir = settings.paths.silver_dir / "soccer"
-    gold_dir = settings.paths.gold_dir / "soccer"
-    gold_dir.mkdir(parents=True, exist_ok=True)
-
-    matches_path = silver_dir / "matches.parquet"
-    teams_path = silver_dir / "team_match_logs.parquet"
-    outfield_path = silver_dir / "outfield_match_logs.parquet"
-    gk_path = silver_dir / "gk_match_logs.parquet"
-    all_comp_path = silver_dir / "club_all_competitions_schedule.parquet"
-    shot_micro_path = silver_dir / "team_shot_micro_logs.parquet"
-
-    if not matches_path.exists() or not teams_path.exists():
-        raise FileNotFoundError(
-            f"Silver Parquet tables not found in '{silver_dir}'. "
-            "Run 'sports-ml ingest --sport soccer' first."
-        )
-
-    matches_df = pl.read_parquet(matches_path)
-    team_logs_df = pl.read_parquet(teams_path)
-    outfield_logs_df = pl.read_parquet(outfield_path) if outfield_path.exists() else pl.DataFrame()
-    gk_logs_df = pl.read_parquet(gk_path) if gk_path.exists() else pl.DataFrame()
-    all_comp_df = pl.read_parquet(all_comp_path) if all_comp_path.exists() else None
-    shot_micro_df = pl.read_parquet(shot_micro_path) if shot_micro_path.exists() else None
-
-    # Load cached FPL bootstrap squad metadata if available
-    squad_meta_df: pl.DataFrame | None = None
-    bootstrap_cache = resolve_cache_read_path(
-        settings.paths.raw_dir / "fpl_api" / "bootstrap_static.json.gz"
-    )
-    if bootstrap_cache is not None:
-        try:
-            fpl_client = FPLAPIClient(cache_dir=settings.paths.raw_dir / "fpl_api")
-            bootstrap = fpl_client.fetch_bootstrap_static(ttl_seconds=None)
-            squad_meta_df = parse_bootstrap_squad_df(bootstrap)
-        except Exception:
-            squad_meta_df = None
-
-    team_feat_df = build_soccer_team_rolling_features(
-        team_logs_df,
-        all_comp_schedule_df=all_comp_df,
-        team_shot_micro_logs=shot_micro_df,
-    )
-    gk_feat_df = (
-        build_goalkeeper_rolling_features(gk_logs_df)
-        if not gk_logs_df.is_empty()
-        else pl.DataFrame()
-    )
-    stage1_df = build_soccer_stage1_match_features(
-        matches_df,
-        team_logs_df,
-        outfield_logs_df if not outfield_logs_df.is_empty() else None,
-        gk_logs_df if not gk_logs_df.is_empty() else None,
-        all_comp_schedule_df=all_comp_df,
-        team_shot_micro_logs=shot_micro_df,
-    )
-    stage2_df = (
-        build_soccer_stage2_player_features(
-            outfield_logs_df,
-            team_feat_df,
-            gk_feat_df,
-            squad_metadata_df=squad_meta_df,
-        )
-        if not outfield_logs_df.is_empty()
-        else pl.DataFrame()
-    )
-
-    stage1_df.write_parquet(gold_dir / "stage1_match_features.parquet", compression="zstd")
-    if not stage2_df.is_empty():
-        stage2_df.write_parquet(gold_dir / "stage2_player_features.parquet", compression="zstd")
-
-    return stage1_df, stage2_df, team_feat_df, gk_feat_df
 
 
 class SoccerMatchupPredictor:
@@ -208,93 +128,6 @@ class SoccerMatchupPredictor:
             return parse_bootstrap_squad_df(bootstrap)
         except Exception:
             return None
-
-    def _synthesize_matchup_row_if_missing(
-        self,
-        stage1_df: pl.DataFrame,
-        home_code: str,
-        away_code: str,
-        match_date: date,
-    ) -> pl.DataFrame:
-        date_col = "match_date" if "match_date" in stage1_df.columns else "game_date"
-        exact = stage1_df.filter(
-            (pl.col(date_col) == match_date)
-            & (pl.col("home_team") == home_code)
-            & (pl.col("away_team") == away_code)
-        )
-        if not exact.is_empty():
-            return exact.tail(1)
-
-        def _latest_val(t_code: str, col_base: str, default_val: float) -> float:
-            t_rows = stage1_df.filter(
-                (pl.col("home_team") == t_code) | (pl.col("away_team") == t_code)
-            )
-            if t_rows.is_empty():
-                return default_val
-            last_r = t_rows.row(-1, named=True)
-            side = "home" if last_r["home_team"] == t_code else "away"
-            if col_base == "elo":
-                val = last_r.get(f"elo_{side}_post") or last_r.get(f"elo_{side}_pre")
-                return float(val) if val is not None else default_val
-            val = last_r.get(f"{col_base}_{side}")
-            return float(val) if val is not None else default_val
-
-        elo_h = _latest_val(home_code, "elo", 1500.0)
-        elo_a = _latest_val(away_code, "elo", 1500.0)
-        elo_diff = elo_h + 48.0 - elo_a
-        p_h_elo, p_d_elo, p_a_elo = compute_elo_1x2_probabilities(elo_diff, draw_param=0.26)
-
-        npxgd_h = _latest_val(home_code, "npxgd_per_90_w10", 0.0)
-        npxgd_a = _latest_val(away_code, "npxgd_per_90_w10", 0.0)
-        npxgf_pct_h = _latest_val(home_code, "npxgf_pct_w10", 0.50)
-        npxgf_pct_a = _latest_val(away_code, "npxgf_pct_w10", 0.50)
-        ppda_h = _latest_val(home_code, "ppda_w10", 11.5)
-        ppda_a = _latest_val(away_code, "ppda_w10", 11.5)
-        deep_h = _latest_val(home_code, "deep_completions_per_90_w10", 6.5)
-        deep_a = _latest_val(away_code, "deep_completions_per_90_w10", 6.5)
-        gsaa_h = _latest_val(home_code, "gsaa_per_90_shrunk", 0.0)
-        gsaa_a = _latest_val(away_code, "gsaa_per_90_shrunk", 0.0)
-        fwd_h = _latest_val(home_code, "fwd_weighted_npxg_per_90", 0.36)
-        fwd_a = _latest_val(away_code, "fwd_weighted_npxg_per_90", 0.36)
-        mid_h = _latest_val(home_code, "mid_weighted_xg_chain_per_90", 0.52)
-        mid_a = _latest_val(away_code, "mid_weighted_xg_chain_per_90", 0.52)
-
-        latest_row = stage1_df.tail(1)
-        synth_id = int(f"{match_date.year}99999")
-        return latest_row.with_columns(
-            pl.lit(synth_id, dtype=pl.Int64).alias("match_id"),
-            pl.lit(synth_id, dtype=pl.Int64).alias("event_id"),
-            pl.lit(match_date, dtype=pl.Date).alias("match_date"),
-            pl.lit(home_code, dtype=pl.Utf8).alias("home_team"),
-            pl.lit(away_code, dtype=pl.Utf8).alias("away_team"),
-            pl.lit(elo_h, dtype=pl.Float64).alias("elo_home_pre"),
-            pl.lit(elo_a, dtype=pl.Float64).alias("elo_away_pre"),
-            pl.lit(elo_diff, dtype=pl.Float64).alias("elo_diff_pre"),
-            pl.lit(p_h_elo, dtype=pl.Float64).alias("elo_home_win_prob"),
-            pl.lit(p_d_elo, dtype=pl.Float64).alias("elo_draw_prob"),
-            pl.lit(p_a_elo, dtype=pl.Float64).alias("elo_away_win_prob"),
-            pl.lit(npxgd_h, dtype=pl.Float64).alias("npxgd_per_90_w10_home"),
-            pl.lit(npxgd_a, dtype=pl.Float64).alias("npxgd_per_90_w10_away"),
-            pl.lit(npxgd_h - npxgd_a, dtype=pl.Float64).alias("npxgd_per_90_w10_diff"),
-            pl.lit(npxgf_pct_h, dtype=pl.Float64).alias("npxgf_pct_w10_home"),
-            pl.lit(npxgf_pct_a, dtype=pl.Float64).alias("npxgf_pct_w10_away"),
-            pl.lit(npxgf_pct_h - npxgf_pct_a, dtype=pl.Float64).alias("npxgf_pct_w10_diff"),
-            pl.lit(ppda_h, dtype=pl.Float64).alias("ppda_w10_home"),
-            pl.lit(ppda_a, dtype=pl.Float64).alias("ppda_w10_away"),
-            pl.lit(ppda_a - ppda_h, dtype=pl.Float64).alias("pressing_intensity_diff"),
-            pl.lit(deep_h, dtype=pl.Float64).alias("deep_completions_per_90_w10_home"),
-            pl.lit(deep_a, dtype=pl.Float64).alias("deep_completions_per_90_w10_away"),
-            pl.lit(deep_h - deep_a, dtype=pl.Float64).alias("deep_completions_per_90_w10_diff"),
-            pl.lit(gsaa_h, dtype=pl.Float64).alias("gsaa_per_90_shrunk_home"),
-            pl.lit(gsaa_a, dtype=pl.Float64).alias("gsaa_per_90_shrunk_away"),
-            pl.lit(gsaa_h - gsaa_a, dtype=pl.Float64).alias("gk_gsaa_per_90_diff"),
-            pl.lit(fwd_h, dtype=pl.Float64).alias("fwd_weighted_npxg_per_90_home"),
-            pl.lit(fwd_a, dtype=pl.Float64).alias("fwd_weighted_npxg_per_90_away"),
-            pl.lit(fwd_h - fwd_a, dtype=pl.Float64).alias("fwd_npxg_per_90_diff"),
-            pl.lit(mid_h, dtype=pl.Float64).alias("mid_weighted_xg_chain_per_90_home"),
-            pl.lit(mid_a, dtype=pl.Float64).alias("mid_weighted_xg_chain_per_90_away"),
-            pl.lit(mid_h - mid_a, dtype=pl.Float64).alias("mid_xg_chain_per_90_diff"),
-        )
 
     def _collect_confidence_warnings(
         self,
@@ -377,62 +210,6 @@ class SoccerMatchupPredictor:
                         )
 
         return warnings, latest_date_str, has_understat
-
-    def _select_active_team_outfield(
-        self,
-        stage2_df: pl.DataFrame,
-        team_code: str,
-        opp_code: str,
-        is_home: bool,
-        match_id: int,
-        match_date: date,
-        active_outfield_ids: list[int],
-    ) -> pl.DataFrame:
-        team_rows = stage2_df.filter(pl.col("team") == team_code)
-        if team_rows.is_empty():
-            return team_rows
-
-        latest_per_player = (
-            team_rows.sort(["start_time_utc", "player_id"])
-            .unique(subset=["player_id"], keep="last")
-            .filter(pl.col("availability_weight") > 0.0)
-        )
-        if active_outfield_ids:
-            filtered = latest_per_player.filter(pl.col("player_id").is_in(active_outfield_ids))
-            if not filtered.is_empty():
-                latest_per_player = filtered
-
-        latest_per_player = latest_per_player.sort("rolling_minutes", descending=True).head(15)
-        return latest_per_player.with_columns(
-            pl.lit(match_id, dtype=pl.Int64).alias("match_id"),
-            pl.lit(match_id, dtype=pl.Int64).alias("event_id"),
-            pl.lit(match_date, dtype=pl.Date).alias("match_date"),
-            pl.lit(opp_code, dtype=pl.Utf8).alias("opponent"),
-            pl.lit(is_home, dtype=pl.Boolean).alias("is_home"),
-        )
-
-    def _select_active_team_gk(
-        self,
-        starters_df: pl.DataFrame,
-        team_code: str,
-        opp_code: str,
-        is_home: bool,
-        match_id: int,
-        match_date: date,
-        starting_gk_id: int,
-    ) -> pl.DataFrame:
-        team_gks = starters_df.filter(pl.col("team") == team_code)
-        if team_gks.is_empty():
-            return team_gks
-        exact_gk = team_gks.filter(pl.col("player_id") == starting_gk_id)
-        chosen = exact_gk.tail(1) if not exact_gk.is_empty() else team_gks.tail(1)
-        return chosen.with_columns(
-            pl.lit(match_id, dtype=pl.Int64).alias("match_id"),
-            pl.lit(match_id, dtype=pl.Int64).alias("event_id"),
-            pl.lit(match_date, dtype=pl.Date).alias("match_date"),
-            pl.lit(opp_code, dtype=pl.Utf8).alias("opponent"),
-            pl.lit(is_home, dtype=pl.Boolean).alias("is_home"),
-        )
 
     def _append_to_prediction_ledger(self, pred: SoccerMatchupPrediction) -> Path:
         ledger_dir = self.settings.paths.predictions_dir
@@ -537,6 +314,60 @@ class SoccerMatchupPredictor:
             else None,
         )
 
+    def _resolve_lineups(
+        self,
+        home_code: str,
+        away_code: str,
+        squad_df: pl.DataFrame | None,
+        stage2_df: pl.DataFrame,
+        gk_feat_df: pl.DataFrame,
+    ) -> tuple[ResolvedSoccerTeamLineup, ResolvedSoccerTeamLineup]:
+        resolver = SoccerPreMatchLineupResolver()
+        home_lineup = resolver.resolve_team_lineup(
+            home_code,
+            squad_df=squad_df,
+            historical_outfield_logs=stage2_df if not stage2_df.is_empty() else None,
+            historical_gk_logs=gk_feat_df if not gk_feat_df.is_empty() else None,
+        )
+        away_lineup = resolver.resolve_team_lineup(
+            away_code,
+            squad_df=squad_df,
+            historical_outfield_logs=stage2_df if not stage2_df.is_empty() else None,
+            historical_gk_logs=gk_feat_df if not gk_feat_df.is_empty() else None,
+        )
+        return home_lineup, away_lineup
+
+    def _predict_stage1(
+        self, matchup_row: pl.DataFrame
+    ) -> tuple[pl.DataFrame, dict[str, Any], int | None, float, float, float, float, float]:
+        """Validate the schema; return `(preds, row, match_id, P(H), P(D), P(A), E[Gh], E[Ga])`."""
+        ModelRegistry.validate_features(
+            matchup_row,
+            self.metadata,
+            stage=1,
+            enforce_column_order=True,
+        )
+
+        s1_pred_df = self.stage1_model.predict(matchup_row)
+        p_row = s1_pred_df.row(0, named=True)
+        ev_col = "match_id" if "match_id" in s1_pred_df.columns else "event_id"
+        match_id_val = int(p_row[ev_col]) if p_row.get(ev_col) is not None else None
+        home_prob = float(p_row["home_win_prob"])
+        draw_prob = float(p_row["draw_prob"])
+        away_prob = float(p_row["away_win_prob"])
+        exp_home_g = float(p_row["expected_home_goals"])
+        exp_away_g = float(p_row["expected_away_goals"])
+        return (
+            s1_pred_df,
+            p_row,
+            match_id_val,
+            home_prob,
+            draw_prob,
+            away_prob,
+            exp_home_g,
+            exp_away_g,
+        )
+
     def predict_matchup(
         self,
         home_team: str,
@@ -558,41 +389,23 @@ class SoccerMatchupPredictor:
             if _gold_bundle is not None
             else build_and_persist_soccer_gold_features(self.settings)
         )
-        matchup_row = self._synthesize_matchup_row_if_missing(
-            stage1_df, home_code, away_code, match_date
-        )
+        matchup_row = synthesize_matchup_row_if_missing(stage1_df, home_code, away_code, match_date)
 
         squad_df = self._load_cached_squad_df()
-        resolver = SoccerPreMatchLineupResolver()
-        home_lineup = resolver.resolve_team_lineup(
-            home_code,
-            squad_df=squad_df,
-            historical_outfield_logs=stage2_df if not stage2_df.is_empty() else None,
-            historical_gk_logs=gk_feat_df if not gk_feat_df.is_empty() else None,
-        )
-        away_lineup = resolver.resolve_team_lineup(
-            away_code,
-            squad_df=squad_df,
-            historical_outfield_logs=stage2_df if not stage2_df.is_empty() else None,
-            historical_gk_logs=gk_feat_df if not gk_feat_df.is_empty() else None,
+        home_lineup, away_lineup = self._resolve_lineups(
+            home_code, away_code, squad_df, stage2_df, gk_feat_df
         )
 
-        ModelRegistry.validate_features(
-            matchup_row,
-            self.metadata,
-            stage=1,
-            enforce_column_order=True,
-        )
-
-        s1_pred_df = self.stage1_model.predict(matchup_row)
-        p_row = s1_pred_df.row(0, named=True)
-        ev_col = "match_id" if "match_id" in s1_pred_df.columns else "event_id"
-        match_id_val = int(p_row[ev_col]) if p_row.get(ev_col) is not None else None
-        home_prob = float(p_row["home_win_prob"])
-        draw_prob = float(p_row["draw_prob"])
-        away_prob = float(p_row["away_win_prob"])
-        exp_home_g = float(p_row["expected_home_goals"])
-        exp_away_g = float(p_row["expected_away_goals"])
+        (
+            s1_pred_df,
+            p_row,
+            match_id_val,
+            home_prob,
+            draw_prob,
+            away_prob,
+            exp_home_g,
+            exp_away_g,
+        ) = self._predict_stage1(matchup_row)
 
         warnings, latest_silver_date, has_us = self._collect_confidence_warnings(
             team_feat_df,
@@ -608,106 +421,21 @@ class SoccerMatchupPredictor:
 
         player_projections: SoccerPlayerMatchupProjections | None = None
         if include_players:
-            if self.stage2_model is None or not self.stage2_model.is_fitted:
-                raise RuntimeError(
-                    "Stage 2 player projections requested (--include-players), "
-                    "but no Stage 2 model is present in the bundle. "
-                    "Run 'sports-ml train --sport soccer --include-stage2'."
-                )
-            if not stage2_df.is_empty() and match_id_val is not None:
-                s2_ev_col = "match_id" if "match_id" in stage2_df.columns else "event_id"
-                matchup_outfield = stage2_df.filter(
-                    (pl.col(s2_ev_col) == match_id_val)
-                    & pl.col("team").is_in([home_code, away_code])
-                )
-                if matchup_outfield.is_empty():
-                    home_out = self._select_active_team_outfield(
-                        stage2_df,
-                        home_code,
-                        away_code,
-                        True,
-                        match_id_val,
-                        match_date,
-                        home_lineup.active_outfield_ids,
-                    )
-                    away_out = self._select_active_team_outfield(
-                        stage2_df,
-                        away_code,
-                        home_code,
-                        False,
-                        match_id_val,
-                        match_date,
-                        away_lineup.active_outfield_ids,
-                    )
-                    matchup_outfield = pl.concat([home_out, away_out], how="vertical")
-
-                conditioned_outfield = matchup_outfield.with_columns(
-                    pl.when(pl.col("team") == home_code)
-                    .then(pl.lit(home_prob))
-                    .otherwise(pl.lit(away_prob))
-                    .alias("stage1_team_win_prob"),
-                    pl.lit(draw_prob, dtype=pl.Float64).alias("stage1_draw_prob"),
-                    pl.when(pl.col("team") == home_code)
-                    .then(pl.lit(exp_home_g))
-                    .otherwise(pl.lit(exp_away_g))
-                    .alias("stage1_expected_team_goals"),
-                )
-
-                ModelRegistry.validate_features(
-                    conditioned_outfield,
-                    self.metadata,
-                    stage=2,
-                    enforce_column_order=True,
-                )
-
-                outfield_preds = self.stage2_model.predict(conditioned_outfield)
-                home_outfield = outfield_preds.filter(pl.col("team") == home_code).sort(
-                    "proj_goal_involvements", descending=True
-                )
-                away_outfield = outfield_preds.filter(pl.col("team") == away_code).sort(
-                    "proj_goal_involvements", descending=True
-                )
-
-                if not gk_feat_df.is_empty():
-                    starters = resolve_team_starting_gk_features(gk_feat_df)
-                    g_ev_col = "match_id" if "match_id" in starters.columns else "event_id"
-                    matchup_gk = starters.filter(
-                        (pl.col(g_ev_col) == match_id_val)
-                        & pl.col("team").is_in([home_code, away_code])
-                    )
-                    if matchup_gk.is_empty():
-                        h_gk = self._select_active_team_gk(
-                            starters,
-                            home_code,
-                            away_code,
-                            True,
-                            match_id_val,
-                            match_date,
-                            home_lineup.starting_gk_id,
-                        )
-                        a_gk = self._select_active_team_gk(
-                            starters,
-                            away_code,
-                            home_code,
-                            False,
-                            match_id_val,
-                            match_date,
-                            away_lineup.starting_gk_id,
-                        )
-                        matchup_gk = pl.concat([h_gk, a_gk], how="vertical")
-                    gks_pred = self.stage2_model.predict_goalkeepers(
-                        matchup_gk,
-                        outfield_projections_df=outfield_preds,
-                        stage1_predictions_df=s1_pred_df,
-                    )
-                else:
-                    gks_pred = pl.DataFrame()
-
-                player_projections = SoccerPlayerMatchupProjections(
-                    home_outfield=home_outfield,
-                    away_outfield=away_outfield,
-                    goalkeepers=gks_pred,
-                )
+            player_projections = project_players(
+                self.stage2_model,
+                self.metadata,
+                stage2_df=stage2_df,
+                gk_feat_df=gk_feat_df,
+                home_code=home_code,
+                away_code=away_code,
+                match_id=match_id_val,
+                match_date=match_date,
+                home_lineup=home_lineup,
+                away_lineup=away_lineup,
+                stage1_probs=(home_prob, draw_prob, away_prob),
+                stage1_goals=(exp_home_g, exp_away_g),
+                s1_pred_df=s1_pred_df,
+            )
 
         (
             mkt_p_home,
@@ -877,94 +605,3 @@ class SoccerMatchupPredictor:
                 )
             )
         return results
-
-
-def score_soccer_prediction_ledger(settings: Settings) -> MulticlassBenchmarkReport:
-    """Join `data/predictions/soccer_predictions.parquet` against completed `FINAL` EPL matches."""
-    ledger_path = settings.paths.predictions_dir / "soccer_predictions.parquet"
-    matches_path = settings.paths.silver_dir / "soccer" / "matches.parquet"
-
-    if not ledger_path.exists():
-        raise FileNotFoundError(f"No soccer prediction ledger found at '{ledger_path}'.")
-    if not matches_path.exists():
-        raise FileNotFoundError(f"No Silver matches table found at '{matches_path}'.")
-
-    ledger_df = pl.read_parquet(ledger_path)
-    matches_df = pl.read_parquet(matches_path).filter(
-        (pl.col("game_state") == "FINAL") & pl.col("outcome_1x2").is_not_null()
-    )
-    sel_cols = ["match_date", "home_team", "away_team", "outcome_1x2"]
-    for m_col in (
-        "market_prob_home",
-        "market_prob_draw",
-        "market_prob_away",
-        "market_home_decimal_odds",
-        "market_draw_decimal_odds",
-        "market_away_decimal_odds",
-    ):
-        if m_col in matches_df.columns:
-            sel_cols.append(m_col)
-
-    joined = ledger_df.join(
-        matches_df.select(sel_cols),
-        on=["match_date", "home_team", "away_team"],
-        how="inner",
-    )
-    if joined.is_empty():
-        raise ValueError("No completed FINAL matches matched the soccer prediction ledger yet.")
-
-    for m_col in (
-        "market_prob_home",
-        "market_prob_draw",
-        "market_prob_away",
-        "market_home_decimal_odds",
-        "market_draw_decimal_odds",
-        "market_away_decimal_odds",
-    ):
-        right_col = f"{m_col}_right"
-        if right_col in joined.columns:
-            joined = joined.with_columns(
-                pl.coalesce([pl.col(m_col), pl.col(right_col)]).alias(m_col)
-            ).drop(right_col)
-
-    model_probs = np.column_stack(
-        [
-            joined["home_win_prob"].to_numpy(),
-            joined["draw_prob"].to_numpy(),
-            joined["away_win_prob"].to_numpy(),
-        ]
-    )
-    y_true = np.asarray(joined["outcome_1x2"].cast(pl.Int64).to_numpy(), dtype=np.int64)
-
-    market_probs = (
-        np.column_stack(
-            [
-                joined["market_prob_home"].cast(pl.Float64).to_numpy(),
-                joined["market_prob_draw"].cast(pl.Float64).to_numpy(),
-                joined["market_prob_away"].cast(pl.Float64).to_numpy(),
-            ]
-        )
-        if {"market_prob_home", "market_prob_draw", "market_prob_away"}.issubset(joined.columns)
-        else None
-    )
-    market_odds = (
-        np.column_stack(
-            [
-                joined["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
-                joined["market_draw_decimal_odds"].cast(pl.Float64).to_numpy(),
-                joined["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
-            ]
-        )
-        if {
-            "market_home_decimal_odds",
-            "market_draw_decimal_odds",
-            "market_away_decimal_odds",
-        }.issubset(joined.columns)
-        else None
-    )
-    return compare_multiclass_against_baselines(
-        model_probs,
-        y_true,
-        market_probs=market_probs,
-        market_decimal_odds=market_odds,
-    )

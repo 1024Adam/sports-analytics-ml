@@ -11,7 +11,8 @@ entering Stage 1 or Stage 2 feature matrices (`X`).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal, overload
+from dataclasses import dataclass
+from typing import Literal, NamedTuple, overload
 
 import numpy as np
 import polars as pl
@@ -28,6 +29,49 @@ from sports_ml.core.evaluation import (
     evaluate_multiclass_probabilities,
     evaluate_probabilities,
 )
+from sports_ml.core.market_lines import (
+    BREAK_EVEN_WIN_RATE,
+    DEFAULT_LINE_THRESHOLDS,
+    FOOTBALL_KEY_NUMBERS,
+    STANDARD_JUICE_AMERICAN,
+    STANDARD_JUICE_DECIMAL,
+    LineBettingReport,
+    LineBucket,
+    ats_break_even,
+    closing_line_value,
+    evaluate_spread_betting,
+    evaluate_total_betting,
+    is_key_number_line,
+    is_whole_point_line,
+)
+
+__all__ = [
+    "BREAK_EVEN_WIN_RATE",
+    "DEFAULT_LINE_THRESHOLDS",
+    "FORBIDDEN_MARKET_TOKENS",
+    "FOOTBALL_KEY_NUMBERS",
+    "STANDARD_JUICE_AMERICAN",
+    "STANDARD_JUICE_DECIMAL",
+    "DevigMethod",
+    "LineBettingReport",
+    "LineBucket",
+    "MarketDisagreementSlice",
+    "MarketEdgeReport",
+    "american_to_decimal",
+    "assert_zero_odds_contamination",
+    "ats_break_even",
+    "closing_line_value",
+    "decimal_to_raw_prob",
+    "devig_probabilities",
+    "evaluate_market_edge",
+    "evaluate_spread_betting",
+    "evaluate_total_betting",
+    "filter_forbidden_market_columns",
+    "is_forbidden_market_column",
+    "is_key_number_line",
+    "is_whole_point_line",
+    "strip_market_columns_from_frame",
+]
 
 DevigMethod = Literal["power", "multiplicative", "shin"]
 
@@ -284,6 +328,197 @@ def _ensure_2d_probs(probs: NDArray[np.float64]) -> NDArray[np.float64]:
     raise ValueError(f"Unsupported probability array shape {arr.shape}.")
 
 
+class _Scores(NamedTuple):
+    log_loss: float
+    brier_score: float
+    ece: float
+    accuracy: float
+    rps: float | None
+
+
+@dataclass(frozen=True)
+class _HeadToHead:
+    p_mod: NDArray[np.float64]
+    p_mkt: NDArray[np.float64]
+    y_col_idx: NDArray[np.int64]
+    model: _Scores
+    market: _Scores
+
+
+@dataclass(frozen=True)
+class _SliceInputs:
+    is_binary: bool
+    p_mod: NDArray[np.float64]
+    p_mkt: NDArray[np.float64]
+    one_hot: NDArray[np.float64]
+    y_col_idx: NDArray[np.int64]
+    d_mat: NDArray[np.float64]
+    edge_mat: NDArray[np.float64]
+    max_abs_diff: NDArray[np.float64]
+    kelly_fraction: float
+    max_kelly_stake: float
+
+
+def _score_binary(
+    m_raw: NDArray[np.float64], k_raw: NDArray[np.float64], y_arr: NDArray[np.int64], n_bins: int
+) -> _HeadToHead:
+    m_1d = clip_probabilities(m_raw[:, 0] if m_raw.ndim == 2 else m_raw.ravel())
+    k_1d = clip_probabilities(k_raw[:, 0] if k_raw.ndim == 2 else k_raw.ravel())
+    if m_1d.size != y_arr.size or k_1d.size != y_arr.size or y_arr.size == 0:
+        raise ValueError("model_probs, market_probs, and y_true must have equal non-zero size.")
+
+    mod_eval: EvaluationMetrics = evaluate_probabilities(m_1d, y_arr, n_bins=n_bins)
+    mkt_eval: EvaluationMetrics = evaluate_probabilities(k_1d, y_arr, n_bins=n_bins)
+
+    # Convert to 2-column [Home Win (y==1), Away Win (y==0)] for unified betting simulation
+    return _HeadToHead(
+        p_mod=np.column_stack([m_1d, 1.0 - m_1d]),
+        p_mkt=np.column_stack([k_1d, 1.0 - k_1d]),
+        y_col_idx=np.where(y_arr == 1, 0, 1),
+        model=_Scores(
+            mod_eval.log_loss, mod_eval.brier_score, mod_eval.ece, mod_eval.accuracy, None
+        ),
+        market=_Scores(
+            mkt_eval.log_loss, mkt_eval.brier_score, mkt_eval.ece, mkt_eval.accuracy, None
+        ),
+    )
+
+
+def _score_multiclass(
+    m_raw: NDArray[np.float64], k_raw: NDArray[np.float64], y_arr: NDArray[np.int64], n_bins: int
+) -> _HeadToHead:
+    p_mod_mat = _ensure_2d_probs(m_raw)
+    p_mkt_mat = _ensure_2d_probs(k_raw)
+    if p_mod_mat.shape != p_mkt_mat.shape or p_mod_mat.shape[0] != y_arr.size or y_arr.size == 0:
+        raise ValueError("Multiclass model_probs, market_probs, and y_true shapes must match.")
+
+    mod_mc: MulticlassEvaluationMetrics = evaluate_multiclass_probabilities(
+        p_mod_mat, y_arr, n_bins=n_bins
+    )
+    mkt_mc: MulticlassEvaluationMetrics = evaluate_multiclass_probabilities(
+        p_mkt_mat, y_arr, n_bins=n_bins
+    )
+    return _HeadToHead(
+        p_mod=p_mod_mat,
+        p_mkt=p_mkt_mat,
+        y_col_idx=y_arr,
+        model=_Scores(mod_mc.log_loss, mod_mc.brier_score, mod_mc.ece, mod_mc.accuracy, mod_mc.rps),
+        market=_Scores(
+            mkt_mc.log_loss, mkt_mc.brier_score, mkt_mc.ece, mkt_mc.accuracy, mkt_mc.rps
+        ),
+    )
+
+
+def _resolve_decimal_odds(
+    decimal_odds: NDArray[np.float64] | None, p_mkt_mat: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], float]:
+    if decimal_odds is not None:
+        d_mat = np.asarray(decimal_odds, dtype=np.float64)
+        if d_mat.shape != p_mkt_mat.shape:
+            raise ValueError(
+                f"decimal_odds shape {d_mat.shape} must match market_probs {p_mkt_mat.shape}."
+            )
+        mean_overround = float(np.mean(np.sum(1.0 / np.clip(d_mat, 1.0001, None), axis=1) - 1.0))
+    else:
+        # Synthesize fair decimal odds from market_probs when raw bookmaker odds aren't supplied
+        d_mat = 1.0 / np.clip(p_mkt_mat, 1e-6, 1.0 - 1e-6)
+        mean_overround = 0.0
+    return d_mat, mean_overround
+
+
+def _simulate_slice_bets(
+    tau: float,
+    sub_mod: NDArray[np.float64],
+    sub_y: NDArray[np.int64],
+    sub_d: NDArray[np.float64],
+    sub_edge: NDArray[np.float64],
+    kelly_fraction: float,
+    max_kelly_stake: float,
+) -> tuple[int, float, float]:
+    """Return `(bet_count, flat_stake_roi, fractional_kelly_roi)` for one disagreement slice."""
+    sample_count = sub_mod.shape[0]
+    # Select the outcome with the highest positive probability edge (P_model - P_market >= tau)
+    best_side = np.argmax(sub_edge, axis=1)
+    best_edge = sub_edge[np.arange(sample_count), best_side]
+    bet_mask = best_edge >= tau
+    bet_count = int(np.sum(bet_mask))
+
+    if bet_count > 0:
+        chosen_side = best_side[bet_mask]
+        chosen_odds = np.clip(sub_d[bet_mask, chosen_side], 1.01, None)
+        chosen_mod_p = sub_mod[bet_mask, chosen_side]
+        won = (sub_y[bet_mask] == chosen_side).astype(np.float64)
+
+        flat_profits = np.where(won > 0.5, chosen_odds - 1.0, -1.0)
+        flat_roi = float(np.mean(flat_profits))
+
+        b_net = chosen_odds - 1.0
+        raw_kelly = np.maximum(0.0, (chosen_mod_p * chosen_odds - 1.0) / np.maximum(b_net, 1e-6))
+        stakes = np.clip(kelly_fraction * raw_kelly, 0.0, max_kelly_stake)
+        total_staked = float(np.sum(stakes))
+        if total_staked > 1e-9:
+            kelly_profits = stakes * np.where(won > 0.5, b_net, -1.0)
+            kelly_roi = float(np.sum(kelly_profits) / total_staked)
+        else:
+            kelly_roi = flat_roi
+    else:
+        flat_roi = 0.0
+        kelly_roi = 0.0
+    return bet_count, flat_roi, kelly_roi
+
+
+def _disagreement_slice(tau: float, inputs: _SliceInputs) -> MarketDisagreementSlice:
+    mask = inputs.max_abs_diff >= tau
+    sample_count = int(np.sum(mask))
+    if sample_count == 0:
+        return MarketDisagreementSlice(
+            threshold=tau,
+            sample_count=0,
+            bet_count=0,
+            model_brier_score=0.0,
+            market_brier_score=0.0,
+            model_accuracy=0.0,
+            market_accuracy=0.0,
+            mean_abs_edge=0.0,
+            flat_stake_roi=0.0,
+            fractional_kelly_roi=0.0,
+        )
+
+    sub_mod = inputs.p_mod[mask]
+    sub_mkt = inputs.p_mkt[mask]
+    sub_oh = inputs.one_hot[mask]
+    sub_y = inputs.y_col_idx[mask]
+    sub_d = inputs.d_mat[mask]
+    sub_edge = inputs.edge_mat[mask]
+
+    if inputs.is_binary:
+        s_mod_bs = float(np.mean((sub_mod[:, 0] - sub_oh[:, 0]) ** 2))
+        s_mkt_bs = float(np.mean((sub_mkt[:, 0] - sub_oh[:, 0]) ** 2))
+    else:
+        s_mod_bs = float(np.mean(np.sum((sub_mod - sub_oh) ** 2, axis=1)))
+        s_mkt_bs = float(np.mean(np.sum((sub_mkt - sub_oh) ** 2, axis=1)))
+
+    s_mod_acc = float(np.mean(np.argmax(sub_mod, axis=1) == sub_y))
+    s_mkt_acc = float(np.mean(np.argmax(sub_mkt, axis=1) == sub_y))
+    s_mean_edge = float(np.mean(inputs.max_abs_diff[mask]))
+
+    bet_count, flat_roi, kelly_roi = _simulate_slice_bets(
+        tau, sub_mod, sub_y, sub_d, sub_edge, inputs.kelly_fraction, inputs.max_kelly_stake
+    )
+    return MarketDisagreementSlice(
+        threshold=tau,
+        sample_count=sample_count,
+        bet_count=bet_count,
+        model_brier_score=s_mod_bs,
+        market_brier_score=s_mkt_bs,
+        model_accuracy=s_mod_acc,
+        market_accuracy=s_mkt_acc,
+        mean_abs_edge=s_mean_edge,
+        flat_stake_roi=flat_roi,
+        fractional_kelly_roi=kelly_roi,
+    )
+
+
 def evaluate_market_edge(
     model_probs: NDArray[np.float64],
     market_probs: NDArray[np.float64],
@@ -305,448 +540,43 @@ def evaluate_market_edge(
     y_arr = np.asarray(y_true, dtype=np.int64).ravel()
 
     is_binary = m_raw.ndim == 1 or (m_raw.ndim == 2 and m_raw.shape[1] == 2)
+    scored = (_score_binary if is_binary else _score_multiclass)(m_raw, k_raw, y_arr, n_bins)
+    p_mod_mat = scored.p_mod
+    p_mkt_mat = scored.p_mkt
 
-    if is_binary:
-        m_1d = clip_probabilities(m_raw[:, 0] if m_raw.ndim == 2 else m_raw.ravel())
-        k_1d = clip_probabilities(k_raw[:, 0] if k_raw.ndim == 2 else k_raw.ravel())
-        if m_1d.size != y_arr.size or k_1d.size != y_arr.size or y_arr.size == 0:
-            raise ValueError("model_probs, market_probs, and y_true must have equal non-zero size.")
-
-        mod_eval: EvaluationMetrics = evaluate_probabilities(m_1d, y_arr, n_bins=n_bins)
-        mkt_eval: EvaluationMetrics = evaluate_probabilities(k_1d, y_arr, n_bins=n_bins)
-
-        # Convert to 2-column [Home Win (y==1), Away Win (y==0)] for unified betting simulation
-        p_mod_mat = np.column_stack([m_1d, 1.0 - m_1d])
-        p_mkt_mat = np.column_stack([k_1d, 1.0 - k_1d])
-        y_col_idx = np.where(y_arr == 1, 0, 1)
-
-        mod_ll = mod_eval.log_loss
-        mkt_ll = mkt_eval.log_loss
-        mod_bs = mod_eval.brier_score
-        mkt_bs = mkt_eval.brier_score
-        mod_ece = mod_eval.ece
-        mkt_ece = mkt_eval.ece
-        mod_acc = mod_eval.accuracy
-        mkt_acc = mkt_eval.accuracy
-        mod_rps: float | None = None
-        mkt_rps: float | None = None
-    else:
-        p_mod_mat = _ensure_2d_probs(m_raw)
-        p_mkt_mat = _ensure_2d_probs(k_raw)
-        if (
-            p_mod_mat.shape != p_mkt_mat.shape
-            or p_mod_mat.shape[0] != y_arr.size
-            or y_arr.size == 0
-        ):
-            raise ValueError("Multiclass model_probs, market_probs, and y_true shapes must match.")
-
-        mod_mc: MulticlassEvaluationMetrics = evaluate_multiclass_probabilities(
-            p_mod_mat, y_arr, n_bins=n_bins
-        )
-        mkt_mc: MulticlassEvaluationMetrics = evaluate_multiclass_probabilities(
-            p_mkt_mat, y_arr, n_bins=n_bins
-        )
-        y_col_idx = y_arr
-        mod_ll = mod_mc.log_loss
-        mkt_ll = mkt_mc.log_loss
-        mod_bs = mod_mc.brier_score
-        mkt_bs = mkt_mc.brier_score
-        mod_ece = mod_mc.ece
-        mkt_ece = mkt_mc.ece
-        mod_acc = mod_mc.accuracy
-        mkt_acc = mkt_mc.accuracy
-        mod_rps = mod_mc.rps
-        mkt_rps = mkt_mc.rps
-
-    n_games, n_outcomes = p_mod_mat.shape
-    if decimal_odds is not None:
-        d_mat = np.asarray(decimal_odds, dtype=np.float64)
-        if d_mat.shape != p_mkt_mat.shape:
-            raise ValueError(
-                f"decimal_odds shape {d_mat.shape} must match market_probs {p_mkt_mat.shape}."
-            )
-        mean_overround = float(np.mean(np.sum(1.0 / np.clip(d_mat, 1.0001, None), axis=1) - 1.0))
-    else:
-        # Synthesize fair decimal odds from market_probs when raw bookmaker odds aren't supplied
-        d_mat = 1.0 / np.clip(p_mkt_mat, 1e-6, 1.0 - 1e-6)
-        mean_overround = 0.0
+    n_games = p_mod_mat.shape[0]
+    d_mat, mean_overround = _resolve_decimal_odds(decimal_odds, p_mkt_mat)
 
     one_hot = np.zeros_like(p_mod_mat, dtype=np.float64)
-    one_hot[np.arange(n_games), y_col_idx] = 1.0
+    one_hot[np.arange(n_games), scored.y_col_idx] = 1.0
 
     abs_diff_mat = np.abs(p_mod_mat - p_mkt_mat)
-    max_abs_diff = np.max(abs_diff_mat, axis=1)
-    edge_mat = p_mod_mat - p_mkt_mat
-
-    slices: list[MarketDisagreementSlice] = []
-    for tau in thresholds:
-        mask = max_abs_diff >= float(tau)
-        sample_count = int(np.sum(mask))
-        if sample_count == 0:
-            slices.append(
-                MarketDisagreementSlice(
-                    threshold=float(tau),
-                    sample_count=0,
-                    bet_count=0,
-                    model_brier_score=0.0,
-                    market_brier_score=0.0,
-                    model_accuracy=0.0,
-                    market_accuracy=0.0,
-                    mean_abs_edge=0.0,
-                    flat_stake_roi=0.0,
-                    fractional_kelly_roi=0.0,
-                )
-            )
-            continue
-
-        sub_mod = p_mod_mat[mask]
-        sub_mkt = p_mkt_mat[mask]
-        sub_oh = one_hot[mask]
-        sub_y = y_col_idx[mask]
-        sub_d = d_mat[mask]
-        sub_edge = edge_mat[mask]
-
-        if is_binary:
-            s_mod_bs = float(np.mean((sub_mod[:, 0] - sub_oh[:, 0]) ** 2))
-            s_mkt_bs = float(np.mean((sub_mkt[:, 0] - sub_oh[:, 0]) ** 2))
-        else:
-            s_mod_bs = float(np.mean(np.sum((sub_mod - sub_oh) ** 2, axis=1)))
-            s_mkt_bs = float(np.mean(np.sum((sub_mkt - sub_oh) ** 2, axis=1)))
-
-        s_mod_acc = float(np.mean(np.argmax(sub_mod, axis=1) == sub_y))
-        s_mkt_acc = float(np.mean(np.argmax(sub_mkt, axis=1) == sub_y))
-        s_mean_edge = float(np.mean(max_abs_diff[mask]))
-
-        # Select the outcome with the highest positive probability edge (P_model - P_market >= tau)
-        best_side = np.argmax(sub_edge, axis=1)
-        best_edge = sub_edge[np.arange(sample_count), best_side]
-        bet_mask = best_edge >= float(tau)
-        bet_count = int(np.sum(bet_mask))
-
-        if bet_count > 0:
-            chosen_side = best_side[bet_mask]
-            chosen_odds = np.clip(sub_d[bet_mask, chosen_side], 1.01, None)
-            chosen_mod_p = sub_mod[bet_mask, chosen_side]
-            won = (sub_y[bet_mask] == chosen_side).astype(np.float64)
-
-            flat_profits = np.where(won > 0.5, chosen_odds - 1.0, -1.0)
-            flat_roi = float(np.mean(flat_profits))
-
-            b_net = chosen_odds - 1.0
-            raw_kelly = np.maximum(
-                0.0, (chosen_mod_p * chosen_odds - 1.0) / np.maximum(b_net, 1e-6)
-            )
-            stakes = np.clip(kelly_fraction * raw_kelly, 0.0, max_kelly_stake)
-            total_staked = float(np.sum(stakes))
-            if total_staked > 1e-9:
-                kelly_profits = stakes * np.where(won > 0.5, b_net, -1.0)
-                kelly_roi = float(np.sum(kelly_profits) / total_staked)
-            else:
-                kelly_roi = flat_roi
-        else:
-            flat_roi = 0.0
-            kelly_roi = 0.0
-
-        slices.append(
-            MarketDisagreementSlice(
-                threshold=float(tau),
-                sample_count=sample_count,
-                bet_count=bet_count,
-                model_brier_score=s_mod_bs,
-                market_brier_score=s_mkt_bs,
-                model_accuracy=s_mod_acc,
-                market_accuracy=s_mkt_acc,
-                mean_abs_edge=s_mean_edge,
-                flat_stake_roi=flat_roi,
-                fractional_kelly_roi=kelly_roi,
-            )
-        )
+    slice_inputs = _SliceInputs(
+        is_binary=is_binary,
+        p_mod=p_mod_mat,
+        p_mkt=p_mkt_mat,
+        one_hot=one_hot,
+        y_col_idx=scored.y_col_idx,
+        d_mat=d_mat,
+        edge_mat=p_mod_mat - p_mkt_mat,
+        max_abs_diff=np.max(abs_diff_mat, axis=1),
+        kelly_fraction=kelly_fraction,
+        max_kelly_stake=max_kelly_stake,
+    )
+    slices = [_disagreement_slice(float(tau), slice_inputs) for tau in thresholds]
 
     return MarketEdgeReport(
         n_games_with_odds=n_games,
         mean_overround=mean_overround,
-        model_log_loss=mod_ll,
-        market_log_loss=mkt_ll,
-        model_brier_score=mod_bs,
-        market_brier_score=mkt_bs,
-        model_ece=mod_ece,
-        market_ece=mkt_ece,
-        model_accuracy=mod_acc,
-        market_accuracy=mkt_acc,
-        model_rps=mod_rps,
-        market_rps=mkt_rps,
+        model_log_loss=scored.model.log_loss,
+        market_log_loss=scored.market.log_loss,
+        model_brier_score=scored.model.brier_score,
+        market_brier_score=scored.market.brier_score,
+        model_ece=scored.model.ece,
+        market_ece=scored.market.ece,
+        model_accuracy=scored.model.accuracy,
+        market_accuracy=scored.market.accuracy,
+        model_rps=scored.model.rps,
+        market_rps=scored.market.rps,
         disagreement_slices=tuple(slices),
-    )
-
-
-# ---------------------------------------------------------------------------------------------
-# Point-spread / total (line-market) evaluation: ATS, over/under, closing-line value
-# ---------------------------------------------------------------------------------------------
-
-STANDARD_JUICE_AMERICAN: float = -110.0
-STANDARD_JUICE_DECIMAL: float = 1.0 + 100.0 / 110.0
-BREAK_EVEN_WIN_RATE: float = 110.0 / 210.0  # 52.38% at -110
-DEFAULT_LINE_THRESHOLDS: tuple[float, ...] = (1.0, 2.0, 3.0)
-FOOTBALL_KEY_NUMBERS: tuple[float, ...] = (3.0, 6.0, 7.0, 10.0)
-_PUSH_TOL: float = 1e-9
-
-
-class LineBucket(BaseModel):
-    """Betting results where the model's line disagrees with the closing line by `>= threshold`.
-
-    `hit_rate` excludes pushes (`wins / (wins + losses)`); `roi` is profit per unit staked at
-    standard `-110` juice (a win pays `100/110`, a loss costs `1`, a push returns the stake).
-    `key_*` fields cover bets whose closing line is a whole-number key number (3, 6, 7, 10 by
-    default), where pushes are most likely.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    threshold: float
-    n_games: int
-    n_bets: int
-    wins: int
-    losses: int
-    pushes: int
-    hit_rate: float | None
-    roi: float | None
-    mean_abs_edge: float
-    key_bets: int
-    key_pushes: int
-    mean_clv: float | None = None
-    clv_positive_rate: float | None = None
-
-
-class LineBettingReport(BaseModel):
-    """Model-implied line vs. closing line across disagreement buckets."""
-
-    model_config = ConfigDict(frozen=True)
-
-    market: Literal["spread", "total"]
-    n_games: int
-    break_even_win_rate: float
-    mean_abs_error_model: float
-    mean_abs_error_closing: float
-    n_half_point_lines: int
-    n_whole_point_lines: int
-    buckets: tuple[LineBucket, ...]
-
-    def get_bucket(self, threshold: float) -> LineBucket | None:
-        """Return the bucket with the given threshold (within `1e-9`), if present."""
-        for b in self.buckets:
-            if abs(b.threshold - threshold) < 1e-9:
-                return b
-        return None
-
-
-def ats_break_even(decimal_odds: float = STANDARD_JUICE_DECIMAL) -> float:
-    """Break-even win rate (ignoring pushes) for a bet paying `decimal_odds`: `1 / decimal`."""
-    if decimal_odds <= 1.0:
-        raise ValueError(f"decimal_odds must be > 1.0, got {decimal_odds}.")
-    return 1.0 / decimal_odds
-
-
-def is_whole_point_line(line: float) -> bool:
-    """True when `line` is a whole number (pushes are possible); half-point lines never push."""
-    return abs(line - round(line)) < _PUSH_TOL
-
-
-def is_key_number_line(line: float, key_numbers: Sequence[float] = FOOTBALL_KEY_NUMBERS) -> bool:
-    """True when `|line|` equals one of `key_numbers` (e.g. a closing spread of -3 or +7)."""
-    return any(abs(abs(line) - k) < _PUSH_TOL for k in key_numbers)
-
-
-def closing_line_value(
-    side: NDArray[np.float64],
-    taken_line: NDArray[np.float64],
-    closing_line: NDArray[np.float64],
-    market: Literal["spread", "total"],
-) -> NDArray[np.float64]:
-    """Points of closing-line value for bets taken at `taken_line` and closing at `closing_line`.
-
-    `side` is `+1` for the home side (spread) or the over (total) and `-1` for the opposite side.
-    Spread lines are home spreads (negative when the home team is favored): a home bet taken at
-    `+3` that closes at `+1` earned `+2` points. For totals, an over taken at 44 that closes at
-    46 earned `+2`, and an under taken at 46 that closes at 44 earned `+2`.
-    """
-    home_side = taken_line - closing_line if market == "spread" else closing_line - taken_line
-    return np.asarray(side * home_side, dtype=np.float64)
-
-
-def _bucket_stats(
-    *,
-    threshold: float,
-    edge: NDArray[np.float64],
-    result: NDArray[np.float64],
-    lines: NDArray[np.float64],
-    clv: NDArray[np.float64] | None,
-    key_numbers: Sequence[float],
-    decimal_odds: float,
-) -> LineBucket:
-    n_games = int(edge.size)
-    bet_mask = np.abs(edge) >= threshold - _PUSH_TOL
-    n_bets = int(bet_mask.sum())
-    if n_bets == 0:
-        return LineBucket(
-            threshold=threshold,
-            n_games=n_games,
-            n_bets=0,
-            wins=0,
-            losses=0,
-            pushes=0,
-            hit_rate=None,
-            roi=None,
-            mean_abs_edge=0.0,
-            key_bets=0,
-            key_pushes=0,
-        )
-    side = np.sign(edge[bet_mask])
-    margin = side * result[bet_mask]  # >0: bet side covered, <0: lost, 0: push
-    wins = int(np.sum(margin > _PUSH_TOL))
-    losses = int(np.sum(margin < -_PUSH_TOL))
-    pushes = n_bets - wins - losses
-    graded = wins + losses
-    profit = wins * (decimal_odds - 1.0) - losses
-    sel_lines = lines[bet_mask]
-    is_key = np.array([is_key_number_line(float(x), key_numbers) for x in sel_lines], dtype=bool)
-    is_push = np.abs(margin) <= _PUSH_TOL
-    clv_sel = clv[bet_mask] * side if clv is not None else None
-    return LineBucket(
-        threshold=threshold,
-        n_games=n_games,
-        n_bets=n_bets,
-        wins=wins,
-        losses=losses,
-        pushes=pushes,
-        hit_rate=wins / graded if graded else None,
-        roi=profit / (graded + pushes) if (graded + pushes) else None,
-        mean_abs_edge=float(np.mean(np.abs(edge[bet_mask]))),
-        key_bets=int(is_key.sum()),
-        key_pushes=int(np.sum(is_key & is_push)),
-        mean_clv=float(np.mean(clv_sel)) if clv_sel is not None else None,
-        clv_positive_rate=float(np.mean(clv_sel > _PUSH_TOL)) if clv_sel is not None else None,
-    )
-
-
-def _evaluate_line(
-    *,
-    market: Literal["spread", "total"],
-    edge: NDArray[np.float64],
-    result: NDArray[np.float64],
-    lines: NDArray[np.float64],
-    model_error: NDArray[np.float64],
-    closing_error: NDArray[np.float64],
-    clv: NDArray[np.float64] | None,
-    thresholds: Sequence[float],
-    key_numbers: Sequence[float],
-    decimal_odds: float,
-) -> LineBettingReport:
-    if edge.size == 0:
-        raise ValueError("Line evaluation needs at least one game with a closing line.")
-    whole = np.array([is_whole_point_line(float(x)) for x in lines], dtype=bool)
-    return LineBettingReport(
-        market=market,
-        n_games=int(edge.size),
-        break_even_win_rate=ats_break_even(decimal_odds),
-        mean_abs_error_model=float(np.mean(np.abs(model_error))),
-        mean_abs_error_closing=float(np.mean(np.abs(closing_error))),
-        n_half_point_lines=int(np.sum(~whole)),
-        n_whole_point_lines=int(np.sum(whole)),
-        buckets=tuple(
-            _bucket_stats(
-                threshold=float(t),
-                edge=edge,
-                result=result,
-                lines=lines,
-                clv=clv,
-                key_numbers=key_numbers,
-                decimal_odds=decimal_odds,
-            )
-            for t in thresholds
-        ),
-    )
-
-
-def _clean(*arrays: NDArray[np.float64] | None) -> tuple[NDArray[np.float64], ...]:
-    first = next(a for a in arrays if a is not None)
-    mask = np.ones(first.size, dtype=bool)
-    for a in arrays:
-        if a is not None:
-            mask &= np.isfinite(a)
-    return tuple(np.asarray(a, dtype=np.float64)[mask] if a is not None else a for a in arrays)  # type: ignore[misc]
-
-
-def evaluate_spread_betting(
-    model_margin: NDArray[np.float64],
-    closing_spread_home: NDArray[np.float64],
-    actual_margin: NDArray[np.float64],
-    *,
-    taken_spread_home: NDArray[np.float64] | None = None,
-    thresholds: Sequence[float] = DEFAULT_LINE_THRESHOLDS,
-    key_numbers: Sequence[float] = FOOTBALL_KEY_NUMBERS,
-    decimal_odds: float = STANDARD_JUICE_DECIMAL,
-) -> LineBettingReport:
-    """Against-the-spread evaluation of model-implied margins (`home - away`).
-
-    `closing_spread_home` is the betting-convention home line (negative when the home team is
-    favored). The model's edge is `model_margin + spread`: positive favors the home side. The
-    home side covers when `actual_margin + spread > 0`, the away side when `< 0`, and the bet
-    pushes at exactly `0` (only possible on whole-point lines). `taken_spread_home` (the line at
-    bet time, e.g. a pre-game snapshot) enables closing-line-value summaries.
-    """
-    m, s, a, taken = _clean(
-        np.asarray(model_margin, dtype=np.float64),
-        np.asarray(closing_spread_home, dtype=np.float64),
-        np.asarray(actual_margin, dtype=np.float64),
-        None if taken_spread_home is None else np.asarray(taken_spread_home, dtype=np.float64),
-    )
-    clv = None if taken is None else closing_line_value(np.ones_like(s), taken, s, "spread")
-    return _evaluate_line(
-        market="spread",
-        edge=m + s,
-        result=a + s,
-        lines=s,
-        model_error=m - a,
-        closing_error=-s - a,
-        clv=clv,
-        thresholds=thresholds,
-        key_numbers=key_numbers,
-        decimal_odds=decimal_odds,
-    )
-
-
-def evaluate_total_betting(
-    model_total: NDArray[np.float64],
-    closing_total: NDArray[np.float64],
-    actual_total: NDArray[np.float64],
-    *,
-    taken_total: NDArray[np.float64] | None = None,
-    thresholds: Sequence[float] = DEFAULT_LINE_THRESHOLDS,
-    key_numbers: Sequence[float] = FOOTBALL_KEY_NUMBERS,
-    decimal_odds: float = STANDARD_JUICE_DECIMAL,
-) -> LineBettingReport:
-    """Over/under evaluation of model-implied totals against the closing total.
-
-    The model's edge is `model_total - closing_total` (positive bets the over). The over wins
-    when `actual_total > closing_total`; a total exactly on the number pushes. Key numbers are
-    not applied to totals (their line values are ~40+), so `key_*` counts are zero.
-    """
-    m, c, a, taken = _clean(
-        np.asarray(model_total, dtype=np.float64),
-        np.asarray(closing_total, dtype=np.float64),
-        np.asarray(actual_total, dtype=np.float64),
-        None if taken_total is None else np.asarray(taken_total, dtype=np.float64),
-    )
-    clv = None if taken is None else closing_line_value(np.ones_like(c), taken, c, "total")
-    return _evaluate_line(
-        market="total",
-        edge=m - c,
-        result=a - c,
-        lines=c,
-        model_error=m - a,
-        closing_error=c - a,
-        clv=clv,
-        thresholds=thresholds,
-        key_numbers=(),
-        decimal_odds=decimal_odds,
     )

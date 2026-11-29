@@ -136,42 +136,32 @@ def _starter_overrides(starting_qbs: pl.DataFrame | None) -> dict[tuple[int, str
     }
 
 
-def build_qb_features(
-    games_df: pl.DataFrame,
-    qb_logs: pl.DataFrame,
-    *,
-    draft_picks: pl.DataFrame | None = None,
-    starting_qbs: pl.DataFrame | None = None,
-) -> pl.DataFrame:
-    """Return per-`(game_id, team)` starting-QB features (`qb_id` + `QB_FEATURE_COLUMNS`)."""
-    draft = _draft_lookup(draft_picks)
-    overrides = _starter_overrides(starting_qbs)
+@dataclass
+class _QBContext:
+    """Pre-game lookups plus the decayed QB state, updated only after rows are emitted."""
 
-    logs_by_game: dict[int, list[dict[str, object]]] = defaultdict(list)
-    for r in qb_logs.iter_rows(named=True):
-        logs_by_game[int(r["game_id"])].append(r)
-
-    ordered = games_df.sort("start_time_utc", "event_seq", "game_id")
-    states: dict[int, _QBState] = defaultdict(_QBState)
-    team_recent: dict[str, deque[dict[int, float]]] = defaultdict(
-        lambda: deque(maxlen=INCUMBENT_LOOKBACK_GAMES)
+    draft: dict[int, tuple[int | None, float | None]]
+    states: dict[int, _QBState] = field(default_factory=lambda: defaultdict(_QBState))
+    team_recent: dict[str, deque[dict[int, float]]] = field(
+        default_factory=lambda: defaultdict(lambda: deque(maxlen=INCUMBENT_LOOKBACK_GAMES))
     )
-    team_baseline: dict[str, float] = {}
-    out: list[dict[str, object]] = []
+    team_baseline: dict[str, float] = field(default_factory=dict)
 
-    def incumbent(team: str) -> int | None:
+    def incumbent(self, team: str) -> int | None:
         totals: dict[int, float] = defaultdict(float)
-        for game_totals in team_recent[team]:
+        for game_totals in self.team_recent[team]:
             for qid, db in game_totals.items():
                 totals[qid] += db
         if not totals:
             return None
         return max(totals, key=lambda q: (totals[q], -q))
 
-    def features(qid: int | None, team: str, season: int, *, imputed: bool) -> dict[str, object]:
-        draft_season, pick = draft.get(qid, (None, None)) if qid is not None else (None, None)
+    def features(
+        self, qid: int | None, team: str, season: int, *, imputed: bool
+    ) -> dict[str, object]:
+        draft_season, pick = self.draft.get(qid, (None, None)) if qid is not None else (None, None)
         prior_epa, prior_cpoe = qb_prior_rates(pick)
-        st = states[qid] if qid is not None else _QBState()
+        st = self.states[qid] if qid is not None else _QBState()
         epa = shrink_scalar(
             st.epa / st.dropbacks if st.dropbacks > 0 else None,
             st.dropbacks,
@@ -197,8 +187,8 @@ def build_qb_features(
             st.rush_epa / st.games if st.games > 0 else None, st.games, 0.0, QB_K_GAMES
         )
         value = compose_qb_value(epa, cpoe)
-        base = team_baseline.get(team, value)
-        inc = incumbent(team)
+        base = self.team_baseline.get(team, value)
+        inc = self.incumbent(team)
         return {
             "qb_id": qid,
             "qb_epa_per_dropback": epa,
@@ -217,75 +207,118 @@ def build_qb_features(
             "qb_value_over_baseline": value - base,
         }
 
+
+def _game_rows(
+    g: dict[str, object],
+    gid: int,
+    season: int,
+    overrides: dict[tuple[int, str], int],
+    ctx: _QBContext,
+) -> list[tuple[str, dict[str, object]]]:
+    """Pre-game starter features for both teams (override > listed starter > incumbent)."""
+    resolved: list[tuple[str, dict[str, object]]] = []
+    for team, col in ((g["home_team"], "home_qb_id"), (g["away_team"], "away_qb_id")):
+        team = str(team)
+        qid = overrides.get((gid, team))
+        if qid is None and g.get(col) is not None:
+            qid = int(g[col])  # type: ignore[call-overload]
+        imputed = False
+        if qid is None:
+            qid = ctx.incumbent(team)
+            imputed = True
+        row = {"game_id": gid, "team": team, **ctx.features(qid, team, season, imputed=imputed)}
+        resolved.append((team, row))
+    return resolved
+
+
+def _update_team_baselines(
+    resolved: list[tuple[str, dict[str, object]]], team_baseline: dict[str, float]
+) -> None:
+    for team, row in resolved:
+        if row["qb_id"] is None:
+            continue
+        value = float(row["qb_value"])  # type: ignore[arg-type]
+        prev = team_baseline.get(team)
+        team_baseline[team] = (
+            value
+            if prev is None
+            else TEAM_BASELINE_ALPHA * value + (1.0 - TEAM_BASELINE_ALPHA) * prev
+        )
+
+
+def _update_qb_states(logs: list[dict[str, object]], ctx: _QBContext) -> None:
+    played: dict[str, dict[int, float]] = defaultdict(dict)
+    for log in logs:
+        qid = int(log["qb_id"])  # type: ignore[call-overload]
+        team = normalize_football_team(str(log["team"]))
+        st = ctx.states[qid]
+        st.decay(QB_GAME_DECAY)
+        st.epa += float(log["qb_epa_total"] or 0.0)  # type: ignore[arg-type]
+        st.dropbacks += float(log["dropbacks"] or 0.0)  # type: ignore[arg-type]
+        st.cpoe += float(log["cpoe_total"] or 0.0)  # type: ignore[arg-type]
+        st.cpoe_n += float(log["cpoe_plays"] or 0.0)  # type: ignore[arg-type]
+        st.sacks += float(log["sacks"] or 0.0)  # type: ignore[arg-type]
+        st.attempts += float(log["pass_attempts"] or 0.0)  # type: ignore[arg-type]
+        st.air_yards += float(log["air_yards_total"] or 0.0)  # type: ignore[arg-type]
+        st.rush_epa += float(log.get("rush_epa_total") or 0.0)  # type: ignore[arg-type]
+        st.games += 1.0
+        st.career_games += 1
+        st.games_with_team[team] += 1
+        played[team][qid] = played[team].get(qid, 0.0) + float(log["dropbacks"] or 0.0)  # type: ignore[arg-type]
+    for team, dropbacks_by_qb in played.items():
+        ctx.team_recent[team].append(dropbacks_by_qb)
+
+
+_QB_FRAME_SCHEMA: Final[dict[str, pl.DataType | type[pl.DataType]]] = {
+    "game_id": pl.Int64,
+    "team": pl.Utf8,
+    "qb_id": pl.Int64,
+    "qb_epa_per_dropback": pl.Float64,
+    "qb_cpoe": pl.Float64,
+    "qb_sack_rate": pl.Float64,
+    "qb_air_yards_per_attempt": pl.Float64,
+    "qb_rush_epa": pl.Float64,
+    "qb_games_with_team": pl.Int32,
+    "qb_career_games": pl.Int32,
+    "qb_is_rookie_or_debut": pl.Boolean,
+    "qb_is_backup": pl.Boolean,
+    "qb_is_imputed": pl.Boolean,
+    "qb_value": pl.Float64,
+    "team_qb_baseline_value": pl.Float64,
+    "qb_value_over_baseline": pl.Float64,
+}
+
+
+def build_qb_features(
+    games_df: pl.DataFrame,
+    qb_logs: pl.DataFrame,
+    *,
+    draft_picks: pl.DataFrame | None = None,
+    starting_qbs: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Return per-`(game_id, team)` starting-QB features (`qb_id` + `QB_FEATURE_COLUMNS`)."""
+    ctx = _QBContext(draft=_draft_lookup(draft_picks))
+    overrides = _starter_overrides(starting_qbs)
+
+    logs_by_game: dict[int, list[dict[str, object]]] = defaultdict(list)
+    for r in qb_logs.iter_rows(named=True):
+        logs_by_game[int(r["game_id"])].append(r)
+
+    ordered = games_df.sort("start_time_utc", "event_seq", "game_id")
+    out: list[dict[str, object]] = []
+
     for g in ordered.iter_rows(named=True):
         gid = int(g["game_id"])
         season = int(g["season"])
-        resolved: list[tuple[str, dict[str, object]]] = []
-        for team, col in ((g["home_team"], "home_qb_id"), (g["away_team"], "away_qb_id")):
-            team = str(team)
-            qid = overrides.get((gid, team))
-            if qid is None and g.get(col) is not None:
-                qid = int(g[col])
-            imputed = False
-            if qid is None:
-                qid = incumbent(team)
-                imputed = True
-            row = {"game_id": gid, "team": team, **features(qid, team, season, imputed=imputed)}
-            resolved.append((team, row))
-            out.append(row)
+        resolved = _game_rows(g, gid, season, overrides, ctx)
+        out.extend(row for _team, row in resolved)
 
         # Update state strictly after features for both teams are recorded
         if str(g["game_state"]).upper() == "FINAL":
-            for team, row in resolved:
-                if row["qb_id"] is None:
-                    continue
-                value = float(row["qb_value"])  # type: ignore[arg-type]
-                prev = team_baseline.get(team)
-                team_baseline[team] = (
-                    value
-                    if prev is None
-                    else TEAM_BASELINE_ALPHA * value + (1.0 - TEAM_BASELINE_ALPHA) * prev
-                )
-        played: dict[str, dict[int, float]] = defaultdict(dict)
-        for log in logs_by_game.get(gid, []):
-            qid = int(log["qb_id"])  # type: ignore[call-overload]
-            team = normalize_football_team(str(log["team"]))
-            st = states[qid]
-            st.decay(QB_GAME_DECAY)
-            st.epa += float(log["qb_epa_total"] or 0.0)  # type: ignore[arg-type]
-            st.dropbacks += float(log["dropbacks"] or 0.0)  # type: ignore[arg-type]
-            st.cpoe += float(log["cpoe_total"] or 0.0)  # type: ignore[arg-type]
-            st.cpoe_n += float(log["cpoe_plays"] or 0.0)  # type: ignore[arg-type]
-            st.sacks += float(log["sacks"] or 0.0)  # type: ignore[arg-type]
-            st.attempts += float(log["pass_attempts"] or 0.0)  # type: ignore[arg-type]
-            st.air_yards += float(log["air_yards_total"] or 0.0)  # type: ignore[arg-type]
-            st.rush_epa += float(log.get("rush_epa_total") or 0.0)  # type: ignore[arg-type]
-            st.games += 1.0
-            st.career_games += 1
-            st.games_with_team[team] += 1
-            played[team][qid] = played[team].get(qid, 0.0) + float(log["dropbacks"] or 0.0)  # type: ignore[arg-type]
-        for team, dropbacks_by_qb in played.items():
-            team_recent[team].append(dropbacks_by_qb)
+            _update_team_baselines(resolved, ctx.team_baseline)
+        _update_qb_states(logs_by_game.get(gid, []), ctx)
 
-    schema: dict[str, pl.DataType | type[pl.DataType]] = {
-        "game_id": pl.Int64,
-        "team": pl.Utf8,
-        "qb_id": pl.Int64,
-        "qb_epa_per_dropback": pl.Float64,
-        "qb_cpoe": pl.Float64,
-        "qb_sack_rate": pl.Float64,
-        "qb_air_yards_per_attempt": pl.Float64,
-        "qb_rush_epa": pl.Float64,
-        "qb_games_with_team": pl.Int32,
-        "qb_career_games": pl.Int32,
-        "qb_is_rookie_or_debut": pl.Boolean,
-        "qb_is_backup": pl.Boolean,
-        "qb_is_imputed": pl.Boolean,
-        "qb_value": pl.Float64,
-        "team_qb_baseline_value": pl.Float64,
-        "qb_value_over_baseline": pl.Float64,
-    }
-    return pl.DataFrame(out, schema=schema).sort("game_id", "team")
+    return pl.DataFrame(out, schema=_QB_FRAME_SCHEMA).sort("game_id", "team")
 
 
 def build_qb_elo_value_maps(

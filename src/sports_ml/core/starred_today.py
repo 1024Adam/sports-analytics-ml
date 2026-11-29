@@ -252,6 +252,109 @@ def _locate(adapter: StarredSportAdapter, event: ScheduledEvent) -> ScheduledEve
     return None
 
 
+@dataclass
+class _PredictorState:
+    predictor: Any = None
+    error: Exception | None = None
+    loaded: bool = False
+
+
+def _predictor_failure_reason(error: Exception) -> StarredSkipReason:
+    return (
+        StarredSkipReason.NO_TRAINED_ARTIFACTS
+        if isinstance(error, ArtifactsMissingError | FileNotFoundError)
+        else StarredSkipReason.SOURCE_UNAVAILABLE
+    )
+
+
+def _ensure_predictor(
+    adapter: StarredSportAdapter,
+    sport: str,
+    state: _PredictorState,
+    say: Callable[[str], None],
+) -> None:
+    """Load the sport's predictor on first use; remember a failure for later games."""
+    if state.loaded:
+        return
+    state.loaded = True
+    try:
+        state.predictor = adapter.load_predictor()
+    except Exception as exc:
+        state.error = exc
+    if state.error is not None:
+        say(f"{sport}: skipped ({_predictor_failure_reason(state.error).value})")
+
+
+def _sync_sport(
+    adapter: StarredSportAdapter,
+    sport: str,
+    result: StarredTodayResult,
+    say: Callable[[str], None],
+) -> None:
+    say(f"{sport}: syncing live data...")
+    started = time.perf_counter()
+    try:
+        adapter.sync()
+    except Exception as exc:
+        result.warnings.append(
+            f"{sport}: live sync failed ({exc}); cached schedules may be incomplete or stale."
+        )
+        say(f"{sport}: live sync failed; using cached data")
+    else:
+        say(f"{sport}: sync done in {time.perf_counter() - started:.0f}s")
+
+
+def _slate_for_today(
+    sport: str,
+    teams: Sequence[StarredTeam],
+    events: Sequence[ScheduledEvent],
+    window: tuple[date, datetime, datetime],
+    result: StarredTodayResult,
+) -> dict[tuple[Any, ...], tuple[ScheduledEvent, tuple[StarredTeam, ...]]]:
+    day, start, end = window
+    slate: dict[tuple[Any, ...], tuple[ScheduledEvent, tuple[StarredTeam, ...]]] = {}
+    for event in events:
+        involved = _entries_for(event, teams)
+        if not involved:
+            continue
+        if event.kickoff_utc is None:
+            near = event.game_date is not None and abs((event.game_date - day).days) <= 1
+            if near:
+                result.issues.append(
+                    StarredIssue(
+                        sport,
+                        event.league,
+                        f"{event.away_team} @ {event.home_team} ({event.game_date})",
+                        EventStatus.UNRELIABLE_KICKOFF,
+                        "kickoff time is missing; not assigned to any day",
+                    )
+                )
+            continue
+        if start <= as_utc(event.kickoff_utc) < end:
+            slate.setdefault(event.identity, (event, involved))
+    return slate
+
+
+def _handle_slate_game(
+    adapter: StarredSportAdapter,
+    sport: str,
+    game: StarredGame,
+    state: _PredictorState,
+    result: StarredTodayResult,
+    read_clock: Callable[[], datetime],
+    say: Callable[[str], None],
+) -> None:
+    event = game.event
+    label = f"{event.away_team} @ {event.home_team}"
+    _ensure_predictor(adapter, sport, state, say)
+    if state.error is not None:
+        reason = _predictor_failure_reason(state.error)
+        game.note = f"no prediction: {state.error}"
+        result.issues.append(StarredIssue(sport, event.league, label, reason, str(state.error)))
+    else:
+        _predict_unstarted(adapter, state.predictor, game, result, read_clock, label, say)
+
+
 def run_starred_today(
     entries: Iterable[StarredTeam],
     adapters: Mapping[str, StarredSportAdapter],
@@ -289,17 +392,7 @@ def run_starred_today(
                 )
             continue
 
-        say(f"{sport}: syncing live data...")
-        started = time.perf_counter()
-        try:
-            adapter.sync()
-        except Exception as exc:
-            result.warnings.append(
-                f"{sport}: live sync failed ({exc}); cached schedules may be incomplete or stale."
-            )
-            say(f"{sport}: live sync failed; using cached data")
-        else:
-            say(f"{sport}: sync done in {time.perf_counter() - started:.0f}s")
+        _sync_sport(adapter, sport, result, say)
 
         try:
             events = list(adapter.list_events())
@@ -316,65 +409,16 @@ def run_starred_today(
                 )
             continue
 
-        slate: dict[tuple[Any, ...], tuple[ScheduledEvent, tuple[StarredTeam, ...]]] = {}
-        for event in events:
-            involved = _entries_for(event, teams)
-            if not involved:
-                continue
-            if event.kickoff_utc is None:
-                near = event.game_date is not None and abs((event.game_date - day).days) <= 1
-                if near:
-                    result.issues.append(
-                        StarredIssue(
-                            sport,
-                            event.league,
-                            f"{event.away_team} @ {event.home_team} ({event.game_date})",
-                            EventStatus.UNRELIABLE_KICKOFF,
-                            "kickoff time is missing; not assigned to any day",
-                        )
-                    )
-                continue
-            if start <= as_utc(event.kickoff_utc) < end:
-                slate.setdefault(event.identity, (event, involved))
-
-        predictor: Any = None
-        predictor_error: Exception | None = None
-        loaded = False
-
+        slate = _slate_for_today(sport, teams, events, (day, start, end), result)
+        state = _PredictorState()
         for event, involved in sorted(
             slate.values(),
             key=lambda item: (as_utc(item[0].kickoff_utc or now), item[0].event_id or 0),
         ):
             game = StarredGame(event, involved, classify_event(event, now))
             result.games.append(game)
-            label = f"{event.away_team} @ {event.home_team}"
-
             if game.status is EventStatus.UPCOMING:
-                if not loaded:
-                    loaded = True
-                    try:
-                        predictor = adapter.load_predictor()
-                    except (ArtifactsMissingError, FileNotFoundError) as exc:
-                        predictor_error = exc
-                        reason = StarredSkipReason.NO_TRAINED_ARTIFACTS
-                    except Exception as exc:
-                        predictor_error = exc
-                        reason = StarredSkipReason.SOURCE_UNAVAILABLE
-                    if predictor_error is not None:
-                        say(f"{sport}: skipped ({reason.value})")
-                if predictor_error is not None:
-                    reason = (
-                        StarredSkipReason.NO_TRAINED_ARTIFACTS
-                        if isinstance(predictor_error, ArtifactsMissingError | FileNotFoundError)
-                        else StarredSkipReason.SOURCE_UNAVAILABLE
-                    )
-                    game.note = f"no prediction: {predictor_error}"
-                    result.issues.append(
-                        StarredIssue(sport, event.league, label, reason, str(predictor_error))
-                    )
-                else:
-                    _predict_unstarted(adapter, predictor, game, result, read_clock, label, say)
-
+                _handle_slate_game(adapter, sport, game, state, result, read_clock, say)
             if game.prediction is None:
                 _attach_saved(adapter, game, events)
 

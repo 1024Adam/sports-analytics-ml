@@ -198,20 +198,7 @@ def _neutral_row(game_id: int, team: str, cutoff: datetime) -> dict[str, object]
     return row
 
 
-def build_availability_features(
-    games_df: pl.DataFrame,
-    snap_logs: pl.DataFrame | None,
-    availability: pl.DataFrame | None,
-    *,
-    as_of_time_utc: datetime | None = None,
-    tracker_out: StartProbabilityTracker | None = None,
-) -> pl.DataFrame:
-    """Return one `AVAILABILITY_FRAME_SCHEMA` row per `(game_id, team)` (pre-game state only).
-
-    `tracker_out`, when given, receives the final start-probability counts (for inspection).
-    """
-    ordered = games_df.sort("start_time_utc", "event_seq", "game_id")
-    index = _SnapshotIndex(availability)
+def _snap_index(snap_logs: pl.DataFrame | None) -> dict[tuple[int, str], _TeamGameSnaps]:
     snaps: dict[tuple[int, str], _TeamGameSnaps] = defaultdict(lambda: _TeamGameSnaps({}))
     if snap_logs is not None and not snap_logs.is_empty():
         for r in snap_logs.select(
@@ -232,32 +219,51 @@ def build_availability_features(
                 float(d_pct or 0.0),
                 played,
             )
+    return snaps
 
-    tracker = tracker_out if tracker_out is not None else StartProbabilityTracker()
-    recent: dict[str, deque[dict[int, tuple[str, float, float]]]] = defaultdict(
-        lambda: deque(maxlen=WINDOW_GAMES)
-    )
-    pending: list[tuple[datetime, int, str, int]] = []  # (release_time, seq, team, game_id)
-    seq = 0
-    kickoffs = {int(g["game_id"]): _utc(g["start_time_utc"]) for g in ordered.to_dicts()}
 
-    def release(now: datetime) -> None:
+class _AvailabilityRun:
+    """Released-game history (snap windows, start probabilities) advanced chronologically."""
+
+    def __init__(
+        self,
+        index: _SnapshotIndex,
+        snaps: dict[tuple[int, str], _TeamGameSnaps],
+        tracker: StartProbabilityTracker,
+        kickoffs: dict[int, datetime],
+    ) -> None:
+        self.index = index
+        self.snaps = snaps
+        self.tracker = tracker
+        self.kickoffs = kickoffs
+        self.recent: dict[str, deque[dict[int, tuple[str, float, float]]]] = defaultdict(
+            lambda: deque(maxlen=WINDOW_GAMES)
+        )
+        self.pending: list[tuple[datetime, int, str, int]] = []  # (release_time, seq, team, gid)
+        self.seq = 0
+
+    def release(self, now: datetime) -> None:
+        pending = self.pending
         while pending and pending[0][0] <= now:
             _t, _s, team, gid = heapq.heappop(pending)
-            roster = snaps.get((gid, team))
+            roster = self.snaps.get((gid, team))
             if roster is None or not roster.players:
                 continue
-            recent[team].append({p: (v[0], v[1], v[2]) for p, v in roster.players.items()})
+            self.recent[team].append({p: (v[0], v[1], v[2]) for p, v in roster.players.items()})
             if len(roster.players) < MIN_TEAM_SNAP_ROWS:
                 continue
-            hist = index.status_at(
-                gid, team, kickoffs[gid] - timedelta(minutes=TIER1_CUTOFF_MINUTES)
+            hist = self.index.status_at(
+                gid, team, self.kickoffs[gid] - timedelta(minutes=TIER1_CUTOFF_MINUTES)
             )
             for pid, des in hist.designations.items():
                 played = roster.players.get(pid, ("", 0.0, 0.0, False))[3]
-                tracker.update(des, played)
+                self.tracker.update(des, played)
 
-    def p_play(pid: int, status: _Status) -> float:
+    def schedule(self, kickoff: datetime, team: str, gid: int) -> None:
+        self.seq += 1
+        heapq.heappush(self.pending, (kickoff + RELEASE_DELAY, self.seq, team, gid))
+
+    def p_play(self, pid: int, status: _Status) -> float:
         if pid in status.inactive:
             return 0.0
         des = status.designations.get(pid)
@@ -269,7 +275,116 @@ def build_availability_features(
             if game is not None
             else status_play_probability(None, des.removeprefix("practice:"))
         )
-        return tracker.probability(des, prior)
+        return self.tracker.probability(des, prior)
+
+
+def _window_weights(
+    window: list[dict[int, tuple[str, float, float]]],
+) -> tuple[dict[int, str], dict[int, float], dict[int, float]]:
+    """Mean prior snap share per player (offense / defense) and each player's position."""
+    n = float(len(window))
+    pos_of: dict[int, str] = {}
+    w_off: dict[int, float] = defaultdict(float)
+    w_def: dict[int, float] = defaultdict(float)
+    for game_snaps in window:
+        for pid, (pos, o_pct, d_pct) in game_snaps.items():
+            if pos:
+                pos_of[pid] = pos.split("/")[0]
+            w_off[pid] += o_pct / n
+            w_def[pid] += d_pct / n
+    return pos_of, w_off, w_def
+
+
+def _group_indices(
+    pos_of: dict[int, str],
+    w_off: dict[int, float],
+    w_def: dict[int, float],
+    probs: dict[int, float],
+) -> dict[str, object]:
+    row: dict[str, object] = {}
+    for group, positions in POSITION_GROUPS.items():
+        weights = w_off if GROUP_SNAP_SIDE[group] == "offense" else w_def
+        num = den = 0.0
+        for pid, pos in pos_of.items():
+            w = weights[pid]
+            if pos in positions and w >= MIN_WEIGHT:
+                num += w * probs[pid]
+                den += w
+        row[f"{group}_availability_index"] = num / den if den > 0.0 else 1.0
+    return row
+
+
+def _starter_snap_share_missing(
+    pos_of: dict[int, str],
+    w_off: dict[int, float],
+    w_def: dict[int, float],
+    probs: dict[int, float],
+) -> float:
+    miss = tot = 0.0
+    for pid in pos_of:
+        w = max(w_off[pid], w_def[pid])
+        if w >= STARTER_WEIGHT:
+            miss += w * (1.0 - probs[pid])
+            tot += w
+    return miss / tot if tot > 0.0 else 0.0
+
+
+def _qb_p_starts(
+    run: _AvailabilityRun, status: _Status, pos_of: dict[int, str], w_off: dict[int, float]
+) -> float:
+    qbs = list(status.qb_depth)
+    if not qbs:
+        leaders = sorted(
+            (pid for pid, pos in pos_of.items() if pos == "QB"),
+            key=lambda p: (-w_off[p], p),
+        )
+        qbs = leaders[:1]
+    if not qbs:
+        return 1.0
+    remaining, weights_q = 1.0, []
+    for q in qbs:
+        p = run.p_play(q, status)
+        weights_q.append(remaining * p)
+        remaining *= 1.0 - p
+    total = sum(weights_q)
+    return max(weights_q) / total if total > 0.0 else 0.0
+
+
+def _team_row(
+    run: _AvailabilityRun,
+    gid: int,
+    team: str,
+    cutoff: datetime,
+    window: list[dict[int, tuple[str, float, float]]],
+) -> dict[str, object]:
+    status = run.index.status_at(gid, team, cutoff)
+    pos_of, w_off, w_def = _window_weights(window)
+    probs = {pid: run.p_play(pid, status) for pid in pos_of}
+    row: dict[str, object] = {"game_id": gid, "team": team}
+    row.update(_group_indices(pos_of, w_off, w_def, probs))
+    row["starter_snap_share_missing"] = _starter_snap_share_missing(pos_of, w_off, w_def, probs)
+    row["qb_p_starts"] = _qb_p_starts(run, status, pos_of, w_off)
+    row["availability_is_imputed"] = int(not run.index.rows.get((gid, team)))
+    row["availability_as_of_time_utc"] = cutoff
+    return row
+
+
+def build_availability_features(
+    games_df: pl.DataFrame,
+    snap_logs: pl.DataFrame | None,
+    availability: pl.DataFrame | None,
+    *,
+    as_of_time_utc: datetime | None = None,
+    tracker_out: StartProbabilityTracker | None = None,
+) -> pl.DataFrame:
+    """Return one `AVAILABILITY_FRAME_SCHEMA` row per `(game_id, team)` (pre-game state only).
+
+    `tracker_out`, when given, receives the final start-probability counts (for inspection).
+    """
+    ordered = games_df.sort("start_time_utc", "event_seq", "game_id")
+    tracker = tracker_out if tracker_out is not None else StartProbabilityTracker()
+    kickoffs = {int(g["game_id"]): _utc(g["start_time_utc"]) for g in ordered.to_dicts()}
+    run = _AvailabilityRun(_SnapshotIndex(availability), _snap_index(snap_logs), tracker, kickoffs)
 
     rows: list[dict[str, object]] = []
     for g in ordered.iter_rows(named=True):
@@ -279,65 +394,15 @@ def build_availability_features(
         cutoff = kickoff - timedelta(minutes=TIER1_CUTOFF_MINUTES)
         if as_of_time_utc is not None:
             cutoff = min(cutoff, _utc(as_of_time_utc))
-        release(now_eff)
+        run.release(now_eff)
         for team in (str(g["home_team"]), str(g["away_team"])):
-            window = list(recent[team])
+            window = list(run.recent[team])
             if not window:
                 rows.append(_neutral_row(gid, team, cutoff))
                 continue
-            status = index.status_at(gid, team, cutoff)
-            n = float(len(window))
-            pos_of: dict[int, str] = {}
-            w_off: dict[int, float] = defaultdict(float)
-            w_def: dict[int, float] = defaultdict(float)
-            for game_snaps in window:
-                for pid, (pos, o_pct, d_pct) in game_snaps.items():
-                    if pos:
-                        pos_of[pid] = pos.split("/")[0]
-                    w_off[pid] += o_pct / n
-                    w_def[pid] += d_pct / n
-            probs = {pid: p_play(pid, status) for pid in pos_of}
-            row: dict[str, object] = {"game_id": gid, "team": team}
-            for group, positions in POSITION_GROUPS.items():
-                weights = w_off if GROUP_SNAP_SIDE[group] == "offense" else w_def
-                num = den = 0.0
-                for pid, pos in pos_of.items():
-                    w = weights[pid]
-                    if pos in positions and w >= MIN_WEIGHT:
-                        num += w * probs[pid]
-                        den += w
-                row[f"{group}_availability_index"] = num / den if den > 0.0 else 1.0
-            miss = tot = 0.0
-            for pid in pos_of:
-                w = max(w_off[pid], w_def[pid])
-                if w >= STARTER_WEIGHT:
-                    miss += w * (1.0 - probs[pid])
-                    tot += w
-            row["starter_snap_share_missing"] = miss / tot if tot > 0.0 else 0.0
-
-            qbs = list(status.qb_depth)
-            if not qbs:
-                leaders = sorted(
-                    (pid for pid, pos in pos_of.items() if pos == "QB"),
-                    key=lambda p: (-w_off[p], p),
-                )
-                qbs = leaders[:1]
-            if qbs:
-                remaining, weights_q = 1.0, []
-                for q in qbs:
-                    p = p_play(q, status)
-                    weights_q.append(remaining * p)
-                    remaining *= 1.0 - p
-                total = sum(weights_q)
-                row["qb_p_starts"] = max(weights_q) / total if total > 0.0 else 0.0
-            else:
-                row["qb_p_starts"] = 1.0
-            row["availability_is_imputed"] = int(not index.rows.get((gid, team)))
-            row["availability_as_of_time_utc"] = cutoff
-            rows.append(row)
+            rows.append(_team_row(run, gid, team, cutoff, window))
         for team in (str(g["home_team"]), str(g["away_team"])):
-            seq += 1
-            heapq.heappush(pending, (kickoff + RELEASE_DELAY, seq, team, gid))
+            run.schedule(kickoff, team, gid)
     return pl.DataFrame(rows, schema=AVAILABILITY_FRAME_SCHEMA)
 
 

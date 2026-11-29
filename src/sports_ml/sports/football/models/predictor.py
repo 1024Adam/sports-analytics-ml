@@ -23,12 +23,9 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Final
 
-import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field
 
 from sports_ml.config import Settings, get_settings
-from sports_ml.core.evaluation import BenchmarkComparisonReport, compare_against_baselines
 from sports_ml.core.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.football.constants import normalize_football_team
 from sports_ml.sports.football.features.environment import build_environment_features
@@ -42,18 +39,21 @@ from sports_ml.sports.football.ingestion.lineups import (
     FootballStartingQBResolver,
     ResolvedStartingQB,
 )
-from sports_ml.sports.football.models.market_eval import (
-    FootballMarketEvaluation,
-    evaluate_football_market,
+from sports_ml.sports.football.models.predictor_ledger import (
+    PLAYER_LEDGER_NAME,
+    TEAM_LEDGER_NAME,
+    FootballLedgerScore,
+    append_prediction_ledger,
+    score_football_prediction_ledger,
+)
+from sports_ml.sports.football.models.predictor_types import (
+    FootballMatchupPrediction,
+    FootballPlayerMatchupProjections,
+    FootballQBCard,
 )
 from sports_ml.sports.football.models.stage1_game import Stage1FootballGameModel
-from sports_ml.sports.football.models.stage2_player import (
-    PROJECTION_COLUMNS,
-    Stage2FootballPlayerModel,
-)
+from sports_ml.sports.football.models.stage2_player import Stage2FootballPlayerModel
 
-TEAM_LEDGER_NAME: Final[str] = "football_predictions.parquet"
-PLAYER_LEDGER_NAME: Final[str] = "football_player_predictions.parquet"
 CONFIRMED_SOURCES: Final[frozenset[str]] = frozenset({"confirmed_starter", "depth_chart+inactives"})
 PROBABLE_QB_MIN_P: Final[float] = 0.80
 EARLY_SEASON_GAMES: Final[int] = 4
@@ -61,72 +61,6 @@ OUT_P_ACTIVE: Final[float] = 0.5
 KEY_TARGET_SHARE: Final[float] = 0.12
 KEY_CARRY_SHARE: Final[float] = 0.30
 KEY_PASS_SHARE: Final[float] = 0.50
-
-_PLAYER_LEDGER_KEYS: Final[tuple[str, ...]] = (
-    "game_id",
-    "team",
-    "player_id",
-    "player_name",
-    "position",
-    "p_active",
-    *PROJECTION_COLUMNS,
-    "prob_anytime_td",
-)
-
-
-class FootballQBCard(BaseModel):
-    """Starting-QB summary for one side of a matchup."""
-
-    model_config = ConfigDict(frozen=True)
-
-    team: str
-    qb_id: int | None = None
-    qb_name: str | None = None
-    status: str = "QB_UNCERTAIN"
-    p_starts: float | None = None
-    source: str = "none"
-    is_backup: bool = False
-    is_debut: bool = False
-    qb_value: float | None = None
-
-
-class FootballPlayerMatchupProjections(BaseModel):
-    """Stage 2 projections for both teams (QB / RB / WR / TE rows)."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
-
-    home: pl.DataFrame
-    away: pl.DataFrame
-
-
-class FootballMatchupPrediction(BaseModel):
-    """Structured Stage 1 (2-way win probability + expected score) and Stage 2 prediction."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
-
-    game_id: int
-    season: int
-    week: int
-    season_type: str
-    game_date: date
-    start_time_utc: datetime
-    game_state: str
-    home_team: str
-    away_team: str
-    home_win_prob: float
-    away_win_prob: float
-    expected_home_score: float
-    expected_away_score: float
-    expected_margin: float
-    expected_total: float
-    home_qb: FootballQBCard
-    away_qb: FootballQBCard
-    warnings: list[str] = Field(default_factory=list)
-    player_projections: FootballPlayerMatchupProjections | None = None
-    # Evaluation-only market context at prediction time (never a model input)
-    market_spread_home: float | None = None
-    market_total_points: float | None = None
-    market_prob_home: float | None = None
 
 
 @dataclass
@@ -569,67 +503,7 @@ class FootballMatchupPredictor:
         return results
 
     def _append_to_prediction_ledger(self, predictions: list[FootballMatchupPrediction]) -> None:
-        if not predictions:
-            return
-        pred_dir = self.settings.paths.predictions_dir
-        pred_dir.mkdir(parents=True, exist_ok=True)
-        now = _utc_now()
-        team_rows = pl.DataFrame(
-            {
-                "predicted_at_utc": [now] * len(predictions),
-                "game_id": [p.game_id for p in predictions],
-                "season": [p.season for p in predictions],
-                "week": [p.week for p in predictions],
-                "season_type": [p.season_type for p in predictions],
-                "game_date": [p.game_date for p in predictions],
-                "home_team": [p.home_team for p in predictions],
-                "away_team": [p.away_team for p in predictions],
-                "model_version": [self.metadata.model_version] * len(predictions),
-                "home_win_prob": [p.home_win_prob for p in predictions],
-                "away_win_prob": [p.away_win_prob for p in predictions],
-                "expected_home_score": [p.expected_home_score for p in predictions],
-                "expected_away_score": [p.expected_away_score for p in predictions],
-                "expected_margin": [p.expected_margin for p in predictions],
-                "expected_total": [p.expected_total for p in predictions],
-                "home_qb_id": [p.home_qb.qb_id for p in predictions],
-                "away_qb_id": [p.away_qb.qb_id for p in predictions],
-                "home_qb_status": [p.home_qb.status for p in predictions],
-                "away_qb_status": [p.away_qb.status for p in predictions],
-                "warnings": [",".join(p.warnings) for p in predictions],
-                "market_spread_home_at_pred": [p.market_spread_home for p in predictions],
-                "market_total_at_pred": [p.market_total_points for p in predictions],
-                "market_prob_home_at_pred": [p.market_prob_home for p in predictions],
-            },
-            schema_overrides={
-                "market_spread_home_at_pred": pl.Float64,
-                "market_total_at_pred": pl.Float64,
-                "market_prob_home_at_pred": pl.Float64,
-                "home_qb_id": pl.Int64,
-                "away_qb_id": pl.Int64,
-                "predicted_at_utc": pl.Datetime("us", "UTC"),
-            },
-        )
-        self._append_parquet(pred_dir / TEAM_LEDGER_NAME, team_rows)
-
-        player_frames = [
-            side.select([c for c in _PLAYER_LEDGER_KEYS if c in side.columns])
-            for p in predictions
-            if p.player_projections is not None
-            for side in (p.player_projections.home, p.player_projections.away)
-            if not side.is_empty()
-        ]
-        if player_frames:
-            players = pl.concat(player_frames, how="diagonal").with_columns(
-                pl.lit(now).cast(pl.Datetime("us", "UTC")).alias("predicted_at_utc"),
-                pl.lit(self.metadata.model_version).alias("model_version"),
-            )
-            self._append_parquet(pred_dir / PLAYER_LEDGER_NAME, players)
-
-    @staticmethod
-    def _append_parquet(path: Path, new_rows: pl.DataFrame) -> None:
-        if path.exists():
-            new_rows = pl.concat([pl.read_parquet(path), new_rows], how="diagonal_relaxed")
-        new_rows.write_parquet(path, compression="zstd")
+        append_prediction_ledger(self.settings, self.metadata, predictions, _utc_now())
 
     # ------------------------------------------------------------- entry points
 
@@ -754,99 +628,9 @@ def parse_matchup(raw: str) -> tuple[str, str]:
     return normalize_football_team(away.strip()), normalize_football_team(home.strip())
 
 
-@dataclass(frozen=True)
-class FootballLedgerScore:
-    """Live-ledger scoring result: game-level benchmark report and player projection MAE."""
-
-    report: BenchmarkComparisonReport
-    n_games: int
-    player_mae: dict[str, float]
-    n_player_rows: int
-    market: FootballMarketEvaluation | None = None
-
-
-def score_football_prediction_ledger(settings: Settings) -> FootballLedgerScore:
-    """Score the football ledger(s) against completed Silver games / player logs."""
-    ledger_path = settings.paths.predictions_dir / TEAM_LEDGER_NAME
-    games_path = settings.paths.silver_dir / "football" / "games.parquet"
-    if not ledger_path.exists():
-        raise FileNotFoundError(f"Prediction ledger not found at '{ledger_path}'.")
-    if not games_path.exists():
-        raise FileNotFoundError(f"Silver games not found at '{games_path}'.")
-
-    ledger = pl.read_parquet(ledger_path).unique(subset=["game_id"], keep="last")
-    completed = pl.read_parquet(games_path).filter(
-        (pl.col("game_state") == "FINAL")
-        & pl.col("home_score").is_not_null()
-        & (pl.col("is_tie").fill_null(0) == 0)
-    )
-    joined = ledger.join(
-        completed.select("game_id", "home_win", "market_prob_home"), on="game_id", how="inner"
-    )
-    if joined.is_empty():
-        raise ValueError("No completed games matched entries in football_predictions.parquet.")
-    p_home = np.asarray(joined["home_win_prob"].to_numpy(), dtype=np.float64)
-    y = np.asarray(joined["home_win"].cast(pl.Int64).to_numpy(), dtype=np.int64)
-    market = joined["market_prob_home"]
-    market_probs = (
-        np.asarray(market.to_numpy(), dtype=np.float64) if market.null_count() == 0 else None
-    )
-    report = compare_against_baselines(
-        p_home,
-        y,
-        train_home_win_rate=float(np.mean(y)),
-        market_probs=market_probs,
-    )
-    player_mae, n_players = _score_player_ledger(settings)
-    market_eval = evaluate_football_market(ledger, pl.read_parquet(games_path))
-    return FootballLedgerScore(
-        report=report,
-        n_games=joined.height,
-        player_mae=player_mae,
-        n_player_rows=n_players,
-        market=market_eval,
-    )
-
-
-def _score_player_ledger(settings: Settings) -> tuple[dict[str, float], int]:
-    path = settings.paths.predictions_dir / PLAYER_LEDGER_NAME
-    logs_path = settings.paths.silver_dir / "football" / "player_game_logs.parquet"
-    if not path.exists() or not logs_path.exists():
-        return {}, 0
-    ledger = pl.read_parquet(path).unique(subset=["game_id", "team", "player_id"], keep="last")
-    actual = pl.read_parquet(logs_path).select(
-        "game_id",
-        "team",
-        "player_id",
-        pl.col("pass_attempts").alias("actual_pass_att"),
-        pl.col("pass_yards").alias("actual_pass_yds"),
-        pl.col("carries").alias("actual_carries"),
-        pl.col("rush_yards").alias("actual_rush_yds"),
-        pl.col("targets").alias("actual_targets"),
-        pl.col("rec_yards").alias("actual_rec_yds"),
-    )
-    joined = ledger.join(actual, on=["game_id", "team", "player_id"], how="inner")
-    if joined.is_empty():
-        return {}, 0
-    mae: dict[str, float] = {}
-    for pos, proj_col, act_col in (
-        ("QB", "proj_pass_att", "actual_pass_att"),
-        ("QB", "proj_pass_yds", "actual_pass_yds"),
-        ("RB", "proj_carries", "actual_carries"),
-        ("RB", "proj_rush_yds", "actual_rush_yds"),
-        ("WR", "proj_targets", "actual_targets"),
-        ("WR", "proj_rec_yds", "actual_rec_yds"),
-        ("TE", "proj_targets", "actual_targets"),
-        ("TE", "proj_rec_yds", "actual_rec_yds"),
-    ):
-        sub = joined.filter(pl.col("position") == pos).drop_nulls([proj_col, act_col])
-        if not sub.is_empty():
-            diff = sub[proj_col].cast(pl.Float64) - sub[act_col].cast(pl.Float64)
-            mae[f"{pos}_{proj_col}"] = float(diff.abs().mean())  # type: ignore[arg-type]
-    return mae, joined.height
-
-
 __all__ = [
+    "PLAYER_LEDGER_NAME",
+    "TEAM_LEDGER_NAME",
     "FootballLedgerScore",
     "FootballMatchupPrediction",
     "FootballMatchupPredictor",

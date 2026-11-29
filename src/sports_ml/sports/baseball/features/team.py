@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Final
 
@@ -29,6 +30,8 @@ from sports_ml.sports.baseball.constants import (
     MLB_ELO_CONFIG,
     NPB_ELO_CONFIG,
     SHRINKAGE_K_TEAM_GAMES,
+    BallparkMetadata,
+    LeagueSabermetricPriors,
     get_ballpark_metadata,
     get_baseball_club_metadata,
     get_league_sabermetric_priors,
@@ -126,6 +129,261 @@ def build_baseball_team_rolling_features(
     return out.drop(["_prior_runs", "_prior_woba", "_won_game"])
 
 
+@dataclass(frozen=True)
+class _TeamHistoryIndex:
+    """Chronological team-log history and schedule per club, with sortable event keys."""
+
+    hist_by_club: dict[str, list[dict[str, Any]]]
+    hist_keys: dict[str, list[tuple[datetime, int]]]
+    sched_by_club: dict[str, list[dict[str, Any]]]
+    sched_keys: dict[str, list[tuple[datetime, int]]]
+
+
+@dataclass(frozen=True)
+class _GameContext:
+    """Per-game identity, league priors, and resolved ballpark."""
+
+    game_id: int
+    event_seq: int
+    key: tuple[datetime, int]
+    game_date: date
+    home_code: str
+    away_code: str
+    lg_code: str
+    lg_priors: LeagueSabermetricPriors
+    park: BallparkMetadata
+
+
+def _with_event_columns(df: pl.DataFrame) -> pl.DataFrame:
+    working = df
+    if "game_id" in working.columns and "event_id" not in working.columns:
+        working = working.with_columns(pl.col("game_id").cast(pl.Int64).alias("event_id"))
+    if "event_seq" not in working.columns:
+        working = working.with_columns(pl.lit(1, dtype=pl.Int32).alias("event_seq"))
+    return working
+
+
+def _event_keys(rows: list[dict[str, Any]]) -> list[tuple[datetime, int]]:
+    return [(r["start_time_utc"], int(r.get("event_seq") or 1)) for r in rows]
+
+
+def _build_team_history_index(
+    games_df: pl.DataFrame,
+    team_logs_df: pl.DataFrame,
+) -> _TeamHistoryIndex:
+    hist_by_club: dict[str, list[dict[str, Any]]] = {}
+    if not team_logs_df.is_empty():
+        t_sorted = sort_events_chronologically(
+            _with_event_columns(team_logs_df), extra_tiebreakers=["team"]
+        )
+        for r in t_sorted.iter_rows(named=True):
+            c = normalize_baseball_team(str(r["team"]))
+            hist_by_club.setdefault(c, []).append(r)
+
+    # Also index games_df chronologically by team for rest & travel distance calculation
+    g_sorted = sort_events_chronologically(_with_event_columns(games_df))
+
+    sched_by_club: dict[str, list[dict[str, Any]]] = {}
+    for g in g_sorted.iter_rows(named=True):
+        for side in ("home", "away"):
+            c = normalize_baseball_team(str(g[f"{side}_team"]))
+            sched_by_club.setdefault(c, []).append(g)
+
+    return _TeamHistoryIndex(
+        hist_by_club=hist_by_club,
+        hist_keys={c: _event_keys(rows) for c, rows in hist_by_club.items()},
+        sched_by_club=sched_by_club,
+        sched_keys={c: _event_keys(rows) for c, rows in sched_by_club.items()},
+    )
+
+
+def _resolve_game_context(g: dict[str, Any]) -> _GameContext:
+    gid = int(g.get("game_id") or g.get("event_id") or 0)
+    g_seq = int(g.get("event_seq") or 1)
+    g_utc: datetime = g["start_time_utc"]
+    g_date: date = g.get("game_date") or g_utc.date()
+
+    home_code = normalize_baseball_team(str(g["home_team"]))
+    away_code = normalize_baseball_team(str(g["away_team"]))
+    lg_str = str(g.get("league") or resolve_team_league(home_code) or "MLB").upper()
+    lg_code = "NPB" if lg_str == "NPB" else "MLB"
+
+    raw_vid = str(g.get("venue_id") or "")
+    park = (
+        BASEBALL_BALLPARKS.get(raw_vid.upper())
+        or get_ballpark_metadata(home_code)
+        or BASEBALL_BALLPARKS["MLB_LAD"]
+    )
+    return _GameContext(
+        game_id=gid,
+        event_seq=g_seq,
+        key=(g_utc, g_seq),
+        game_date=g_date,
+        home_code=home_code,
+        away_code=away_code,
+        lg_code=lg_code,
+        lg_priors=get_league_sabermetric_priors(lg_code),
+        park=park,
+    )
+
+
+def _game_environment_row(g: dict[str, Any], ctx: _GameContext) -> dict[str, Any]:
+    """Venue, interleague, DH, Koshien displacement, and doubleheader flags for one game."""
+    park = ctx.park
+    home_code = ctx.home_code
+    away_code = ctx.away_code
+    g_seq = ctx.event_seq
+
+    # Hanshin Tigers August Summer Koshien road-trip displacement indicator
+    is_koshien_road_trip = (
+        1.0
+        if (
+            ctx.lg_code == "NPB"
+            and ctx.game_date.month == 8
+            and (away_code == "HAN" or (home_code == "HAN" and park.venue_id != "NPB_KOSHIEN"))
+        )
+        else 0.0
+    )
+
+    sub_lg = str(g.get("sub_league") or "").upper()
+    h_club = get_baseball_club_metadata(home_code)
+    a_club = get_baseball_club_metadata(away_code)
+    is_interleague = (
+        1.0
+        if (
+            sub_lg in {"INTERLEAGUE_MLB", "KORYUSEN"}
+            or (
+                h_club is not None and a_club is not None and h_club.sub_league != a_club.sub_league
+            )
+        )
+        else 0.0
+    )
+    uses_dh = (
+        1.0
+        if bool(
+            g.get("uses_dh")
+            if g.get("uses_dh") is not None
+            else (ctx.lg_code == "MLB" or (h_club and h_club.sub_league == "PL"))
+        )
+        else 0.0
+    )
+
+    return {
+        "game_id": ctx.game_id,
+        "event_seq": g_seq,
+        "venue_run_factor": float(park.run_factor),
+        "venue_hr_factor_lhb": float(park.hr_factor_lhb),
+        "venue_hr_factor_rhb": float(park.hr_factor_rhb),
+        "venue_hr_factor_matchup": float(0.5 * (park.hr_factor_lhb + park.hr_factor_rhb)),
+        "is_dome_flag": 1.0
+        if bool(g.get("is_dome_or_retractable", park.is_dome_or_retractable))
+        else 0.0,
+        "is_neutral_or_regional_flag": 1.0
+        if bool(g.get("is_neutral_or_regional_venue", park.is_neutral_or_regional))
+        else 0.0,
+        "is_koshien_summer_road_trip_flag": is_koshien_road_trip,
+        "is_interleague_flag": is_interleague,
+        "uses_dh_flag": uses_dh,
+        "is_doubleheader_g1": 1.0
+        if g_seq == 1 and int(g.get("is_doubleheader") or 0) == 1
+        else 0.0,
+        "is_doubleheader_g2": 1.0 if g_seq == 2 else 0.0,
+    }
+
+
+def _write_prior_form_features(
+    row_out: dict[str, Any],
+    side: str,
+    prior_t: list[dict[str, Any]],
+    lg_priors: LeagueSabermetricPriors,
+) -> None:
+    """Shrunk pre-game runs/wOBA form plus Pythagorean & BaseRuns luck for one side."""
+    if not prior_t:
+        row_out[f"{side}_team_runs_for_per_g_shrunk"] = lg_priors.lg_runs_per_team_game
+        row_out[f"{side}_team_runs_against_per_g_shrunk"] = lg_priors.lg_runs_per_team_game
+        row_out[f"{side}_team_run_diff_per_g_shrunk"] = 0.0
+        row_out[f"{side}_team_woba_shrunk"] = lg_priors.lg_woba
+        row_out[f"{side}_opp_woba_shrunk"] = lg_priors.lg_woba
+        row_out[f"{side}_pythag_luck_w30"] = 0.0
+        row_out[f"{side}_baseruns_luck_w20"] = 0.0
+        return
+
+    n_g = len(prior_t)
+    rf_avg = sum(float(x.get("runs_for") or 0.0) for x in prior_t) / n_g
+    ra_avg = sum(float(x.get("runs_against") or 0.0) for x in prior_t) / n_g
+    woba_avg = sum(float(x.get("team_woba") or lg_priors.lg_woba) for x in prior_t) / n_g
+    opp_woba_avg = sum(float(x.get("opp_woba") or lg_priors.lg_woba) for x in prior_t) / n_g
+
+    rf_s = shrink_scalar(rf_avg, n_g, lg_priors.lg_runs_per_team_game, SHRINKAGE_K_TEAM_GAMES)
+    ra_s = shrink_scalar(ra_avg, n_g, lg_priors.lg_runs_per_team_game, SHRINKAGE_K_TEAM_GAMES)
+    woba_s = shrink_scalar(woba_avg, n_g, lg_priors.lg_woba, SHRINKAGE_K_TEAM_GAMES)
+    opp_w_s = shrink_scalar(opp_woba_avg, n_g, lg_priors.lg_woba, SHRINKAGE_K_TEAM_GAMES)
+
+    wins = sum(
+        1.0 if int(x.get("runs_for") or 0) > int(x.get("runs_against") or 0) else 0.0
+        for x in prior_t
+    )
+    win_pct = wins / n_g
+    rf_tot = max(1.0, sum(float(x.get("runs_for") or 0.0) for x in prior_t))
+    ra_tot = max(1.0, sum(float(x.get("runs_against") or 0.0) for x in prior_t))
+    pythag_w = (rf_tot**PYTHAG_EXPONENT) / ((rf_tot**PYTHAG_EXPONENT) + (ra_tot**PYTHAG_EXPONENT))
+
+    # BaseRuns / wOBA-implied runs luck over last 20 games
+    last_20 = prior_t[-20:]
+    rf_20 = sum(float(x.get("runs_for") or 0.0) for x in last_20) / len(last_20)
+    woba_20 = sum(float(x.get("team_woba") or lg_priors.lg_woba) for x in last_20) / len(last_20)
+    implied_runs_20 = lg_priors.lg_runs_per_team_game * (
+        (woba_20 / max(lg_priors.lg_woba, 0.200)) ** 1.65
+    )
+
+    row_out[f"{side}_team_runs_for_per_g_shrunk"] = rf_s
+    row_out[f"{side}_team_runs_against_per_g_shrunk"] = ra_s
+    row_out[f"{side}_team_run_diff_per_g_shrunk"] = rf_s - ra_s
+    row_out[f"{side}_team_woba_shrunk"] = woba_s
+    row_out[f"{side}_opp_woba_shrunk"] = opp_w_s
+    row_out[f"{side}_pythag_luck_w30"] = win_pct - pythag_w
+    row_out[f"{side}_baseruns_luck_w20"] = rf_20 - implied_runs_20
+
+
+def _write_rest_and_travel(
+    row_out: dict[str, Any],
+    side: str,
+    club_code: str,
+    ctx: _GameContext,
+    index: _TeamHistoryIndex,
+) -> None:
+    """Rest days and travel distance from the club's prior scheduled/completed game."""
+    park = ctx.park
+    club_sched = index.sched_by_club.get(club_code, [])
+    n_sched = bisect_left(index.sched_keys.get(club_code, []), ctx.key)
+    if n_sched == 0:
+        row_out[f"{side}_rest_days"] = 5.0
+        if side == "away":
+            home_park = get_ballpark_metadata(ctx.away_code) or park
+            row_out["away_travel_km"] = haversine_distance_km(
+                home_park.latitude,
+                home_park.longitude,
+                park.latitude,
+                park.longitude,
+            )
+    else:
+        prev_g = club_sched[n_sched - 1]
+        prev_d: date = prev_g.get("game_date") or prev_g["start_time_utc"].date()
+        row_out[f"{side}_rest_days"] = float(min(max(0, (ctx.game_date - prev_d).days), 7))
+        if side == "away":
+            prev_vid = str(prev_g.get("venue_id") or "")
+            prev_home = normalize_baseball_team(str(prev_g["home_team"]))
+            prev_park = (
+                BASEBALL_BALLPARKS.get(prev_vid.upper()) or get_ballpark_metadata(prev_home) or park
+            )
+            row_out["away_travel_km"] = haversine_distance_km(
+                prev_park.latitude,
+                prev_park.longitude,
+                park.latitude,
+                park.longitude,
+            )
+
+
 def _compute_team_history_features_for_games(
     games_df: pl.DataFrame,
     team_logs_df: pl.DataFrame,
@@ -134,212 +392,19 @@ def _compute_team_history_features_for_games(
     if games_df.is_empty():
         return games_df
 
-    hist_by_club: dict[str, list[dict[str, Any]]] = {}
-    if not team_logs_df.is_empty():
-        t_work = team_logs_df
-        if "game_id" in t_work.columns and "event_id" not in t_work.columns:
-            t_work = t_work.with_columns(pl.col("game_id").cast(pl.Int64).alias("event_id"))
-        if "event_seq" not in t_work.columns:
-            t_work = t_work.with_columns(pl.lit(1, dtype=pl.Int32).alias("event_seq"))
-        t_sorted = sort_events_chronologically(t_work, extra_tiebreakers=["team"])
-        for r in t_sorted.iter_rows(named=True):
-            c = normalize_baseball_team(str(r["team"]))
-            hist_by_club.setdefault(c, []).append(r)
-
-    # Also index games_df chronologically by team for rest & travel distance calculation
-    g_work = games_df
-    if "game_id" in g_work.columns and "event_id" not in g_work.columns:
-        g_work = g_work.with_columns(pl.col("game_id").cast(pl.Int64).alias("event_id"))
-    if "event_seq" not in g_work.columns:
-        g_work = g_work.with_columns(pl.lit(1, dtype=pl.Int32).alias("event_seq"))
-    g_sorted = sort_events_chronologically(g_work)
-
-    sched_by_club: dict[str, list[dict[str, Any]]] = {}
-    for g in g_sorted.iter_rows(named=True):
-        for side in ("home", "away"):
-            c = normalize_baseball_team(str(g[f"{side}_team"]))
-            sched_by_club.setdefault(c, []).append(g)
-
-    def _keys(rows: list[dict[str, Any]]) -> list[tuple[datetime, int]]:
-        return [(r["start_time_utc"], int(r.get("event_seq") or 1)) for r in rows]
-
-    hist_keys = {c: _keys(rows) for c, rows in hist_by_club.items()}
-    sched_keys = {c: _keys(rows) for c, rows in sched_by_club.items()}
+    index = _build_team_history_index(games_df, team_logs_df)
 
     out_rows: list[dict[str, Any]] = []
     for g in games_df.iter_rows(named=True):
-        gid = int(g.get("game_id") or g.get("event_id") or 0)
-        g_seq = int(g.get("event_seq") or 1)
-        g_utc: datetime = g["start_time_utc"]
-        g_date: date = g.get("game_date") or g_utc.date()
-        g_key = (g_utc, g_seq)
+        ctx = _resolve_game_context(g)
+        row_out = _game_environment_row(g, ctx)
 
-        home_code = normalize_baseball_team(str(g["home_team"]))
-        away_code = normalize_baseball_team(str(g["away_team"]))
-        lg_str = str(g.get("league") or resolve_team_league(home_code) or "MLB").upper()
-        lg_code = "NPB" if lg_str == "NPB" else "MLB"
-        lg_priors = get_league_sabermetric_priors(lg_code)
-
-        raw_vid = str(g.get("venue_id") or "")
-        park = (
-            BASEBALL_BALLPARKS.get(raw_vid.upper())
-            or get_ballpark_metadata(home_code)
-            or BASEBALL_BALLPARKS["MLB_LAD"]
-        )
-
-        # Hanshin Tigers August Summer Koshien road-trip displacement indicator
-        is_koshien_road_trip = (
-            1.0
-            if (
-                lg_code == "NPB"
-                and g_date.month == 8
-                and (away_code == "HAN" or (home_code == "HAN" and park.venue_id != "NPB_KOSHIEN"))
-            )
-            else 0.0
-        )
-
-        sub_lg = str(g.get("sub_league") or "").upper()
-        h_club = get_baseball_club_metadata(home_code)
-        a_club = get_baseball_club_metadata(away_code)
-        is_interleague = (
-            1.0
-            if (
-                sub_lg in {"INTERLEAGUE_MLB", "KORYUSEN"}
-                or (
-                    h_club is not None
-                    and a_club is not None
-                    and h_club.sub_league != a_club.sub_league
-                )
-            )
-            else 0.0
-        )
-        uses_dh = (
-            1.0
-            if bool(
-                g.get("uses_dh")
-                if g.get("uses_dh") is not None
-                else (lg_code == "MLB" or (h_club and h_club.sub_league == "PL"))
-            )
-            else 0.0
-        )
-
-        row_out: dict[str, Any] = {
-            "game_id": gid,
-            "event_seq": g_seq,
-            "venue_run_factor": float(park.run_factor),
-            "venue_hr_factor_lhb": float(park.hr_factor_lhb),
-            "venue_hr_factor_rhb": float(park.hr_factor_rhb),
-            "venue_hr_factor_matchup": float(0.5 * (park.hr_factor_lhb + park.hr_factor_rhb)),
-            "is_dome_flag": 1.0
-            if bool(g.get("is_dome_or_retractable", park.is_dome_or_retractable))
-            else 0.0,
-            "is_neutral_or_regional_flag": 1.0
-            if bool(g.get("is_neutral_or_regional_venue", park.is_neutral_or_regional))
-            else 0.0,
-            "is_koshien_summer_road_trip_flag": is_koshien_road_trip,
-            "is_interleague_flag": is_interleague,
-            "uses_dh_flag": uses_dh,
-            "is_doubleheader_g1": 1.0
-            if g_seq == 1 and int(g.get("is_doubleheader") or 0) == 1
-            else 0.0,
-            "is_doubleheader_g2": 1.0 if g_seq == 2 else 0.0,
-        }
-
-        for side, club_code in (("home", home_code), ("away", away_code)):
-            club_hist = hist_by_club.get(club_code, [])
-            n_hist = bisect_left(hist_keys.get(club_code, []), g_key)
+        for side, club_code in (("home", ctx.home_code), ("away", ctx.away_code)):
+            club_hist = index.hist_by_club.get(club_code, [])
+            n_hist = bisect_left(index.hist_keys.get(club_code, []), ctx.key)
             prior_t = club_hist[max(0, n_hist - 30) : n_hist]
-
-            if not prior_t:
-                row_out[f"{side}_team_runs_for_per_g_shrunk"] = lg_priors.lg_runs_per_team_game
-                row_out[f"{side}_team_runs_against_per_g_shrunk"] = lg_priors.lg_runs_per_team_game
-                row_out[f"{side}_team_run_diff_per_g_shrunk"] = 0.0
-                row_out[f"{side}_team_woba_shrunk"] = lg_priors.lg_woba
-                row_out[f"{side}_opp_woba_shrunk"] = lg_priors.lg_woba
-                row_out[f"{side}_pythag_luck_w30"] = 0.0
-                row_out[f"{side}_baseruns_luck_w20"] = 0.0
-            else:
-                n_g = len(prior_t)
-                rf_avg = sum(float(x.get("runs_for") or 0.0) for x in prior_t) / n_g
-                ra_avg = sum(float(x.get("runs_against") or 0.0) for x in prior_t) / n_g
-                woba_avg = (
-                    sum(float(x.get("team_woba") or lg_priors.lg_woba) for x in prior_t) / n_g
-                )
-                opp_woba_avg = (
-                    sum(float(x.get("opp_woba") or lg_priors.lg_woba) for x in prior_t) / n_g
-                )
-
-                rf_s = shrink_scalar(
-                    rf_avg, n_g, lg_priors.lg_runs_per_team_game, SHRINKAGE_K_TEAM_GAMES
-                )
-                ra_s = shrink_scalar(
-                    ra_avg, n_g, lg_priors.lg_runs_per_team_game, SHRINKAGE_K_TEAM_GAMES
-                )
-                woba_s = shrink_scalar(woba_avg, n_g, lg_priors.lg_woba, SHRINKAGE_K_TEAM_GAMES)
-                opp_w_s = shrink_scalar(
-                    opp_woba_avg, n_g, lg_priors.lg_woba, SHRINKAGE_K_TEAM_GAMES
-                )
-
-                wins = sum(
-                    1.0 if int(x.get("runs_for") or 0) > int(x.get("runs_against") or 0) else 0.0
-                    for x in prior_t
-                )
-                win_pct = wins / n_g
-                rf_tot = max(1.0, sum(float(x.get("runs_for") or 0.0) for x in prior_t))
-                ra_tot = max(1.0, sum(float(x.get("runs_against") or 0.0) for x in prior_t))
-                pythag_w = (rf_tot**PYTHAG_EXPONENT) / (
-                    (rf_tot**PYTHAG_EXPONENT) + (ra_tot**PYTHAG_EXPONENT)
-                )
-
-                # BaseRuns / wOBA-implied runs luck over last 20 games
-                last_20 = prior_t[-20:]
-                rf_20 = sum(float(x.get("runs_for") or 0.0) for x in last_20) / len(last_20)
-                woba_20 = sum(
-                    float(x.get("team_woba") or lg_priors.lg_woba) for x in last_20
-                ) / len(last_20)
-                implied_runs_20 = lg_priors.lg_runs_per_team_game * (
-                    (woba_20 / max(lg_priors.lg_woba, 0.200)) ** 1.65
-                )
-
-                row_out[f"{side}_team_runs_for_per_g_shrunk"] = rf_s
-                row_out[f"{side}_team_runs_against_per_g_shrunk"] = ra_s
-                row_out[f"{side}_team_run_diff_per_g_shrunk"] = rf_s - ra_s
-                row_out[f"{side}_team_woba_shrunk"] = woba_s
-                row_out[f"{side}_opp_woba_shrunk"] = opp_w_s
-                row_out[f"{side}_pythag_luck_w30"] = win_pct - pythag_w
-                row_out[f"{side}_baseruns_luck_w20"] = rf_20 - implied_runs_20
-
-            # Rest days and travel distance from prior scheduled/completed game
-            club_sched = sched_by_club.get(club_code, [])
-            n_sched = bisect_left(sched_keys.get(club_code, []), g_key)
-            if n_sched == 0:
-                row_out[f"{side}_rest_days"] = 5.0
-                if side == "away":
-                    home_park = get_ballpark_metadata(away_code) or park
-                    row_out["away_travel_km"] = haversine_distance_km(
-                        home_park.latitude,
-                        home_park.longitude,
-                        park.latitude,
-                        park.longitude,
-                    )
-            else:
-                prev_g = club_sched[n_sched - 1]
-                prev_d: date = prev_g.get("game_date") or prev_g["start_time_utc"].date()
-                row_out[f"{side}_rest_days"] = float(min(max(0, (g_date - prev_d).days), 7))
-                if side == "away":
-                    prev_vid = str(prev_g.get("venue_id") or "")
-                    prev_home = normalize_baseball_team(str(prev_g["home_team"]))
-                    prev_park = (
-                        BASEBALL_BALLPARKS.get(prev_vid.upper())
-                        or get_ballpark_metadata(prev_home)
-                        or park
-                    )
-                    row_out["away_travel_km"] = haversine_distance_km(
-                        prev_park.latitude,
-                        prev_park.longitude,
-                        park.latitude,
-                        park.longitude,
-                    )
+            _write_prior_form_features(row_out, side, prior_t, ctx.lg_priors)
+            _write_rest_and_travel(row_out, side, club_code, ctx, index)
 
         out_rows.append(row_out)
 
@@ -350,20 +415,8 @@ def _compute_team_history_features_for_games(
     return games_df.join(t_df, on=join_keys, how="left")
 
 
-def build_baseball_stage1_game_features(
-    games_df: pl.DataFrame,
-    team_logs_df: pl.DataFrame,
-    pitcher_logs_df: pl.DataFrame | None = None,
-    batter_logs_df: pl.DataFrame | None = None,
-    *,
-    cross_league_pitcher_priors: Mapping[int, TranslatedPitcherPrior] | None = None,
-    cross_league_batter_priors: Mapping[int, TranslatedBatterPrior] | None = None,
-    custom_lineups_by_game_team: Mapping[tuple[int, int, str], Sequence[int]] | None = None,
-) -> pl.DataFrame:
-    """Build the complete leak-free Gold Stage 1 baseball feature matrix (`MLB` & `NPB`)."""
-    if games_df.is_empty():
-        return games_df
-
+def _normalize_stage1_games(games_df: pl.DataFrame) -> pl.DataFrame:
+    """Add missing id/seq/league/score columns, canonicalize teams, and sort chronologically."""
     working = games_df
     if "sport" not in working.columns:
         working = working.with_columns(pl.lit("baseball").alias("sport"))
@@ -390,17 +443,11 @@ def build_baseball_stage1_game_features(
             pl.col("away_runs").alias("away_score"),
         )
 
-    sorted_games = sort_events_chronologically(working)
+    return sort_events_chronologically(working)
 
-    # 1. Starting Pitcher Features
-    p_logs = pitcher_logs_df if pitcher_logs_df is not None else pl.DataFrame()
-    with_sp = resolve_game_starting_pitcher_features(
-        sorted_games,
-        p_logs,
-        cross_league_priors=cross_league_pitcher_priors,
-    )
 
-    # 2. Compute Starter- & Venue-Adjusted Elo per league (MLB vs NPB)
+def _compute_league_elo(with_sp: pl.DataFrame) -> pl.DataFrame:
+    """Starter- & Venue-Adjusted Elo per league (MLB vs NPB)."""
     starter_xfip_map: dict[tuple[int, str], float] = {}
     venue_map: dict[int, str] = {}
     for r in with_sp.iter_rows(named=True):
@@ -433,11 +480,39 @@ def build_baseball_stage1_game_features(
         npb_elo = npb_engine.compute_ratings(npb_part)
         elo_frames.append(npb_elo)
 
-    with_elo = (
+    return (
         sort_events_chronologically(pl.concat(elo_frames, how="diagonal"))
         if elo_frames
         else with_sp
     )
+
+
+def build_baseball_stage1_game_features(
+    games_df: pl.DataFrame,
+    team_logs_df: pl.DataFrame,
+    pitcher_logs_df: pl.DataFrame | None = None,
+    batter_logs_df: pl.DataFrame | None = None,
+    *,
+    cross_league_pitcher_priors: Mapping[int, TranslatedPitcherPrior] | None = None,
+    cross_league_batter_priors: Mapping[int, TranslatedBatterPrior] | None = None,
+    custom_lineups_by_game_team: Mapping[tuple[int, int, str], Sequence[int]] | None = None,
+) -> pl.DataFrame:
+    """Build the complete leak-free Gold Stage 1 baseball feature matrix (`MLB` & `NPB`)."""
+    if games_df.is_empty():
+        return games_df
+
+    sorted_games = _normalize_stage1_games(games_df)
+
+    # 1. Starting Pitcher Features
+    p_logs = pitcher_logs_df if pitcher_logs_df is not None else pl.DataFrame()
+    with_sp = resolve_game_starting_pitcher_features(
+        sorted_games,
+        p_logs,
+        cross_league_priors=cross_league_pitcher_priors,
+    )
+
+    # 2. Compute Starter- & Venue-Adjusted Elo per league (MLB vs NPB)
+    with_elo = _compute_league_elo(with_sp)
 
     # 3. Bullpen 3-Day Fatigue & Quality Features
     with_bp = build_bullpen_pregame_features(with_elo, team_logs_df, p_logs)
@@ -455,6 +530,11 @@ def build_baseball_stage1_game_features(
     with_team = _compute_team_history_features_for_games(with_lineup, team_logs_df)
 
     # 6. Matchup Differential Features (`Home - Away`)
+    return _add_matchup_differentials(with_team)
+
+
+def _add_matchup_differentials(with_team: pl.DataFrame) -> pl.DataFrame:
+    """Append `diff_*` (`Home - Away`) matchup columns."""
     return with_team.with_columns(
         pl.col("elo_diff_pre").alias("diff_elo_pre"),
         # Note: Lower xFIP is better, so (away_sp_xfip - home_sp_xfip) > 0 favors Home

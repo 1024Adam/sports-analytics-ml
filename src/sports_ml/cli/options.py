@@ -1,0 +1,111 @@
+"""Reusable Typer option/argument aliases for the `predict` command.
+
+Each alias carries the exact flag names, help text and constraints that `sports-ml predict
+--help` renders; defaults stay at the call site (`= None`, `= False`, ...). Other commands only
+reuse an alias when their own `--help` output is unaffected.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+import typer
+
+TargetArgument = Annotated[
+    str | None,
+    typer.Argument(help="Optional: 'starred' (alias of --starred)."),
+]
+SportOption = Annotated[
+    str | None,
+    typer.Option(
+        "--sport",
+        help="Sport slug: 'hockey' (default), 'soccer', 'baseball', or 'football'.",
+    ),
+]
+LeagueOption = Annotated[
+    str,
+    typer.Option("--league", help="Baseball league filter ('mlb', 'npb', or 'all')."),
+]
+DateOption = Annotated[
+    str | None,
+    typer.Option("--date", help="Target prediction date (YYYY-MM-DD)."),
+]
+MatchupOption = Annotated[
+    str | None,
+    typer.Option(
+        "--matchup", help="Optional matchup filter (e.g., TOR@BOS, MCI@ARS, SDP@LAD, YOM@HAN)."
+    ),
+]
+GameSeqOption = Annotated[
+    int | None,
+    typer.Option("--game-seq", help="Doubleheader game sequence (1 or 2)."),
+]
+TeamOption = Annotated[
+    str | None,
+    typer.Option(
+        "--team",
+        "-t",
+        help="Predict the next scheduled game(s) for a specific team (e.g., COL, LAD, HAN).",
+    ),
+]
+GamesOption = Annotated[
+    int | None,
+    typer.Option(
+        "--games",
+        "-n",
+        min=1,
+        help="Number of upcoming games to predict for --team (defaults to 1).",
+    ),
+]
+IncludePlayersOption = Annotated[
+    bool,
+    typer.Option(
+        "--include-players/--no-include-players",
+        help="Run Stage 2 player stat projections.",
+    ),
+]
+VerboseOption = Annotated[
+    bool,
+    typer.Option("--verbose", help="Show additional sport-specific prediction columns."),
+]
+ShowWarningsOption = Annotated[
+    bool,
+    typer.Option("--show-warnings", help="Print prediction and sync warnings."),
+]
+OfflineOption = Annotated[
+    bool,
+    typer.Option("--offline", help="Skip live network sync and use cached Silver tables."),
+]
+SeasonOption = Annotated[
+    int | None,
+    typer.Option("--season", help="Football season year (defaults to the upcoming slate)."),
+]
+WeekOption = Annotated[
+    int | None,
+    typer.Option("--week", min=1, help="Football week (defaults to the upcoming slate)."),
+]
+StarredOption = Annotated[
+    bool,
+    typer.Option(
+        "--starred",
+        help="Predict the next game(s) of every starred team across sports "
+        "(see `sports-ml starred`). Exclusive with --sport/--team/--matchup/--date.",
+    ),
+]
+TodayOption = Annotated[
+    bool,
+    typer.Option(
+        "--today",
+        help="With --starred: show ALL of today's (local calendar day) starred games, "
+        "including started/finished ones (status plus the latest verified saved pregame "
+        "prediction; never a new prediction for a started game). Incompatible with --games.",
+    ),
+]
+DebugOption = Annotated[
+    bool,
+    typer.Option(
+        "--debug",
+        "-d",
+        help="Show progress and timing output (sync, feature rebuild, per-team steps).",
+    ),
+]
