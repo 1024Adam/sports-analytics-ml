@@ -10,11 +10,14 @@ appends to `data/predictions/baseball_predictions.parquet`, and scores the live 
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import polars as pl
 
+from sports_ml.core.modeling.context import silver_parquet_inputs
 from sports_ml.core.modeling.predictor import (
     BaseMatchupPredictor,
     append_ledger_row,
@@ -58,10 +61,38 @@ def _read_silver_table(silver_dir: Path, name: str) -> pl.DataFrame:
     return pl.read_parquet(path) if path.exists() else pl.DataFrame()
 
 
+class BaseballPredictionInputs(NamedTuple):
+    """Gold frames plus the Silver tables read for pregame lineup resolution."""
+
+    stage1_df: pl.DataFrame
+    stage2_bat_df: pl.DataFrame
+    stage2_pit_df: pl.DataFrame
+    games_df: pl.DataFrame
+    pitcher_logs_df: pl.DataFrame
+    batter_logs_df: pl.DataFrame
+
+
 class BaseballMatchupPredictor(
     BaseMatchupPredictor[Stage1BaseballGameModel, Stage2BaseballPlayerModel]
 ):
     """Unified two-stage inference service for MLB & NPB baseball matchups."""
+
+    def _build_prediction_inputs(self) -> BaseballPredictionInputs:
+        stage1_df, stage2_bat_df, stage2_pit_df = build_and_persist_baseball_gold_features(
+            self.settings, league="all"
+        )
+        silver_dir = self.settings.paths.silver_dir / "baseball"
+        return BaseballPredictionInputs(
+            stage1_df,
+            stage2_bat_df,
+            stage2_pit_df,
+            _read_silver_table(silver_dir, "games.parquet"),
+            _read_silver_table(silver_dir, "pitcher_game_logs.parquet"),
+            _read_silver_table(silver_dir, "batter_game_logs.parquet"),
+        )
+
+    def _prediction_input_paths(self) -> Iterable[Path]:
+        return silver_parquet_inputs(self.settings.paths.silver_dir / "baseball")
 
     def _synthesize_matchup_row_if_missing(
         self,
@@ -130,13 +161,15 @@ class BaseballMatchupPredictor(
             else "MLB"
         )
 
-        stage1_df, stage2_bat_df, stage2_pit_df = build_and_persist_baseball_gold_features(
-            self.settings, league="all"
+        inputs: BaseballPredictionInputs = self.prediction_inputs()
+        stage1_df, stage2_bat_df, stage2_pit_df = (
+            inputs.stage1_df,
+            inputs.stage2_bat_df,
+            inputs.stage2_pit_df,
         )
-        silver_dir = self.settings.paths.silver_dir / "baseball"
-        games_df = _read_silver_table(silver_dir, "games.parquet")
-        pitcher_logs_df = _read_silver_table(silver_dir, "pitcher_game_logs.parquet")
-        batter_logs_df = _read_silver_table(silver_dir, "batter_game_logs.parquet")
+        games_df = inputs.games_df
+        pitcher_logs_df = inputs.pitcher_logs_df
+        batter_logs_df = inputs.batter_logs_df
 
         match_row_df = self._synthesize_matchup_row_if_missing(
             stage1_df,

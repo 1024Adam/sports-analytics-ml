@@ -88,6 +88,8 @@ def build_and_persist_gold_features(
         skater_logs_df if not skater_logs_df.is_empty() else None,
         goalie_logs_df if not goalie_logs_df.is_empty() else None,
         team_pbp_micro_logs=team_micro_df,
+        team_rolling_features=team_feat_df,
+        goalie_rolling_features=goalie_feat_df if not goalie_feat_df.is_empty() else None,
     )
     stage2_df = (
         build_stage2_player_features(
@@ -159,9 +161,7 @@ class HockeyMatchupPredictor(
         away_code = normalize_tricode(away_team)
 
         stage1_df, stage2_df, team_feat_df, goalie_feat_df = (
-            _gold_bundle
-            if _gold_bundle is not None
-            else build_and_persist_gold_features(self.settings)
+            _gold_bundle if _gold_bundle is not None else self.prediction_inputs()
         )
 
         matchup_row_df = synthesize_matchup_row_if_missing(

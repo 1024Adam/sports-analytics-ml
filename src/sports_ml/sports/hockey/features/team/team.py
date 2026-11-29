@@ -345,11 +345,16 @@ def _backfill_schedule_context(
 
 
 def _add_goalie_features(
-    matchup: pl.DataFrame, goalie_game_logs: pl.DataFrame | None, event_col: str
+    matchup: pl.DataFrame,
+    goalie_game_logs: pl.DataFrame | None,
+    event_col: str,
+    goalie_rolling_features: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     if goalie_game_logs is not None and not goalie_game_logs.is_empty():
         g_feat = resolve_team_starting_goalie_features(
-            build_goalie_rolling_features(goalie_game_logs)
+            goalie_rolling_features
+            if goalie_rolling_features is not None
+            else build_goalie_rolling_features(goalie_game_logs)
         )
         g_ev_col = "game_id" if "game_id" in g_feat.columns else "event_id"
         g_cols = [
@@ -583,23 +588,33 @@ def build_stage1_game_features(
     goalie_game_logs: pl.DataFrame | None = None,
     *,
     team_pbp_micro_logs: pl.DataFrame | None = None,
+    team_rolling_features: pl.DataFrame | None = None,
+    goalie_rolling_features: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Assemble the complete Stage 1 pre-game matchup feature matrix (`Home`, `Away`, and `Diff`).
 
     Combines Dynamic Elo, schedule/rest/travel, team 5v5 process/PDO/Special Teams Net Edge,
     score-venue adjusted 5v5 xGF%, rush/rebound xG creation, starting goalie shrunk GSAx/60,
     and TOI-weighted active roster strength.
+
+    `team_rolling_features` / `goalie_rolling_features` accept the already-built outputs of
+    `build_team_rolling_features(team_game_logs, ...)` / `build_goalie_rolling_features(
+    goalie_game_logs)` so a caller that needs both does not compute them twice.
     """
     event_col = "game_id" if "game_id" in games_df.columns else "event_id"
     elo_df = PairwiseEloEngine().compute_ratings(games_df)
 
-    team_feat = build_team_rolling_features(team_game_logs, team_pbp_micro_logs=team_pbp_micro_logs)
+    team_feat = (
+        team_rolling_features
+        if team_rolling_features is not None
+        else build_team_rolling_features(team_game_logs, team_pbp_micro_logs=team_pbp_micro_logs)
+    )
     team_with_sched = _compute_postgame_team_features(compute_schedule_features(team_feat))
 
     matchup = _join_team_lookups(elo_df, team_with_sched, event_col)
     matchup = _backfill_team_asof(matchup, team_with_sched)
     matchup = _backfill_schedule_context(matchup, team_with_sched, games_df, event_col)
-    matchup = _add_goalie_features(matchup, goalie_game_logs, event_col)
+    matchup = _add_goalie_features(matchup, goalie_game_logs, event_col, goalie_rolling_features)
     matchup = _add_roster_features(matchup, skater_game_logs, event_col)
     matchup = _fill_micro_priors(matchup)
     return _add_matchup_diffs(matchup)

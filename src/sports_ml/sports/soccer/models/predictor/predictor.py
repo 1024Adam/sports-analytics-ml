@@ -239,9 +239,7 @@ class SoccerMatchupPredictor(
         away_code = normalize_soccer_club(away_team)
 
         stage1_df, stage2_df, team_feat_df, gk_feat_df = (
-            _gold_bundle
-            if _gold_bundle is not None
-            else build_and_persist_soccer_gold_features(self.settings)
+            _gold_bundle if _gold_bundle is not None else self.prediction_inputs()
         )
         matchup_row = synthesize_matchup_row_if_missing(stage1_df, home_code, away_code, match_date)
 
@@ -341,6 +339,15 @@ class SoccerMatchupPredictor(
 
     def _build_gold_bundle(self) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
         return build_and_persist_soccer_gold_features(self.settings)
+
+    def _gold_input_paths(self) -> list[Path]:
+        # The Gold build also reads cached FPL squad metadata (gzip or legacy uncompressed).
+        bootstrap = self.settings.paths.raw_dir / "fpl_api" / "bootstrap_static.json.gz"
+        return [
+            *super()._gold_input_paths(),
+            bootstrap,
+            bootstrap.with_suffix(""),
+        ]
 
     def _predict_one(
         self,

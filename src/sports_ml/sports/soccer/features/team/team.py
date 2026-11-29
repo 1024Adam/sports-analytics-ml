@@ -542,27 +542,36 @@ def build_soccer_stage1_match_features(
     *,
     all_comp_schedule_df: pl.DataFrame | None = None,
     team_shot_micro_logs: pl.DataFrame | None = None,
+    team_rolling_features: pl.DataFrame | None = None,
+    gk_rolling_features: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Assemble the complete Stage 1 pre-match EPL feature matrix (`Home`, `Away`, and `Diff`).
 
     Combines 3-way (`1X2`) Elo with promotion/relegation priors, team rolling `npxG`/`xG`/`PPDA`/
     deep completions/finishing regression, open-play vs. set-piece xG splits, cross-competition
     schedule congestion/UEFA travel, starting GK `GSAA/90`, and minutes-weighted squad strength.
+
+    `team_rolling_features` / `gk_rolling_features` accept the already-built outputs of
+    `build_soccer_team_rolling_features(...)` / `build_goalkeeper_rolling_features(...)` for the
+    same inputs so a caller that needs both does not compute them twice.
     """
     working_matches, event_col = _prepare_epl_matches(matches_df)
 
-    gk_feat = (
-        build_goalkeeper_rolling_features(gk_match_logs)
-        if gk_match_logs is not None and not gk_match_logs.is_empty()
-        else pl.DataFrame()
-    )
+    if gk_rolling_features is not None:
+        gk_feat = gk_rolling_features
+    elif gk_match_logs is not None and not gk_match_logs.is_empty():
+        gk_feat = build_goalkeeper_rolling_features(gk_match_logs)
+    else:
+        gk_feat = pl.DataFrame()
     starter_hook = GoalkeeperStarterEloHook(gk_feat) if not gk_feat.is_empty() else None
     elo_df = PairwiseEloEngine(config=SOCCER_ELO_CONFIG, starter_hook=starter_hook).compute_ratings(
         working_matches
     )
 
     team_feat = _compute_postmatch_team_features(
-        build_soccer_team_rolling_features(
+        team_rolling_features
+        if team_rolling_features is not None
+        else build_soccer_team_rolling_features(
             team_match_logs,
             all_comp_schedule_df=all_comp_schedule_df,
             team_shot_micro_logs=team_shot_micro_logs,

@@ -262,6 +262,7 @@ sports-analytics-ml/
 │       │   │   ├── validation.py    # Walk-forward expanding & sliding window time-series splitters
 │       │   │   ├── evaluation.py    # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
 │       │   │   ├── registry.py      # Artifact serialization, metadata & model registry
+│       │   │   ├── context.py       # Run-scoped PredictionContext: shared Gold/Silver inputs, rebuilt when input files change
 │       │   │   └── predictor.py     # Shared two-stage matchup predictor template
 │       │   ├── market/              # Evaluation-only market math (never feeds features)
 │       │   │   ├── market.py        # Odds conversion, de-vigging, edge/ROI evaluation & market-column firewall
@@ -370,7 +371,7 @@ sports-analytics-ml/
     │   │   ├── test_temporal_leakage.py # Property tests proving future mutations never alter past features
     │   │   ├── test_ratings.py      # Elo update, HFA, OT handling & offseason regression tests
     │   │   └── test_schedule.py     # B2B, rest, travel distance & boundary tests
-    │   ├── modeling/                # test_validation, test_predictor, test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
+    │   ├── modeling/                # test_validation, test_predictor, test_context, test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
     │   ├── market/                  # test_market
     │   ├── data/                    # test_cache_compaction
     │   ├── watchlist/               # test_watchlist

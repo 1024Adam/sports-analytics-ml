@@ -76,6 +76,8 @@ def build_and_persist_soccer_gold_features(
         gk_logs_df if not gk_logs_df.is_empty() else None,
         all_comp_schedule_df=all_comp_df,
         team_shot_micro_logs=shot_micro_df,
+        team_rolling_features=team_feat_df,
+        gk_rolling_features=gk_feat_df,
     )
     stage2_df = (
         build_soccer_stage2_player_features(

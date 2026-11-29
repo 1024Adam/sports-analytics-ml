@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ import polars as pl
 
 from sports_ml.config import Settings, get_settings
 from sports_ml.core.data.locks import file_lock
+from sports_ml.core.modeling.context import PredictionContext, silver_parquet_inputs
 from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 
 S1 = TypeVar("S1")
@@ -42,6 +44,21 @@ class BaseMatchupPredictor(Generic[S1, S2]):
         self.stage1_model = stage1_model
         self.stage2_model = stage2_model
         self.settings = settings or get_settings()
+        self._prediction_context: PredictionContext[Any] = PredictionContext(
+            self._build_prediction_inputs, self._prediction_input_paths
+        )
+
+    def _build_prediction_inputs(self) -> Any:
+        """Build the run-scoped inputs shared by every matchup (Gold frames, Silver tables)."""
+        raise NotImplementedError
+
+    def _prediction_input_paths(self) -> Iterable[Path]:
+        """Files the shared inputs derive from; a change to any of them forces a rebuild."""
+        raise NotImplementedError
+
+    def prediction_inputs(self) -> Any:
+        """Shared read-only inputs, built on first use and reused until their files change."""
+        return self._prediction_context.get()
 
     @classmethod
     def from_artifacts(
@@ -200,6 +217,16 @@ class ScheduleMatchupPredictor(BaseMatchupPredictor[S1, S2], Generic[S1, S2, P])
     def _build_gold_bundle(self) -> Any:
         raise NotImplementedError
 
+    def _gold_input_paths(self) -> Iterable[Path]:
+        """Files the Gold bundle derives from; defaults to the sport's Silver Parquet tables."""
+        return silver_parquet_inputs(self.settings.paths.silver_dir / self.schedule.sport)
+
+    def _build_prediction_inputs(self) -> Any:
+        return self._build_gold_bundle()
+
+    def _prediction_input_paths(self) -> Iterable[Path]:
+        return self._gold_input_paths()
+
     def _predict_one(
         self,
         *,
@@ -221,7 +248,7 @@ class ScheduleMatchupPredictor(BaseMatchupPredictor[S1, S2], Generic[S1, S2, P])
         offline: bool,
         persist_ledger: bool,
     ) -> list[P]:
-        gold_bundle = self._build_gold_bundle()
+        gold_bundle = self.prediction_inputs()
         return [
             self._predict_one(
                 home_team=str(row["home_team"]),
