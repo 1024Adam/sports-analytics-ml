@@ -1,6 +1,7 @@
-"""Sport-agnostic building blocks for starred-team adapters (`core/starred_silver.py`).
+"""Sport-agnostic building blocks for watchlist adapters (`core/watchlist_silver.py`).
 
-Each sport's `starred.py` assembles a `StarredSportAdapter` from these helpers plus its predictor
+Each sport's `watchlist.py` assembles a `WatchlistSportAdapter` from these helpers plus its
+predictor
 entry points; nothing here knows about a particular sport.
 """
 
@@ -14,13 +15,13 @@ from typing import Any
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.starred import (
+from sports_ml.core.watchlist import (
     ArtifactsMissingError,
     GameSlot,
     LedgerSpec,
     ScheduledEvent,
-    StarredSportAdapter,
-    StarredTeam,
+    WatchedTeam,
+    WatchlistSportAdapter,
 )
 
 
@@ -128,7 +129,7 @@ def read_ledger(path: Path) -> list[dict[str, Any]]:
 
 def predict_next_games(
     predictor: Any,
-    entry: StarredTeam,
+    entry: WatchedTeam,
     n_games: int,
     *,
     include_players: bool,
@@ -177,21 +178,21 @@ def build_silver_adapter(
     ledger_spec: LedgerSpec,
     sync: Callable[[], None],
     load_predictor: Callable[[Path], Any],
-    predict: Callable[[Any, StarredTeam, int], list[Any]],
+    predict: Callable[[Any, WatchedTeam, int], list[Any]],
     predict_event: Callable[[Any, ScheduledEvent], Any],
     persist: Callable[[Any, Any], None],
     event_seq: bool = False,
     locate: Callable[[Any], GameSlot] | None = None,
     saved_players: Callable[[ScheduledEvent, dict[str, Any]], Any] | None = None,
-) -> StarredSportAdapter:
-    """Assemble a `StarredSportAdapter` over `silver/<sport>/<table>` and `<sport>_predictions`."""
+) -> WatchlistSportAdapter:
+    """Assemble a `WatchlistSportAdapter` over `silver/<sport>/<table>` + `<sport>_predictions`."""
     table_path = settings.paths.silver_dir / sport / table
     ledger_path = settings.paths.predictions_dir / f"{sport}_predictions.parquet"
 
     def preflight() -> None:
         artifact_dir(settings, sport)
 
-    return StarredSportAdapter(
+    return WatchlistSportAdapter(
         sport,
         sync,
         lambda: load_predictor(artifact_dir(settings, sport)),

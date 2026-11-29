@@ -13,7 +13,7 @@ import typer
 
 TargetArgument = Annotated[
     str | None,
-    typer.Argument(help="Optional: 'starred' (alias of --starred)."),
+    typer.Argument(help="Optional: 'watched' (alias of --watched)."),
 ]
 SportOption = Annotated[
     str | None,
@@ -84,19 +84,19 @@ WeekOption = Annotated[
     int | None,
     typer.Option("--week", min=1, help="Football week (defaults to the upcoming slate)."),
 ]
-StarredOption = Annotated[
+WatchedOption = Annotated[
     bool,
     typer.Option(
-        "--starred",
-        help="Predict the next game(s) of every starred team across sports "
-        "(see `sports-ml starred`). Exclusive with --sport/--team/--matchup/--date.",
+        "--watched",
+        help="Predict the next game(s) of every watched team across sports "
+        "(see `sports-ml watchlist`). Exclusive with --sport/--team/--matchup/--date.",
     ),
 ]
 TodayOption = Annotated[
     bool,
     typer.Option(
         "--today",
-        help="With --starred: show ALL of today's (local calendar day) starred games, "
+        help="With --watched: show ALL of today's (local calendar day) watched games, "
         "including started/finished ones (status plus the latest verified saved pregame "
         "prediction; never a new prediction for a started game). Incompatible with --games.",
     ),

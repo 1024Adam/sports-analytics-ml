@@ -463,7 +463,7 @@ def ingest_soccer(settings: Settings, request: IngestRequest, console: Console) 
 
 
 def sync_soccer_current_season(settings: Settings, console: Console, *, debug: bool) -> None:
-    """Best-effort live sync of the active EPL season used before `predict starred`."""
+    """Best-effort live sync of the active EPL season used before `predict --watched`."""
     _ = debug
     run_soccer_ingestion(settings, current_season=True, offline=False, console=console)
 

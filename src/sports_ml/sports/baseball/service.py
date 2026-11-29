@@ -178,7 +178,7 @@ def ingest_baseball(settings: Settings, request: IngestRequest, console: Console
 
 
 def sync_baseball_current_season(settings: Settings, console: Console, *, debug: bool) -> None:
-    """Live sync of both leagues' active season before `predict starred`."""
+    """Live sync of both leagues' active season before `predict --watched`."""
     run_baseball_ingestion(
         settings, league="all", current_season=True, offline=False, console=console
     )

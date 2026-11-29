@@ -9,10 +9,10 @@ from rich.console import Console
 
 from sports_ml.config import Settings
 from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.starred import StarredSportAdapter
+from sports_ml.core.watchlist import WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 from sports_ml.sports.plugin import IngestRequest, PredictRequest
-from sports_ml.sports.soccer import reporting, service, starred
+from sports_ml.sports.soccer import reporting, service, watchlist
 
 
 class SoccerPlugin:
@@ -20,17 +20,17 @@ class SoccerPlugin:
 
     slug = "soccer"
     leagues: tuple[str, ...] = ()
-    team_resolver = starred.SoccerTeamResolver()
+    team_resolver = watchlist.SoccerTeamResolver()
 
-    def build_starred_adapter(
+    def build_watchlist_adapter(
         self,
         settings: Settings,
         *,
         include_players: bool,
         offline: bool,
         sync: Callable[[], None],
-    ) -> StarredSportAdapter:
-        return starred.build_starred_adapter(
+    ) -> WatchlistSportAdapter:
+        return watchlist.build_watchlist_adapter(
             settings, include_players=include_players, offline=offline, sync=sync
         )
 

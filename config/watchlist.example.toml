@@ -1,0 +1,27 @@
+# Copy to config/watchlist.toml (git-ignored), or manage it with:
+#   sports-ml watchlist add --sport hockey --team COL
+#   sports-ml watchlist add --sport baseball --team LAD     # league auto-resolved (MLB vs NPB)
+#   sports-ml watchlist list
+# Override the location with SPORTS_ML_WATCHLIST_FILE (default: <root>/config/watchlist.toml).
+# Teams are keyed by (sport, league, team): the same tricode may be watched in several sports.
+
+[[watched]]
+sport = "hockey"
+league = "nhl"
+team = "COL"
+label = "Avalanche"
+
+[[watched]]
+sport = "soccer"
+league = "epl"
+team = "ARS"
+
+[[watched]]
+sport = "baseball"
+league = "mlb"
+team = "LAD"
+
+[[watched]]
+sport = "football"
+league = "nfl"
+team = "KC"

@@ -349,7 +349,7 @@ def ingest_hockey(settings: Settings, request: IngestRequest, console: Console) 
 
 
 def sync_hockey_current_season(settings: Settings, console: Console, *, debug: bool) -> None:
-    """Best-effort live sync used before `predict starred`."""
+    """Best-effort live sync used before `predict --watched`."""
     run_hockey_ingestion(settings, current_season=True, offline=False, team=None)
 
 

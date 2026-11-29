@@ -1,6 +1,6 @@
 ---
 name: predict-matchup
-description: "Use when: running pre-game matchup predictions (`sports-ml predict`), generating Stage 1 calibrated win (`hockey`/`football`) or 3-way 1X2 (`soccer`) probabilities, projecting Stage 2 player stats (`--include-players`), predicting tonight's NHL/EPL slate, a specific matchup (`--matchup AWAY@HOME`), or a team's next N games (`--team` / `--games`), interpreting pre-prediction confidence warnings, or predicting every starred team's next game across sports (`predict --starred`)."
+description: "Use when: running pre-game matchup predictions (`sports-ml predict`), generating Stage 1 calibrated win (`hockey`/`football`) or 3-way 1X2 (`soccer`) probabilities, projecting Stage 2 player stats (`--include-players`), predicting tonight's NHL/EPL slate, a specific matchup (`--matchup AWAY@HOME`), or a team's next N games (`--team` / `--games`), interpreting pre-prediction confidence warnings, or predicting every watched team's next game across sports (`predict --watched`)."
 argument-hint: "Optional --sport (hockey|soccer), --team (e.g., COL or ARS), --games N, --date (YYYY-MM-DD), --matchup (e.g., TOR@BOS), --include-players..."
 user-invocable: true
 disable-model-invocation: false
@@ -83,18 +83,18 @@ uv run sports-ml predict --sport football --date 2026-11-08                     
 - Warnings to relay: `CONFIRMED_QB`, `PROBABLE_QB`, `QB_UNCERTAIN`, `BACKUP_QB`, `EARLY_SEASON_SHRINKAGE`, `DEBUT_OR_NEW_QB_PRIOR`, `NEUTRAL_OR_INTERNATIONAL_SITE`, `KEY_OFFENSIVE_PLAYER_OUT`, `STAGE1_ONLY_NO_PLAYER_DATA`.
 - Starters come from the 2-tier resolver (confirmed / depth chart minus inactives, else depth chart + injury report); predictions append to `data/predictions/football_predictions.parquet` (and `football_player_predictions.parquet` with `--include-players`).
 
-## Starred Teams (`predict --starred`)
+## Watchlist (`predict --watched`)
 Use this when the user wants "my teams" across sports instead of naming a sport:
 ```bash
-uv run sports-ml starred add --sport hockey --team COL        # also: soccer ARS, baseball LAD/OAK (-> ATH), football KC
-uv run sports-ml starred list
-uv run sports-ml predict --starred                           # alias: predict starred
-uv run sports-ml predict --starred --games 3 --include-players --offline
-uv run sports-ml predict --starred --debug                   # stream sync/timing progress (-d on any predict)
-uv run sports-ml predict --starred --today                   # every starred game on the local calendar day
+uv run sports-ml watchlist add --sport hockey --team COL        # also: soccer ARS, baseball LAD/OAK (-> ATH), football KC
+uv run sports-ml watchlist list
+uv run sports-ml predict --watched                           # alias: predict watched
+uv run sports-ml predict --watched --games 3 --include-players --offline
+uv run sports-ml predict --watched --debug                   # stream sync/timing progress (-d on any predict)
+uv run sports-ml predict --watched --today                   # every watched-team game on the local calendar day
 ```
-- `--today` (only with `--starred`; rejects `--games`) shows all of today's starred games, including started/finished ones. Unstarted games get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No starred games today is a successful empty result.
-- Entries are keyed by `(sport, league, team)` and stored in `config/starred_teams.toml` (git-ignored; `SPORTS_ML_STARRED_TEAMS_FILE` overrides the path). An empty list prints a hint and exits 0.
-- `--starred` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
+- `--today` (only with `--watched`; rejects `--games`) shows all of today's watched-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watched-team games today is a successful empty result.
+- Entries are keyed by `(sport, league, team)` and stored in `config/watchlist.toml` (git-ignored; `SPORTS_ML_WATCHLIST_FILE` overrides the path). An empty list prints a hint and exits 0.
+- `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
 - Output: ONE chronological table across all sports (columns Date (local), Sport, League, Matchup, Prediction, P(Away), P(Home); a P(Draw) column appears only when a soccer/NPB row has draws; `--verbose` adds expected score). Per-sport extras (`--include-players` Stage 2 tables, `--show-warnings`, football QB cards) print after it. Same table with `--today`. Predictions are produced by the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
-- Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (run `/train-models` for that sport), or `SOURCE_UNAVAILABLE` (run `/ingest-data`). The exit code is non-zero only when every starred team failed.
+- Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (run `/train-models` for that sport), or `SOURCE_UNAVAILABLE` (run `/ingest-data`). The exit code is non-zero only when every watched team failed.

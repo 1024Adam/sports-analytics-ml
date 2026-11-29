@@ -855,37 +855,37 @@ Benchmark NFL Stage 1 against closing market lines (moneyline-implied probabilit
 
 # Phase 7: User Personalization
 
-## Milestone 30: Starred Teams & Cross-Sport `predict --starred` (`config/`, `core/starred.py` & `cli.py`)
+## Milestone 30: Watchlist & Cross-Sport `predict --watched` (`config/`, `core/watchlist.py` & `cli.py`)
 **Status**: `[x] Completed`
 
 ### Goal
-Let the user maintain a personal list of favorite teams across every supported sport and run a single command that shows the calibrated predictions for each starred team's next game(s). This is a thin orchestration layer over each plugin's existing `predict_team_next_games(team, n_games, include_players)`; it adds **no** new modeling and must not change any prediction output.
+Let the user maintain a personal list of favorite teams across every supported sport and run a single command that shows the calibrated predictions for each watched team's next game(s). This is a thin orchestration layer over each plugin's existing `predict_team_next_games(team, n_games, include_players)`; it adds **no** new modeling and must not change any prediction output.
 
 ### Design Constraints
 1. **Teams are keyed by `(sport, league, team)`**, never a bare tricode (`PHI`, `BOS`, `SEA`, `TOR`, `LAC`, etc. collide across sports). `league` is `"nhl"`, `"epl"`, `"mlb"`/`"npb"`, or `"nfl"`; baseball entries may omit the league and rely on the predictor's existing MLB-vs-NPB auto-resolution, but the resolved league is stored on add.
 2. **Sport-agnostic core, sport-specific resolution**: `core/` only stores/validates entries and orchestrates calls; each sport adapter supplies team validation/normalization (reusing existing alias maps, e.g., `OAK`→`ATH`, `WSH`/`WAS`) via a small `TeamResolver` protocol, so new sports (e.g., football) register by exposing a resolver and a predictor.
-3. **Graceful partial failure**: one starred team being out of season, having no scheduled game, or belonging to a sport with no trained artifacts/stale Silver data must never abort the command; it produces a clear per-team `SKIPPED` line (`NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS`, `SOURCE_UNAVAILABLE`) and the remaining teams still render. Exit code is `0` if at least one prediction rendered, non-zero only if every entry failed.
+3. **Graceful partial failure**: one watched team being out of season, having no scheduled game, or belonging to a sport with no trained artifacts/stale Silver data must never abort the command; it produces a clear per-team `SKIPPED` line (`NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS`, `SOURCE_UNAVAILABLE`) and the remaining teams still render. Exit code is `0` if at least one prediction rendered, non-zero only if every entry failed.
 4. **Sync once per sport, not per team**: live ingestion refresh (unless `--offline`) runs at most once per sport per invocation.
-5. **No prediction-semantics drift**: starred runs reuse the exact existing predictor methods and ledger append path, so predictions are identical to `predict --sport X --team Y --games N`.
+5. **No prediction-semantics drift**: watched runs reuse the exact existing predictor methods and ledger append path, so predictions are identical to `predict --sport X --team Y --games N`.
 
 ### Deliverables
-- [x] `src/sports_ml/core/starred.py`:
-  - `StarredTeam` (frozen pydantic model: `sport`, `league`, `team`, optional `label`) and `StarredTeamsConfig` with load/save/add/remove/list, deduplication on `(sport, league, team)`, schema validation with a clear error for unknown sports, and atomic writes.
+- [x] `src/sports_ml/core/watchlist.py`:
+  - `WatchedTeam` (frozen pydantic model: `sport`, `league`, `team`, optional `label`) and `WatchlistConfig` with load/save/add/remove/list, deduplication on `(sport, league, team)`, schema validation with a clear error for unknown sports, and atomic writes.
   - `TeamResolver` protocol (`resolve(team: str, league: str | None) -> ResolvedTeam`) and a registry reusing `core/registry.py`; implementations added for hockey, soccer, and baseball (and registered by the football plugin once Milestone 22 lands; football must not be a prerequisite for this milestone).
-- [x] `config/starred_teams.toml` (git-ignored; path overridable via `SPORTS_ML_STARRED_TEAMS_FILE` and honoring `SPORTS_ML_ROOT_DIR`), plus a committed `config/starred_teams.example.toml`; add `config/starred_teams.toml` to `.gitignore`. A missing file is treated as an empty list (not an error).
+- [x] `config/watchlist.toml` (git-ignored; path overridable via `SPORTS_ML_WATCHLIST_FILE` and honoring `SPORTS_ML_ROOT_DIR`), plus a committed `config/watchlist.example.toml`; add `config/watchlist.toml` to `.gitignore`. A missing file is treated as an empty list (not an error).
 - [x] `src/sports_ml/cli.py`:
-  - `sports-ml starred add --sport hockey --team COL`, `starred add --sport baseball --team LAD` (league auto-resolved), `starred remove ...`, `starred list` (Rich table of sport / league / team / full name).
-  - `sports-ml predict --starred [--games N] [--include-players] [--offline]` and the alias `sports-ml predict starred`, with `--games` defaulting to `1` (next game per team). `--starred` is mutually exclusive with `--sport`, `--team`, `--matchup`, and `--date` (clear error message) and, when combined with `--include-players`, applies to every sport that supports Stage 2.
+  - `sports-ml watchlist add --sport hockey --team COL`, `watchlist add --sport baseball --team LAD` (league auto-resolved), `watchlist remove ...`, `watchlist list` (Rich table of sport / league / team / full name).
+  - `sports-ml predict --watched [--games N] [--include-players] [--offline]` and the alias `sports-ml predict watched`, with `--games` defaulting to `1` (next game per team). `--watched` is mutually exclusive with `--sport`, `--team`, `--matchup`, and `--date` (clear error message) and, when combined with `--include-players`, applies to every sport that supports Stage 2.
   - Orchestrator groups entries by sport, builds one predictor per sport, calls `predict_team_next_games(...)` per team, merges results into **one chronologically sorted view by kickoff time** (displayed in the user's local timezone, with the sport/league shown per row), and delegates rendering to the existing per-sport renderers (2-way vs. 3-way tables stay separate per sport; no new table formats).
-  - Empty list prints a helpful hint (`sports-ml starred add --sport ... --team ...`) and exits `0`.
-- [x] Update `README.md` (CLI examples), `docs/architecture.md` (CLI section), and the `predict-matchup` skill playbook with the `starred` workflow.
+  - Empty list prints a helpful hint (`sports-ml watchlist add --sport ... --team ...`) and exits `0`.
+- [x] Update `README.md` (CLI examples), `docs/architecture.md` (CLI section), and the `predict-matchup` skill playbook with the `watchlist` workflow.
 
 ### Verification & Acceptance Criteria
-- [x] `tests/core/test_starred.py`:
-  - Verify add/remove/list round-trips, deduplication on `(sport, league, team)`, that `PHI` in hockey and `PHI` in baseball coexist as separate entries, alias normalization (e.g., `OAK` stored as `ATH`), rejection of unknown sports/teams, atomic write (no partial file on failure), missing file $\rightarrow$ empty list, and `SPORTS_ML_STARRED_TEAMS_FILE` / `SPORTS_ML_ROOT_DIR` overrides.
-- [x] `tests/test_starred_cli_e2e.py` (offline fixtures, stubbed/trained tiny artifacts):
-  - Starring one team in each supported sport and running `predict --starred` returns each team's next game in chronological order with the same probabilities as `predict --sport X --team Y --games 1` (bit-for-bit identical).
-  - **Partial-failure Test**: a starred team with no upcoming game and a sport with missing artifacts produce `SKIPPED` rows while other teams still render and exit code is `0`; all-failed returns non-zero.
-  - **Sync-Once Test**: with the network layer mocked, two starred teams in the same sport trigger a single ingestion refresh.
-  - `predict --starred` combined with `--sport`/`--team`/`--matchup`/`--date` fails with a clear message, and `predict starred` behaves identically to `predict --starred`.
+- [x] `tests/core/test_watchlist.py`:
+  - Verify add/remove/list round-trips, deduplication on `(sport, league, team)`, that `PHI` in hockey and `PHI` in baseball coexist as separate entries, alias normalization (e.g., `OAK` stored as `ATH`), rejection of unknown sports/teams, atomic write (no partial file on failure), missing file $\rightarrow$ empty list, and `SPORTS_ML_WATCHLIST_FILE` / `SPORTS_ML_ROOT_DIR` overrides.
+- [x] `tests/test_watchlist_cli_e2e.py` (offline fixtures, stubbed/trained tiny artifacts):
+  - Watching one team in each supported sport and running `predict --watched` returns each team's next game in chronological order with the same probabilities as `predict --sport X --team Y --games 1` (bit-for-bit identical).
+  - **Partial-failure Test**: a watched team with no upcoming game and a sport with missing artifacts produce `SKIPPED` rows while other teams still render and exit code is `0`; all-failed returns non-zero.
+  - **Sync-Once Test**: with the network layer mocked, two watched teams in the same sport trigger a single ingestion refresh.
+  - `predict --watched` combined with `--sport`/`--team`/`--matchup`/`--date` fails with a clear message, and `predict watched` behaves identically to `predict --watched`.
 - [x] `ruff check .`, `ruff format --check .`, `mypy src tests`, and `pytest --cov=sports_ml` pass with 0 errors.

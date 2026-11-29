@@ -1,4 +1,4 @@
-"""Golden regression digests for `run_starred_today` (Phase 5 split)."""
+"""Golden regression digests for `run_watchlist_today` (Phase 5 split)."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sports_ml.core.starred import (
+from sports_ml.core.watchlist import (
     ArtifactsMissingError,
     GameSlot,
     LedgerSpec,
     ScheduledEvent,
-    StarredSportAdapter,
-    StarredTeam,
+    WatchedTeam,
+    WatchlistSportAdapter,
 )
-from sports_ml.core.starred_today import run_starred_today
+from sports_ml.core.watchlist_today import run_watchlist_today
 from tests.golden.digest import digest
 
 LA = ZoneInfo("America/Los_Angeles")
@@ -47,8 +47,8 @@ def _ev(
     )
 
 
-def _team(sport: str, league: str, team: str, label: str | None = None) -> StarredTeam:
-    return StarredTeam(sport=sport, league=league, team=team, label=label)
+def _team(sport: str, league: str, team: str, label: str | None = None) -> WatchedTeam:
+    return WatchedTeam(sport=sport, league=league, team=team, label=label)
 
 
 def _adapter(
@@ -63,7 +63,7 @@ def _adapter(
     predict_error: Exception | None = None,
     persist_error: Exception | None = None,
     on_predict: Callable[[], None] | None = None,
-) -> StarredSportAdapter:
+) -> WatchlistSportAdapter:
     def sync() -> None:
         log.append(f"{sport}:sync")
         if sync_error is not None:
@@ -93,7 +93,7 @@ def _adapter(
         if persist_error is not None:
             raise persist_error
 
-    return StarredSportAdapter(
+    return WatchlistSportAdapter(
         sport,
         sync,
         load,
@@ -121,15 +121,15 @@ def _row(stamp: datetime | None, *, gid: int, tag: str) -> dict[str, Any]:
     }
 
 
-def _run(adapters: dict[str, StarredSportAdapter], teams: list[StarredTeam], **kw: Any) -> Any:
+def _run(adapters: dict[str, WatchlistSportAdapter], teams: list[WatchedTeam], **kw: Any) -> Any:
     messages: list[str] = []
-    result = run_starred_today(
+    result = run_watchlist_today(
         teams, adapters, clock=kw.pop("clock", lambda: NOW), tz=LA, on_event=messages.append, **kw
     )
     return {"result": result, "exit": result.exit_code, "messages": messages}
 
 
-def test_starred_today_mixed_sports_golden() -> None:
+def test_watchlist_today_mixed_sports_golden() -> None:
     log: list[str] = []
     h = NOW + timedelta(hours=1)
     hockey_events = [
@@ -183,10 +183,10 @@ def test_starred_today_mixed_sports_golden() -> None:
         _team("tennis", "ATP", "XYZ"),
     ]
     out = _run(adapters, teams)
-    assert digest([out, log]) == "a06136b32dd6849b"
+    assert digest([out, log]) == "aabd4a8347248156"
 
 
-def test_starred_today_game_starts_mid_run_and_vanishes_golden() -> None:
+def test_watchlist_today_game_starts_mid_run_and_vanishes_golden() -> None:
     log: list[str] = []
     kickoff = NOW + timedelta(minutes=10)
     clock = [NOW]
@@ -232,10 +232,10 @@ def test_starred_today_game_starts_mid_run_and_vanishes_golden() -> None:
             ["ok", "ok", "ok"],
         )
     ]
-    assert digest([out, runs, log]) == "5a51a9cf1ab6ede0"
+    assert digest([out, runs, log]) == "83976e7ce1bf0bdd"
 
 
-def test_starred_today_doubleheader_dedup_and_ledger_errors_golden() -> None:
+def test_watchlist_today_doubleheader_dedup_and_ledger_errors_golden() -> None:
     log: list[str] = []
     g1 = _ev(NOW - timedelta(hours=1), sport="baseball", league="MLB", home="LAD", away="SDP",
              event_id=-1, seq=1)  # fmt: skip
@@ -245,12 +245,12 @@ def test_starred_today_doubleheader_dedup_and_ledger_errors_golden() -> None:
     no_ledger = replace(_adapter("baseball", [g1], log=log), load_ledger=None, ledger_spec=None)
     teams = [_team("baseball", "MLB", "LAD"), _team("baseball", "MLB", "SDP")]
     outs = [_run({"baseball": a}, teams) for a in (broken, no_ledger)]
-    assert digest([outs, log]) == "0fa83466a5d9d1fb"
+    assert digest([outs, log]) == "12142cdaa9b77fd6"
 
 
 def _boom() -> list[dict[str, Any]]:
     raise RuntimeError("ledger unreadable")
 
 
-def test_starred_today_empty_golden() -> None:
+def test_watchlist_today_empty_golden() -> None:
     assert digest(_run({}, [])) == "ff931b5ba0fde9c1"

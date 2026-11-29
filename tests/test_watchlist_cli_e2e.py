@@ -1,4 +1,4 @@
-"""Offline end-to-end tests for `starred` and `predict --starred` across all four sports.
+"""Offline end-to-end tests for `watchlist` and `predict --watched` across all four sports.
 
 Hockey uses a stubbed predictor (no hockey Silver fixtures exist); baseball, soccer and football
 run the real offline pipeline (ingest -> features -> train) on tiny fixtures.
@@ -157,10 +157,10 @@ def _invoke(*args: str, ok: bool = True) -> str:
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    root = tmp_path_factory.mktemp("starred_world")
+    root = tmp_path_factory.mktemp("watchlist_world")
     mp = pytest.MonkeyPatch()
     mp.setenv("SPORTS_ML_ROOT_DIR", str(root))
-    mp.delenv("SPORTS_ML_STARRED_TEAMS_FILE", raising=False)
+    mp.delenv("SPORTS_ML_WATCHLIST_FILE", raising=False)
     mp.delenv("THE_ODDS_API_KEY", raising=False)
     mp.setattr(cli_context, "console", Console(width=300))
     _StubHockeyPredictor.calls = []
@@ -191,15 +191,15 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 
 @pytest.fixture
-def starred_file(world: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    path = tmp_path / "starred_teams.toml"
-    monkeypatch.setenv("SPORTS_ML_STARRED_TEAMS_FILE", str(path))
+def watchlist_file(world: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "watchlist.toml"
+    monkeypatch.setenv("SPORTS_ML_WATCHLIST_FILE", str(path))
     return path
 
 
-def _star(*pairs: tuple[str, str]) -> None:
+def _watch(*pairs: tuple[str, str]) -> None:
     for sport, team in pairs:
-        _invoke("starred", "add", "--sport", sport, "--team", team)
+        _invoke("watchlist", "add", "--sport", sport, "--team", team)
 
 
 def _ledger(world: Path, sport: str) -> pl.DataFrame:
@@ -213,56 +213,56 @@ def _float_values(row: dict[str, Any]) -> dict[str, float]:
 # --------------------------------------------------------------------------- management CLI
 
 
-def test_starred_add_list_remove_cli(starred_file: Path) -> None:
-    assert "No starred teams yet" in _invoke("starred", "list")
-    assert "Starred: hockey / nhl / COL" in _invoke(
-        "starred", "add", "--sport", "hockey", "--team", "COL"
+def test_watchlist_add_list_remove_cli(watchlist_file: Path) -> None:
+    assert "No watched teams yet" in _invoke("watchlist", "list")
+    assert "Watched: hockey / nhl / COL" in _invoke(
+        "watchlist", "add", "--sport", "hockey", "--team", "COL"
     )
-    assert "Starred: baseball / mlb / ATH" in _invoke(
-        "starred", "add", "--sport", "baseball", "--team", "OAK"
+    assert "Watched: baseball / mlb / ATH" in _invoke(
+        "watchlist", "add", "--sport", "baseball", "--team", "OAK"
     )
-    out = _invoke("starred", "add", "--sport", "baseball", "--team", "ATH")
-    assert "Already starred" in out
-    _invoke("starred", "add", "--sport", "baseball", "--team", "HAN")
-    listing = _invoke("starred", "list")
+    out = _invoke("watchlist", "add", "--sport", "baseball", "--team", "ATH")
+    assert "Already watched" in out
+    _invoke("watchlist", "add", "--sport", "baseball", "--team", "HAN")
+    listing = _invoke("watchlist", "list")
     assert "Colorado Avalanche" in listing and "npb" in listing and "Athletics" in listing
-    assert starred_file.exists()
+    assert watchlist_file.exists()
 
-    bad_sport = _invoke("starred", "add", "--sport", "cricket", "--team", "MI", ok=False)
+    bad_sport = _invoke("watchlist", "add", "--sport", "cricket", "--team", "MI", ok=False)
     assert "Unknown sport" in bad_sport
     assert "Unknown NHL team" in _invoke(
-        "starred", "add", "--sport", "hockey", "--team", "ZZZ", ok=False
+        "watchlist", "add", "--sport", "hockey", "--team", "ZZZ", ok=False
     )
-    assert "Not starred" in _invoke(
-        "starred", "remove", "--sport", "hockey", "--team", "BOS", ok=False
+    assert "Not watched" in _invoke(
+        "watchlist", "remove", "--sport", "hockey", "--team", "BOS", ok=False
     )
     assert "Removed: hockey / nhl / COL" in _invoke(
-        "starred", "remove", "--sport", "hockey", "--team", "col"
+        "watchlist", "remove", "--sport", "hockey", "--team", "col"
     )
-    assert "colorado" not in _invoke("starred", "list").lower()
+    assert "colorado" not in _invoke("watchlist", "list").lower()
 
 
-def test_empty_list_prints_hint_and_exits_zero(starred_file: Path) -> None:
-    out = _invoke("predict", "--starred", "--offline")
-    assert "sports-ml starred add --sport" in out
-    assert not starred_file.exists()
+def test_empty_list_prints_hint_and_exits_zero(watchlist_file: Path) -> None:
+    out = _invoke("predict", "--watched", "--offline")
+    assert "sports-ml watchlist add --sport" in out
+    assert not watchlist_file.exists()
 
 
-# --------------------------------------------------------------------- predict --starred
+# --------------------------------------------------------------------- predict --watched
 
 
-def test_starred_predictions_are_chronological_and_identical_to_single_team_runs(
-    world: Path, starred_file: Path
+def test_watched_predictions_are_chronological_and_identical_to_single_team_runs(
+    world: Path, watchlist_file: Path
 ) -> None:
-    _star(("baseball", "LAD"), ("hockey", "COL"), ("soccer", "ARS"), ("football", "KC"))
+    _watch(("baseball", "LAD"), ("hockey", "COL"), ("soccer", "ARS"), ("football", "KC"))
     _StubHockeyPredictor.calls.clear()
-    out = _invoke("predict", "--starred", "--offline")
+    out = _invoke("predict", "--watched", "--offline")
 
     # one chronological overview: football 2023 < hockey 2024-01 < soccer 2024-10 < baseball 2025
     order = [out.index(f"│ {s} ") for s in ("football", "hockey", "soccer", "baseball")]
     assert order == sorted(order)
     assert [c in out for c in ("NFL", "NHL", "EPL", "MLB")] == [True] * 4
-    assert "Starred Teams — Upcoming Games" in out and "SKIPPED" not in out
+    assert "Watched Teams — Upcoming Games" in out and "SKIPPED" not in out
     assert "KC @ BUF" in out
     # one unified table (no per-sport tables); P(Draw) appears because soccer has draws
     assert out.count("┏") == 1 and "Stage 1 — Calibrated" not in out
@@ -271,15 +271,15 @@ def test_starred_predictions_are_chronological_and_identical_to_single_team_runs
     assert "P(Draw)" in out and "P(Home DNB)" not in out
     assert "stub hockey warning" not in out
 
-    starred_rows = {
+    watched_rows = {
         s: _ledger(world, s).tail(1).row(0, named=True) for s in ("baseball", "soccer", "football")
     }
     assert _StubHockeyPredictor.calls == [("COL", 1, True)]
 
-    verbose = _invoke("predict", "--starred", "--offline", "--verbose")
+    verbose = _invoke("predict", "--watched", "--offline", "--verbose")
     assert "Expected score (A-H)" in verbose and verbose.count("┏") == 1
     assert "2.70 - 3.10" in verbose  # hockey stub (away - home)
-    with_warnings = _invoke("predict", "--starred", "--offline", "--show-warnings")
+    with_warnings = _invoke("predict", "--watched", "--offline", "--show-warnings")
     assert "stub hockey warning" in with_warnings
 
     single = {
@@ -300,21 +300,21 @@ def test_starred_predictions_are_chronological_and_identical_to_single_team_runs
     for sport, text in single.items():
         assert text.strip()
         again = _ledger(world, sport).tail(1).row(0, named=True)
-        a, b = _float_values(starred_rows[sport]), _float_values(again)
+        a, b = _float_values(watched_rows[sport]), _float_values(again)
         assert a and a.keys() == b.keys()
-        assert a == b, f"{sport} probabilities differ between starred and single-team runs"
+        assert a == b, f"{sport} probabilities differ between watched and single-team runs"
 
 
 def test_partial_failure_skips_without_aborting_and_all_failed_exits_nonzero(
-    world: Path, starred_file: Path
+    world: Path, watchlist_file: Path
 ) -> None:
     # BOS: stub team whose only game is already final -> NO_UPCOMING_GAME
-    _star(("hockey", "COL"), ("hockey", "BOS"), ("football", "KC"), ("soccer", "ARS"))
+    _watch(("hockey", "COL"), ("hockey", "BOS"), ("football", "KC"), ("soccer", "ARS"))
     artifacts = world / "artifacts" / "football" / "latest"
     parked = artifacts.with_name("latest_parked")
     shutil.move(artifacts, parked)
     try:
-        result = runner.invoke(app, ["predict", "--starred", "--offline"])
+        result = runner.invoke(app, ["predict", "--watched", "--offline"])
         assert result.exit_code == 0, result.output  # other teams still rendered
         out = result.output
         assert "SKIPPED" in out and "hockey/nhl BOS" in out and "NO_UPCOMING_GAME" in out
@@ -323,23 +323,23 @@ def test_partial_failure_skips_without_aborting_and_all_failed_exits_nonzero(
         assert "SOURCE_UNAVAILABLE" not in out
 
         for sport, team in (("hockey", "COL"), ("soccer", "ARS")):
-            _invoke("starred", "remove", "--sport", sport, "--team", team)
-        failed = runner.invoke(app, ["predict", "--starred", "--offline"])
+            _invoke("watchlist", "remove", "--sport", sport, "--team", team)
+        failed = runner.invoke(app, ["predict", "--watched", "--offline"])
         assert failed.exit_code != 0
         assert failed.output.count("SKIPPED") == 2
     finally:
         shutil.move(parked, artifacts)
 
 
-def test_source_failures_are_reported_per_team(world: Path, starred_file: Path) -> None:
-    _star(("baseball", "LAD"), ("baseball", "OAK"))  # ATH has no games in the fixture schedule
-    out = _invoke("predict", "--starred", "--offline")
+def test_source_failures_are_reported_per_team(world: Path, watchlist_file: Path) -> None:
+    _watch(("baseball", "LAD"), ("baseball", "OAK"))  # ATH has no games in the fixture schedule
+    out = _invoke("predict", "--watched", "--offline")
     assert "LAD" in out and "SKIPPED" in out and "baseball/mlb ATH" in out
     assert "NO_UPCOMING_GAME" in out or "SOURCE_UNAVAILABLE" in out
 
 
 def test_each_sport_syncs_once_regardless_of_team_count(
-    world: Path, starred_file: Path, monkeypatch: pytest.MonkeyPatch
+    world: Path, watchlist_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: dict[str, int] = {"hockey": 0, "football": 0, "soccer": 0, "baseball": 0}
 
@@ -353,13 +353,13 @@ def test_each_sport_syncs_once_regardless_of_team_count(
     monkeypatch.setattr(football_service, "run_football_ingestion", counter("football"))
     monkeypatch.setattr(soccer_service, "run_soccer_ingestion", counter("soccer"))
     monkeypatch.setattr(baseball_service, "run_baseball_ingestion", counter("baseball"))
-    _star(("hockey", "COL"), ("hockey", "BOS"), ("football", "KC"), ("football", "BUF"))
-    out = _invoke("predict", "--starred")
+    _watch(("hockey", "COL"), ("hockey", "BOS"), ("football", "KC"), ("football", "BUF"))
+    out = _invoke("predict", "--watched")
     assert calls == {"hockey": 1, "football": 1, "soccer": 0, "baseball": 0}  # once per sport
     assert "COL" in out and "BUF" in out
 
     calls.update(hockey=0, football=0)
-    _invoke("predict", "--starred", "--offline")
+    _invoke("predict", "--watched", "--offline")
     assert calls == {
         "hockey": 0,
         "football": 0,
@@ -368,13 +368,13 @@ def test_each_sport_syncs_once_regardless_of_team_count(
     }  # --offline never syncs
 
 
-def test_games_option_and_alias_and_exclusive_options(world: Path, starred_file: Path) -> None:
-    _star(("baseball", "LAD"), ("hockey", "COL"))
-    flag = _invoke("predict", "--starred", "--offline")
-    alias = _invoke("predict", "starred", "--offline")
+def test_games_option_and_alias_and_exclusive_options(world: Path, watchlist_file: Path) -> None:
+    _watch(("baseball", "LAD"), ("hockey", "COL"))
+    flag = _invoke("predict", "--watched", "--offline")
+    alias = _invoke("predict", "watched", "--offline")
     assert flag == alias
 
-    two = _invoke("predict", "--starred", "--games", "2", "--offline")
+    two = _invoke("predict", "--watched", "--games", "2", "--offline")
     assert two.count("MLB") == 2  # LAD has two scheduled games (days 13 and 14)
     assert flag.count("MLB") == 1
 
@@ -384,18 +384,18 @@ def test_games_option_and_alias_and_exclusive_options(world: Path, starred_file:
         ["--matchup", "COL@BOS"],
         ["--date", "2024-01-15"],
     ):
-        bad = runner.invoke(app, ["predict", "--starred", *extra])
+        bad = runner.invoke(app, ["predict", "--watched", *extra])
         assert bad.exit_code != 0
         assert "cannot be combined" in _plain(bad.output) and extra[0] in _plain(bad.output)
-        alias_bad = runner.invoke(app, ["predict", "starred", *extra])
+        alias_bad = runner.invoke(app, ["predict", "watched", *extra])
         assert alias_bad.exit_code != 0 and "cannot be combined" in _plain(alias_bad.output)
-    assert runner.invoke(app, ["predict", "stared"]).exit_code != 0
-    # without --starred nothing changes: `--sport` still defaults to hockey
+    assert runner.invoke(app, ["predict", "wached"]).exit_code != 0
+    # without --watched nothing changes: `--sport` still defaults to hockey
     assert "61.2%" in _invoke("predict", "--team", "COL", "--offline")
 
 
 def test_missing_artifacts_skip_before_any_download_and_progress_is_streamed(
-    world: Path, starred_file: Path, monkeypatch: pytest.MonkeyPatch
+    world: Path, watchlist_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     syncs: list[str] = []
     monkeypatch.setattr(
@@ -404,13 +404,13 @@ def test_missing_artifacts_skip_before_any_download_and_progress_is_streamed(
     monkeypatch.setattr(
         hockey_service, "run_hockey_ingestion", lambda *a, **k: syncs.append("hockey")
     )
-    _star(("football", "KC"), ("hockey", "COL"))
+    _watch(("football", "KC"), ("hockey", "COL"))
     artifacts = world / "artifacts" / "football" / "latest"
     parked = artifacts.with_name("latest_parked")
     shutil.move(artifacts, parked)
     try:
-        quiet = _invoke("predict", "--starred")
-        out = _invoke("predict", "--starred", "--debug")
+        quiet = _invoke("predict", "--watched")
+        out = _invoke("predict", "--watched", "--debug")
     finally:
         shutil.move(parked, artifacts)
     assert syncs == ["hockey", "hockey"]  # football has no model, so nothing is downloaded for it
@@ -421,7 +421,7 @@ def test_missing_artifacts_skip_before_any_download_and_progress_is_streamed(
     assert out.index("hockey COL: predicted in") < out.index("SKIPPED")  # streamed, not deferred
 
 
-# ------------------------------------------------------------------ predict --starred --today
+# ------------------------------------------------------------------ predict --watched --today
 
 LEDGER_FILES = {
     "hockey": "hockey_predictions.parquet",
@@ -444,16 +444,18 @@ def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _freeze(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
-    from sports_ml.cli import starred_render
+    from sports_ml.cli import watchlist_render
 
-    monkeypatch.setattr(starred_render, "utc_now", lambda: now)
+    monkeypatch.setattr(watchlist_render, "utc_now", lambda: now)
 
 
 def _next_event(world: Path, sport: str, team: str) -> Any:
     from sports_ml.config import get_settings
-    from sports_ml.sports.starred import build_starred_adapters
+    from sports_ml.sports.watchlist import build_watchlist_adapters
 
-    adapters = build_starred_adapters(get_settings(), include_players=False, offline=True, sync={})
+    adapters = build_watchlist_adapters(
+        get_settings(), include_players=False, offline=True, sync={}
+    )
     list_events = adapters[sport].list_events
     assert list_events is not None
     upcoming = [
@@ -497,21 +499,21 @@ SPORT_TEAMS = [
 @pytest.mark.parametrize(("sport", "team"), SPORT_TEAMS)
 def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     world: Path,
-    starred_file: Path,
+    watchlist_file: Path,
     new_york: None,
     monkeypatch: pytest.MonkeyPatch,
     sport: str,
     team: str,
 ) -> None:
-    _star((sport, team))
+    _watch((sport, team))
     event = _next_event(world, sport, team)
     kickoff = event.kickoff_utc
     ledger_before = _ledger_len(world, sport)
     stamp_before = _ledger_stamp(world, sport)
 
     _freeze(monkeypatch, kickoff - timedelta(hours=2))
-    before = _invoke("predict", "--starred", "--today", "--offline")
-    assert "Starred Teams — Today" in before and "(saved)" not in before
+    before = _invoke("predict", "--watched", "--today", "--offline")
+    assert "Watched Teams — Today" in before and "(saved)" not in before
     assert before.count("┏") == 1  # one unified table
     assert f"{event.away_team} @ {event.home_team}" in before
     # Exactly one write (soccer's ledger de-duplicates per match, so it replaces its row).
@@ -523,7 +525,7 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     # Kickoff has passed: status only; no inference, no new ledger row. The row generated
     # above carries today's wall-clock stamp (after this synthetic kickoff), so it is rejected.
     _freeze(monkeypatch, kickoff + timedelta(hours=1))
-    during = _invoke("predict", "--starred", "--today", "--offline")
+    during = _invoke("predict", "--watched", "--today", "--offline")
     assert "STARTED" in during and "(saved)" not in during
     assert "no verified pregame prediction" in during
     assert _ledger_len(world, sport) == ledger_before + written
@@ -532,7 +534,7 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     # A genuinely pregame row is reused and labelled as historical; the latest one wins.
     _inject_pregame_row(world, sport, kickoff - timedelta(hours=5))
     _inject_pregame_row(world, sport, kickoff - timedelta(hours=1))
-    reused = _plain(_invoke("predict", "--starred", "--today", "--offline"))
+    reused = _plain(_invoke("predict", "--watched", "--today", "--offline"))
     assert "historical" in reused and "(saved)" in reused
     assert "no verified pregame prediction" not in reused
     expected_stamp = (kickoff - timedelta(hours=1)).astimezone().strftime("%Y-%m-%d %H:%M")
@@ -540,57 +542,57 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     assert _ledger_len(world, sport) == ledger_before + written + 2
 
 
-def test_today_both_starred_opponents_make_one_matchup_with_both_labels(
-    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+def test_today_both_watched_opponents_make_one_matchup_with_both_labels(
+    world: Path, watchlist_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _star(("baseball", "LAD"), ("baseball", "SDP"))
+    _watch(("baseball", "LAD"), ("baseball", "SDP"))
     event = _next_event(world, "baseball", "LAD")
     before = _ledger_len(world, "baseball")
     _freeze(monkeypatch, event.kickoff_utc - timedelta(hours=1))
 
-    out = _invoke("predict", "--starred", "--today", "--offline")
+    out = _invoke("predict", "--watched", "--today", "--offline")
 
-    assert out.count("SDP @ LAD") == 1  # both sides starred -> a single row
+    assert out.count("SDP @ LAD") == 1  # both sides watched -> a single row
     assert _ledger_len(world, "baseball") == before + 1
 
 
-def test_today_with_no_starred_games_is_a_clear_success(
-    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+def test_today_with_no_watched_games_is_a_clear_success(
+    world: Path, watchlist_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _star(("hockey", "COL"))
+    _watch(("hockey", "COL"))
     _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
-    out = _invoke("predict", "starred", "--today", "--offline")
-    assert "No starred-team games scheduled today" in out and "SKIPPED" not in out
+    out = _invoke("predict", "watched", "--today", "--offline")
+    assert "No watched-team games scheduled today" in out and "SKIPPED" not in out
     assert "offline mode" in out
 
 
 def test_today_warns_visibly_when_live_sync_fails_even_with_no_games(
-    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+    world: Path, watchlist_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(*_: Any, **__: Any) -> None:
         raise ConnectionError("network down")
 
     monkeypatch.setattr(hockey_service, "run_hockey_ingestion", boom)
-    _star(("hockey", "COL"))
+    _watch(("hockey", "COL"))
     _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
-    out = _invoke("predict", "--starred", "--today")  # no --show-warnings needed
+    out = _invoke("predict", "--watched", "--today")  # no --show-warnings needed
     assert "cached schedules may be incomplete" in out
-    assert "No starred-team games scheduled today" in out
+    assert "No watched-team games scheduled today" in out
 
 
 def test_today_missing_model_fails_only_for_games_needing_a_prediction(
-    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+    world: Path, watchlist_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _star(("football", "KC"))
+    _watch(("football", "KC"))
     event = _next_event(world, "football", "KC")
     artifacts = world / "artifacts" / "football" / "latest"
     parked = artifacts.with_name("latest_parked")
     shutil.move(artifacts, parked)
     try:
         _freeze(monkeypatch, event.kickoff_utc - timedelta(hours=1))
-        needs_model = runner.invoke(app, ["predict", "--starred", "--today", "--offline"])
+        needs_model = runner.invoke(app, ["predict", "--watched", "--today", "--offline"])
         _freeze(monkeypatch, event.kickoff_utc + timedelta(hours=1))
-        status_only = runner.invoke(app, ["predict", "--starred", "--today", "--offline"])
+        status_only = runner.invoke(app, ["predict", "--watched", "--today", "--offline"])
     finally:
         shutil.move(parked, artifacts)
     assert needs_model.exit_code == 1
@@ -599,26 +601,26 @@ def test_today_missing_model_fails_only_for_games_needing_a_prediction(
 
 
 def test_today_player_projections_for_started_games_are_reported_unavailable(
-    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+    world: Path, watchlist_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _star(("hockey", "COL"))
+    _watch(("hockey", "COL"))
     event = _next_event(world, "hockey", "COL")
     _freeze(monkeypatch, event.kickoff_utc + timedelta(hours=1))
-    out = _plain(_invoke("predict", "--starred", "--today", "--offline", "--include-players"))
+    out = _plain(_invoke("predict", "--watched", "--today", "--offline", "--include-players"))
     assert "player projections are unavailable" in out
 
 
 def test_today_option_validation_and_existing_behavior_unchanged(
-    world: Path, starred_file: Path
+    world: Path, watchlist_file: Path
 ) -> None:
     only_today = runner.invoke(app, ["predict", "--today"])
-    assert only_today.exit_code != 0 and "only valid with --starred" in _plain(only_today.output)
-    games = runner.invoke(app, ["predict", "--starred", "--today", "--games", "2"])
+    assert only_today.exit_code != 0 and "only valid with --watched" in _plain(only_today.output)
+    games = runner.invoke(app, ["predict", "--watched", "--today", "--games", "2"])
     assert games.exit_code != 0 and "--games cannot be combined" in _plain(games.output)
-    conflict = runner.invoke(app, ["predict", "starred", "--today", "--team", "COL"])
+    conflict = runner.invoke(app, ["predict", "watched", "--today", "--team", "COL"])
     assert conflict.exit_code != 0 and "cannot be combined" in _plain(conflict.output)
 
-    _star(("baseball", "LAD"), ("hockey", "COL"))
-    normal = _invoke("predict", "--starred", "--offline")
-    assert "Upcoming Games" in normal and "Starred Teams — Today" not in normal
-    assert normal == _invoke("predict", "starred", "--offline")
+    _watch(("baseball", "LAD"), ("hockey", "COL"))
+    normal = _invoke("predict", "--watched", "--offline")
+    assert "Upcoming Games" in normal and "Watched Teams — Today" not in normal
+    assert normal == _invoke("predict", "watched", "--offline")

@@ -1,4 +1,4 @@
-"""`sports-ml starred ...` commands and the `predict --starred` runner."""
+"""`sports-ml watchlist ...` commands and the `predict --watched` runner."""
 
 from __future__ import annotations
 
@@ -11,33 +11,33 @@ import typer
 from rich.table import Table
 
 from sports_ml.config import get_settings
-from sports_ml.core.starred import (
-    StarredConfigError,
-    StarredTeamsConfig,
+from sports_ml.core.watchlist import (
+    WatchlistConfig,
+    WatchlistConfigError,
     resolve_team,
-    starred_teams_path,
+    watchlist_path,
 )
 
-starred_app = typer.Typer(
-    name="starred",
-    help="Manage your starred teams (used by `sports-ml predict --starred`).",
+watchlist_app = typer.Typer(
+    name="watchlist",
+    help="Manage your watched teams (used by `sports-ml predict --watched`).",
     no_args_is_help=True,
 )
 
 
-def _load_starred() -> tuple[Path, StarredTeamsConfig]:
-    from sports_ml.sports.starred import register_default_team_resolvers
+def _load_watchlist() -> tuple[Path, WatchlistConfig]:
+    from sports_ml.sports.watchlist import register_default_team_resolvers
 
     register_default_team_resolvers()
-    path = starred_teams_path()
+    path = watchlist_path()
     try:
-        return path, StarredTeamsConfig.load(path)
-    except StarredConfigError as exc:
+        return path, WatchlistConfig.load(path)
+    except WatchlistConfigError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
 
-@starred_app.command("add")
-def starred_add_command(
+@watchlist_app.command("add")
+def watchlist_add_command(
     sport: Annotated[
         str, typer.Option("--sport", help="'hockey', 'soccer', 'baseball', or 'football'.")
     ],
@@ -48,54 +48,54 @@ def starred_add_command(
     ] = None,
     label: Annotated[str | None, typer.Option("--label", help="Optional display label.")] = None,
 ) -> None:
-    """Star a team (keyed by sport, league and team)."""
+    """Watch a team (keyed by sport, league and team)."""
     from sports_ml.cli import context
 
-    path, config = _load_starred()
+    path, config = _load_watchlist()
     try:
         updated, entry, added = config.add(sport, team, league, label)
         full_name = resolve_team(entry.sport, entry.team, entry.league).full_name
         if added:
             updated.save(path)
-    except StarredConfigError as exc:
+    except WatchlistConfigError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    verb = "Starred" if added else "Already starred"
+    verb = "Watched" if added else "Already watched"
     context.console.print(f"{verb}: {entry.sport} / {entry.league} / {entry.team} ({full_name})")
 
 
-@starred_app.command("remove")
-def starred_remove_command(
+@watchlist_app.command("remove")
+def watchlist_remove_command(
     sport: Annotated[str, typer.Option("--sport", help="Sport slug.")],
     team: Annotated[str, typer.Option("--team", "-t", help="Team code or name.")],
     league: Annotated[str | None, typer.Option("--league", help="League filter.")] = None,
 ) -> None:
-    """Remove a starred team."""
+    """Remove a watched team."""
     from sports_ml.cli import context
 
-    path, config = _load_starred()
+    path, config = _load_watchlist()
     try:
         updated, removed = config.remove(sport, team, league)
-    except StarredConfigError as exc:
+    except WatchlistConfigError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if not removed:
-        context.console.print(f"[yellow]Not starred:[/yellow] {sport} {team}")
+        context.console.print(f"[yellow]Not watched:[/yellow] {sport} {team}")
         raise typer.Exit(code=1)
     updated.save(path)
     for entry in removed:
         context.console.print(f"Removed: {entry.sport} / {entry.league} / {entry.team}")
 
 
-@starred_app.command("list")
-def starred_list_command() -> None:
-    """List starred teams."""
+@watchlist_app.command("list")
+def watchlist_list_command() -> None:
+    """List watched teams."""
     from sports_ml.cli import context
-    from sports_ml.cli.starred_render import EMPTY_HINT
+    from sports_ml.cli.watchlist_render import EMPTY_HINT
 
-    path, config = _load_starred()
+    path, config = _load_watchlist()
     if not config.teams:
         context.console.print(EMPTY_HINT)
         return
-    table = Table(title=f"Starred Teams ({path})")
+    table = Table(title=f"Watched Teams ({path})")
     for col in ("Sport", "League", "Team", "Name", "Label"):
         table.add_column(col)
     for t in config.teams:
@@ -109,7 +109,7 @@ def starred_list_command() -> None:
     context.console.print(table)
 
 
-def run_starred_predict(
+def run_watchlist_predict(
     *,
     n_games: int,
     include_players: bool,
@@ -120,12 +120,12 @@ def run_starred_predict(
     today: bool = False,
 ) -> None:
     from sports_ml.cli import context
-    from sports_ml.cli.starred_render import run_starred_command, run_starred_today_command
+    from sports_ml.cli.watchlist_render import run_watchlist_command, run_watchlist_today_command
     from sports_ml.sports.registry import available_sports, get_plugin
 
     console = context.console
     settings = get_settings()
-    _path, config = _load_starred()
+    _path, config = _load_watchlist()
 
     plugins = [get_plugin(slug) for slug in available_sports()]
     sync: dict[str, Callable[[], None]] = {
@@ -143,7 +143,7 @@ def run_starred_predict(
         for plugin in plugins
     }
     if today:
-        code = run_starred_today_command(
+        code = run_watchlist_today_command(
             console,
             settings,
             config,
@@ -156,7 +156,7 @@ def run_starred_predict(
             verbose=verbose,
         )
     else:
-        code = run_starred_command(
+        code = run_watchlist_command(
             console,
             settings,
             config,

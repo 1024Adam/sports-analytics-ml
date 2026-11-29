@@ -1,9 +1,9 @@
-"""Rendering and run commands for starred teams (used by `sports_ml.cli.starred`).
+"""Rendering and run commands for the watchlist (used by `sports_ml.cli.watchlist`).
 
-The per-sport adapters live with each sport plugin (`sports/<sport>/starred.py`, composed by
-`sports_ml.sports.starred.build_starred_adapters`); this module only runs them and prints results.
-Starred predictions are identical to the single-team command because each adapter calls the exact
-plugin entry point behind `predict --sport X --team Y --games N`.
+The per-sport adapters live with each sport plugin (`sports/<sport>/watchlist.py`, composed by
+`sports_ml.sports.watchlist.build_watchlist_adapters`); this module only runs them and prints
+results. Watchlist predictions are identical to the single-team command because each adapter calls
+the exact plugin entry point behind `predict --sport X --team Y --games N`.
 """
 
 from __future__ import annotations
@@ -20,20 +20,24 @@ from rich.table import Table
 
 from sports_ml.config import Settings
 from sports_ml.core.formatting import format_outcome_probabilities
-from sports_ml.core.starred import StarredRunResult, StarredTeamsConfig, run_starred_predictions
-from sports_ml.core.starred_today import (
-    EventStatus,
-    StarredGame,
-    StarredTodayResult,
-    run_starred_today,
+from sports_ml.core.watchlist import (
+    WatchlistConfig,
+    WatchlistRunResult,
+    run_watchlist_predictions,
 )
-from sports_ml.sports.starred import build_starred_adapters
+from sports_ml.core.watchlist_today import (
+    EventStatus,
+    WatchedGame,
+    WatchlistTodayResult,
+    run_watchlist_today,
+)
+from sports_ml.sports.watchlist import build_watchlist_adapters
 
 SyncHooks = Mapping[str, Callable[[], None]]
 Renderers = Mapping[str, Callable[[list[Any]], None]]
 
 EMPTY_HINT = (
-    "No starred teams yet. Add one with `sports-ml starred add --sport hockey --team COL` "
+    "No watched teams yet. Add one with `sports-ml watchlist add --sport hockey --team COL` "
     "(sports: hockey, soccer, baseball, football)."
 )
 
@@ -45,7 +49,7 @@ def utc_now() -> datetime:
 
 @dataclass(frozen=True)
 class _Row:
-    """One line of the unified starred table (any sport, generated or saved)."""
+    """One line of the unified watchlist table (any sport, generated or saved)."""
 
     when: datetime | None
     sport: str
@@ -101,7 +105,7 @@ def _row_from_prediction(
     )
 
 
-def _row_from_ledger(game: StarredGame) -> _Row | None:
+def _row_from_ledger(game: WatchedGame) -> _Row | None:
     row = game.saved.row if game.saved is not None else None
     event = game.event
     base = (
@@ -123,7 +127,7 @@ def _row_from_ledger(game: StarredGame) -> _Row | None:
     )
 
 
-def render_starred_table(
+def render_watchlist_table(
     console: Console, rows: list[_Row], *, title: str, verbose: bool = False
 ) -> None:
     """Single chronological table: date, sport, league, matchup, prediction and probabilities."""
@@ -162,14 +166,14 @@ def render_starred_table(
     console.print(table)
 
 
-def render_starred_overview(
+def render_watchlist_overview(
     console: Console,
-    result: StarredRunResult,
+    result: WatchlistRunResult,
     *,
     show_warnings: bool = False,
     verbose: bool = False,
 ) -> None:
-    """One chronological table of upcoming starred games (kickoff shown in local time)."""
+    """One chronological table of upcoming watched games (kickoff shown in local time)."""
     if show_warnings:
         for warning in result.warnings:
             console.print(f"[yellow]Warning: {warning}[/yellow]")
@@ -178,8 +182,8 @@ def render_starred_overview(
             _row_from_prediction(p.prediction, p.entry.sport, p.entry.league, p.kickoff_utc)
             for p in result.predictions
         ]
-        render_starred_table(
-            console, rows, title="Starred Teams — Upcoming Games (local time)", verbose=verbose
+        render_watchlist_table(
+            console, rows, title="Watched Teams — Upcoming Games (local time)", verbose=verbose
         )
     for skip in result.skips:
         detail = f" — {skip.detail}" if skip.detail else ""
@@ -189,10 +193,10 @@ def render_starred_overview(
         )
 
 
-def run_starred_command(
+def run_watchlist_command(
     console: Console,
     settings: Settings,
-    config: StarredTeamsConfig,
+    config: WatchlistConfig,
     *,
     n_games: int,
     include_players: bool,
@@ -203,23 +207,23 @@ def run_starred_command(
     debug: bool = False,
     verbose: bool = False,
 ) -> int:
-    """Run `predict --starred`; returns the process exit code (non-zero only if all failed).
+    """Run `predict --watched`; returns the process exit code (non-zero only if all failed).
 
     Per-step progress lines are streamed only when `debug` is set.
     """
     if not config.teams:
         console.print(EMPTY_HINT)
         return 0
-    adapters = build_starred_adapters(
+    adapters = build_watchlist_adapters(
         settings, include_players=include_players, offline=offline, sync=sync
     )
-    result = run_starred_predictions(
+    result = run_watchlist_predictions(
         config.teams,
         adapters,
         n_games=n_games,
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
     )
-    render_starred_overview(console, result, show_warnings=show_warnings, verbose=verbose)
+    render_watchlist_overview(console, result, show_warnings=show_warnings, verbose=verbose)
     # Per-sport extras only (warnings, Stage 2 players, QB cards): the table is unified above.
     for _sport, group in result.by_sport().items():
         renderers[_sport]([p.prediction for p in group])
@@ -227,7 +231,7 @@ def run_starred_command(
 
 
 def _render_today_game_notes(
-    console: Console, result: StarredTodayResult, *, include_players: bool
+    console: Console, result: WatchlistTodayResult, *, include_players: bool
 ) -> None:
     for g in result.games:
         matchup = f"{g.event.away_team} @ {g.event.home_team}"
@@ -260,17 +264,17 @@ def _render_today_game_notes(
 
 def render_today_overview(
     console: Console,
-    result: StarredTodayResult,
+    result: WatchlistTodayResult,
     *,
     include_players: bool,
     verbose: bool = False,
 ) -> None:
-    """Single chronological table of every starred game today, plus status notes and issues."""
+    """Single chronological table of every watched game today, plus status notes and issues."""
     for warning in result.warnings:
         console.print(f"[yellow]Warning: {escape(warning)}[/yellow]")
     day = result.day.strftime("%a %Y-%m-%d")
     if not result.games:
-        console.print(f"No starred-team games scheduled today ({day}, local time).")
+        console.print(f"No watched-team games scheduled today ({day}, local time).")
     else:
         rows: list[_Row] = []
         for g in result.games:
@@ -282,8 +286,8 @@ def render_today_overview(
                 row = _row_from_ledger(g)
                 assert row is not None
                 rows.append(row)
-        render_starred_table(
-            console, rows, title=f"Starred Teams — Today ({day}, local time)", verbose=verbose
+        render_watchlist_table(
+            console, rows, title=f"Watched Teams — Today ({day}, local time)", verbose=verbose
         )
         _render_today_game_notes(console, result, include_players=include_players)
     for issue in result.issues:
@@ -294,7 +298,7 @@ def render_today_overview(
         )
 
 
-def _render_saved_players(console: Console, game: StarredGame, players: pl.DataFrame) -> None:
+def _render_saved_players(console: Console, game: WatchedGame, players: pl.DataFrame) -> None:
     table = Table(
         title=f"Saved player projections — {game.event.away_team} @ {game.event.home_team} "
         "(historical)"
@@ -308,10 +312,10 @@ def _render_saved_players(console: Console, game: StarredGame, players: pl.DataF
     console.print(table)
 
 
-def run_starred_today_command(
+def run_watchlist_today_command(
     console: Console,
     settings: Settings,
-    config: StarredTeamsConfig,
+    config: WatchlistConfig,
     *,
     include_players: bool,
     offline: bool,
@@ -321,14 +325,14 @@ def run_starred_today_command(
     debug: bool = False,
     verbose: bool = False,
 ) -> int:
-    """Run `predict --starred --today`; returns the process exit code."""
+    """Run `predict --watched --today`; returns the process exit code."""
     if not config.teams:
         console.print(EMPTY_HINT)
         return 0
-    adapters = build_starred_adapters(
+    adapters = build_watchlist_adapters(
         settings, include_players=include_players, offline=offline, sync=sync
     )
-    result = run_starred_today(
+    result = run_watchlist_today(
         config.teams,
         adapters,
         clock=lambda: utc_now(),
@@ -344,9 +348,9 @@ def run_starred_today_command(
 
 __all__ = [
     "EMPTY_HINT",
-    "render_starred_overview",
     "render_today_overview",
-    "run_starred_command",
-    "run_starred_today_command",
+    "render_watchlist_overview",
+    "run_watchlist_command",
+    "run_watchlist_today_command",
     "utc_now",
 ]

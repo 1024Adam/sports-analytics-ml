@@ -1,7 +1,7 @@
-"""Starred-teams composition over the plugin registry (`sports/starred.py`).
+"""Watchlist composition over the plugin registry (`sports/watchlist.py`).
 
-Per-sport logic lives in `sports/<sport>/starred.py`; this module only wires every registered
-plugin's team resolver and predictor adapter into `core.starred`.
+Per-sport logic lives in `sports/<sport>/watchlist.py`; this module only wires every registered
+plugin's team resolver and predictor adapter into `core.watchlist`.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 
 from sports_ml.config import Settings
-from sports_ml.core.starred import StarredSportAdapter, register_team_resolver
+from sports_ml.core.watchlist import WatchlistSportAdapter, register_team_resolver
 from sports_ml.sports.registry import available_sports, get_plugin
 
 
@@ -20,13 +20,13 @@ def register_default_team_resolvers() -> None:
         register_team_resolver(plugin.slug, plugin.team_resolver)
 
 
-def build_starred_adapters(
+def build_watchlist_adapters(
     settings: Settings,
     *,
     include_players: bool,
     offline: bool,
     sync: Mapping[str, Callable[[], None]],
-) -> dict[str, StarredSportAdapter]:
+) -> dict[str, WatchlistSportAdapter]:
     """Adapters for every registered sport; `sync[sport]` is the live refresh (skipped offline)."""
 
     def hook(slug: str) -> Callable[[], None]:
@@ -37,11 +37,11 @@ def build_starred_adapters(
         return run
 
     return {
-        slug: get_plugin(slug).build_starred_adapter(
+        slug: get_plugin(slug).build_watchlist_adapter(
             settings, include_players=include_players, offline=offline, sync=hook(slug)
         )
         for slug in available_sports()
     }
 
 
-__all__ = ["build_starred_adapters", "register_default_team_resolvers"]
+__all__ = ["build_watchlist_adapters", "register_default_team_resolvers"]

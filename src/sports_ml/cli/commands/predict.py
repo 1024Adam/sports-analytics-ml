@@ -1,4 +1,4 @@
-"""`sports-ml predict` (including the cross-sport `--starred` mode)."""
+"""`sports-ml predict` (including the cross-sport `--watched` mode)."""
 
 from __future__ import annotations
 
@@ -17,14 +17,14 @@ from sports_ml.cli.options import (
     SeasonOption,
     ShowWarningsOption,
     SportOption,
-    StarredOption,
     TargetArgument,
     TeamOption,
     TodayOption,
     VerboseOption,
+    WatchedOption,
     WeekOption,
 )
-from sports_ml.cli.starred import run_starred_predict
+from sports_ml.cli.watchlist import run_watchlist_predict
 from sports_ml.config import get_settings
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.seasons import parse_iso_date
@@ -32,7 +32,7 @@ from sports_ml.sports.plugin import PredictRequest
 from sports_ml.sports.registry import get_plugin
 
 
-def _validate_starred_options(
+def _validate_watched_options(
     *,
     today: bool,
     n_games: int | None,
@@ -40,17 +40,17 @@ def _validate_starred_options(
 ) -> None:
     if today and n_games is not None:
         raise typer.BadParameter(
-            "--games cannot be combined with --today: --today lists every starred game "
+            "--games cannot be combined with --today: --today lists every watched game "
             "today (including both games of a doubleheader) and never truncates."
         )
     if conflicts:
         raise typer.BadParameter(
-            f"--starred cannot be combined with {', '.join(conflicts)}; "
-            "it predicts every starred team's next game across all sports."
+            f"--watched cannot be combined with {', '.join(conflicts)}; "
+            "it predicts every watched team's next game across all sports."
         )
 
 
-def _starred_conflicts(
+def _watched_conflicts(
     *,
     sport: str | None,
     team: str | None,
@@ -69,7 +69,7 @@ def _starred_conflicts(
     ]
 
 
-def _predict_starred(
+def _predict_watched(
     *,
     conflicts: list[str],
     today: bool,
@@ -80,8 +80,8 @@ def _predict_starred(
     show_warnings: bool,
     debug: bool,
 ) -> None:
-    _validate_starred_options(today=today, n_games=n_games, conflicts=conflicts)
-    run_starred_predict(
+    _validate_watched_options(today=today, n_games=n_games, conflicts=conflicts)
+    run_watchlist_predict(
         n_games=n_games if n_games is not None else 1,
         include_players=include_players,
         offline=offline,
@@ -144,18 +144,18 @@ def predict_command(
     offline: OfflineOption = False,
     season: SeasonOption = None,
     week: WeekOption = None,
-    starred: StarredOption = False,
+    watched: WatchedOption = False,
     today: TodayOption = False,
     debug: DebugOption = False,
 ) -> None:
     """Generate Stage 1 game win probabilities and optional Stage 2 player projections."""
-    if target is not None and target.strip().lower() != "starred":
-        raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'starred'?")
-    if today and not (starred or target is not None):
-        raise typer.BadParameter("--today is only valid with --starred (or `predict starred`).")
-    if starred or target is not None:
-        _predict_starred(
-            conflicts=_starred_conflicts(
+    if target is not None and target.strip().lower() != "watched":
+        raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watched'?")
+    if today and not (watched or target is not None):
+        raise typer.BadParameter("--today is only valid with --watched (or `predict watched`).")
+    if watched or target is not None:
+        _predict_watched(
+            conflicts=_watched_conflicts(
                 sport=sport, team=team, matchup=matchup, game_date=game_date
             ),
             today=today,

@@ -232,7 +232,7 @@ def ingest_football(settings: Settings, request: IngestRequest, console: Console
 
 
 def sync_football_current_season(settings: Settings, console: Console, *, debug: bool) -> None:
-    """Best-effort active-season sync used before `predict starred`."""
+    """Best-effort active-season sync used before `predict --watched`."""
     run_football_ingestion(
         settings,
         from_year=None,

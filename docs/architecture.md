@@ -193,8 +193,8 @@ sports-analytics-ml/
 │       │   ├── app.py               # Typer app assembly: command registration only
 │       │   ├── context.py           # Shared Rich console + `UserInputError` -> usage-error mapping
 │       │   ├── commands/            # One thin module per command (`ingest|features|train|refresh|backtest|predict|score|check_sources|cache`), dispatching via `get_plugin(sport)`
-│       │   ├── starred.py           # `sports-ml starred add|remove|list` + `predict --starred` runner
-│       │   └── starred_render.py    # Starred-teams run commands and Rich rendering
+│       │   ├── watchlist.py         # `sports-ml watchlist add|remove|list` + `predict --watched` runner
+│       │   └── watchlist_render.py  # Watchlist run commands and Rich rendering
 │       ├── orchestration/
 │       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
@@ -210,9 +210,9 @@ sports-analytics-ml/
 │       │   ├── calibration.py       # Out-of-fold Platt / Isotonic probability calibration
 │       │   ├── evaluation.py        # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
 │       │   ├── registry.py          # Artifact serialization, metadata & model registry
-│       │   ├── starred.py           # Starred-teams store (TOML, atomic), TeamResolver registry, orchestrator
-│       │   ├── starred_silver.py    # Sport-agnostic starred adapter builders (Silver schedule/ledger readers, locator)
-│       │   └── starred_today.py     # `--today` slate classification over the same adapters
+│       │   ├── watchlist.py         # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
+│       │   ├── watchlist_silver.py  # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator)
+│       │   └── watchlist_today.py   # `--today` slate classification over the same adapters
 │       └── sports/
 │           ├── football/            # NFL FOOTBALL PLUGIN (Phase 6)
 │           │   ├── adapter.py       # FootballAdapter implementing SportAdapter
@@ -325,10 +325,10 @@ sports-ml backtest --sport football --stage all --splits 2
 sports-ml predict --sport football --season 2026 --week 9 --matchup KC@BUF --include-players
 sports-ml score-predictions --sport football
 
-# Starred teams (Milestone 30): a thin orchestration layer over each plugin's predict_team_next_games
-sports-ml starred add --sport hockey --team COL
-sports-ml starred list
-sports-ml predict --starred --games 1 --offline
+# Watchlist (Milestone 30): a thin orchestration layer over each plugin's predict_team_next_games
+sports-ml watchlist add --sport hockey --team COL
+sports-ml watchlist list
+sports-ml predict --watched --games 1 --offline
 
 # Sync only the current season to date (or a specific date window)
 sports-ml ingest --sport hockey --current-season
@@ -342,16 +342,16 @@ sports-ml backtest --sport hockey --stage 1
 sports-ml backtest --sport hockey --stage all
 ```
 
-### Starred-Teams Boundary
-Starred teams are one feature split across three layers, each with a single responsibility:
+### Watchlist Boundary
+The watchlist is one feature split across three layers, each with a single responsibility:
 
 | Layer | Location | Owns |
 | :--- | :--- | :--- |
-| Agnostic engine | `core/starred.py`, `core/starred_today.py`, `core/starred_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
-| Sport hooks | `sports/<sport>/starred.py` | The sport's `TeamResolver` and `build_starred_adapter(...)` over its predictor (`predict_team_next_games`, `predict_matchup`). Exposed to the CLI only through `SportPlugin.team_resolver` / `SportPlugin.build_starred_adapter`. |
-| Composition and UI | `sports/starred.py`, `cli/starred.py`, `cli/starred_render.py` | `sports/starred.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
+| Agnostic engine | `core/watchlist.py`, `core/watchlist_today.py`, `core/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
+| Sport hooks | `sports/<sport>/watchlist.py` | The sport's `TeamResolver` and `build_watchlist_adapter(...)` over its predictor (`predict_team_next_games`, `predict_matchup`). Exposed to the CLI only through `SportPlugin.team_resolver` / `SportPlugin.build_watchlist_adapter`. |
+| Composition and UI | `sports/watchlist.py`, `cli/watchlist.py`, `cli/watchlist_render.py` | `sports/watchlist.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
 
-A new sport therefore adds starred support by implementing two plugin members, with no CLI edits.
+A new sport therefore adds watchlist support by implementing two plugin members, with no CLI edits.
 
 ### Python Package API
 ```python
@@ -455,7 +455,7 @@ Every invocation of `sports-ml predict` automatically appends the generated pre-
 * Running `sports-ml score-predictions --sport hockey` joins this ledger against subsequently completed `FINAL` games in `data/silver/` to evaluate real-world, live pre-game accuracy over the course of a season.
 
 ### 9.3 Pre-Prediction Data Confidence & Lineup Warnings
-Live pre-game predictions surface explicit confidence indicators in the `Predictor` return object and print available warnings separately from the compact Rich CLI table. The default prediction table contains `Date`, `Matchup`, `Prediction`, `P(Away)`, and `P(Home)`; sports/leagues that can draw also include `P(Draw)`, and `Draw` can appear in the `Prediction` column. `predict --verbose` adds sport-specific context columns, and `predict --show-warnings` opts into prediction and starred-run warning output.
+Live pre-game predictions surface explicit confidence indicators in the `Predictor` return object and print available warnings separately from the compact Rich CLI table. The default prediction table contains `Date`, `Matchup`, `Prediction`, `P(Away)`, and `P(Home)`; sports/leagues that can draw also include `P(Draw)`, and `Draw` can appear in the `Prediction` column. `predict --verbose` adds sport-specific context columns, and `predict --show-warnings` opts into prediction and watchlist-run warning output.
 * **Starting Goalie Status**: Distinguishes `CONFIRMED` (official pre-game starter) from `PROJECTED` (inferred via primary non-B2B starter heuristic).
 * **Data Freshness**: Displays the latest completed game date present in `data/silver/` and whether MoneyPuck $xG$ data is current or using the NHL API boxscore fallback.
 * **Prior Shrinkage Flags**: Flags debuting rookies or early-season teams where Bayesian prior shrinkage accounts for $>50\%$ of the feature weight.

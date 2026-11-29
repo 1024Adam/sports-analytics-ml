@@ -1,4 +1,4 @@
-"""Starred-teams support for MLB / NPB baseball: team resolver and predictor adapter."""
+"""Watchlist support for MLB / NPB baseball: team resolver and predictor adapter."""
 
 from __future__ import annotations
 
@@ -6,15 +6,15 @@ from collections.abc import Callable
 from typing import Any
 
 from sports_ml.config import Settings
-from sports_ml.core.starred import (
+from sports_ml.core.watchlist import (
     LedgerSpec,
     ResolvedTeam,
     ScheduledEvent,
-    StarredConfigError,
-    StarredSportAdapter,
-    StarredTeam,
+    WatchedTeam,
+    WatchlistConfigError,
+    WatchlistSportAdapter,
 )
-from sports_ml.core.starred_silver import (
+from sports_ml.core.watchlist_silver import (
     build_silver_adapter,
     predict_matchup_event,
     predict_next_games,
@@ -25,17 +25,17 @@ from sports_ml.sports.baseball.constants import (
 )
 
 
-def build_starred_adapter(
+def build_watchlist_adapter(
     settings: Settings,
     *,
     include_players: bool,
     offline: bool,
     sync: Callable[[], None],
-) -> StarredSportAdapter:
+) -> WatchlistSportAdapter:
     """Adapter over `BaseballMatchupPredictor` (same entry points as `predict --sport baseball`)."""
     from sports_ml.sports.baseball.models.predictor import BaseballMatchupPredictor
 
-    def predict(p: BaseballMatchupPredictor, e: StarredTeam, n: int) -> list[Any]:
+    def predict(p: BaseballMatchupPredictor, e: WatchedTeam, n: int) -> list[Any]:
         return predict_next_games(p, e, n, include_players=include_players, offline=offline)
 
     def predict_event(p: BaseballMatchupPredictor, ev: ScheduledEvent) -> Any:
@@ -76,16 +76,16 @@ class BaseballTeamResolver:
 
     def resolve(self, team: str, league: str | None) -> ResolvedTeam:
         if league not in (None, "mlb", "npb"):
-            raise StarredConfigError(
+            raise WatchlistConfigError(
                 f"Unsupported baseball league '{league}'. Use 'mlb' or 'npb' (or omit it)."
             )
         code = normalize_baseball_team(team)
         meta = get_baseball_club_metadata(code)
         if meta is None:
-            raise StarredConfigError(f"Unknown MLB/NPB club '{team}'.")
+            raise WatchlistConfigError(f"Unknown MLB/NPB club '{team}'.")
         resolved = str(meta.league).lower()
         if league is not None and league != resolved:
-            raise StarredConfigError(
+            raise WatchlistConfigError(
                 f"Club '{code}' plays in {resolved.upper()}, not {league.upper()}."
             )
         return ResolvedTeam(sport=self.sport, league=resolved, team=code, full_name=meta.team_name)

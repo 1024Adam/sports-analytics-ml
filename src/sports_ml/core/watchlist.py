@@ -1,14 +1,14 @@
-"""Starred teams: a personal cross-sport watch list and its prediction orchestrator.
+"""Watchlist: a personal cross-sport list of watched teams and its prediction orchestrator.
 
 Entries are keyed by `(sport, league, team)` so tricodes that collide across sports (`PHI`,
 `BOS`, `LAC`, ...) coexist. This module is sport-agnostic: team validation and normalization are
 supplied by per-sport `TeamResolver` implementations registered through `register_team_resolver`
-(see `sports_ml/sports/starred.py`), and prediction is delegated to per-sport
-`StarredSportAdapter` callables that wrap each plugin's existing `predict_team_next_games`. It adds
-no modeling and changes no prediction output.
+(see `sports_ml/sports/watchlist.py`), and prediction is delegated to per-sport
+`WatchlistSportAdapter` callables that wrap each plugin's existing `predict_team_next_games`. It
+adds no modeling and changes no prediction output.
 
-The list lives in `config/starred_teams.toml` (git-ignored). The path honors
-`SPORTS_ML_STARRED_TEAMS_FILE`, then `SPORTS_ML_ROOT_DIR`. A missing file is an empty list, and
+The list lives in `config/watchlist.toml` (git-ignored). The path honors
+`SPORTS_ML_WATCHLIST_FILE`, then `SPORTS_ML_ROOT_DIR`. A missing file is an empty list, and
 saves are atomic (write to a sibling temp file, then `os.replace`).
 """
 
@@ -29,12 +29,12 @@ from pydantic import BaseModel, ConfigDict
 
 from sports_ml.config import get_settings
 
-STARRED_FILE_ENV = "SPORTS_ML_STARRED_TEAMS_FILE"
-DEFAULT_RELATIVE_PATH = Path("config") / "starred_teams.toml"
+WATCHLIST_FILE_ENV = "SPORTS_ML_WATCHLIST_FILE"
+DEFAULT_RELATIVE_PATH = Path("config") / "watchlist.toml"
 
 
-class StarredConfigError(ValueError):
-    """Invalid sport/team/league, or a malformed starred-teams file."""
+class WatchlistConfigError(ValueError):
+    """Invalid sport/team/league, or a malformed watchlist file."""
 
 
 class ResolvedTeam(BaseModel):
@@ -49,7 +49,7 @@ class ResolvedTeam(BaseModel):
 
 
 class TeamResolver(Protocol):
-    """Per-sport team validation. Implementations raise `StarredConfigError` for unknown teams."""
+    """Per-sport team validation. Implementations raise `WatchlistConfigError` for unknown teams."""
 
     def resolve(self, team: str, league: str | None) -> ResolvedTeam: ...
 
@@ -73,14 +73,14 @@ def resolve_team(sport: str, team: str, league: str | None = None) -> ResolvedTe
     resolver = _RESOLVERS.get(key)
     if resolver is None:
         supported = ", ".join(registered_sports()) or "none"
-        raise StarredConfigError(f"Unknown sport '{sport}'. Supported sports: {supported}.")
+        raise WatchlistConfigError(f"Unknown sport '{sport}'. Supported sports: {supported}.")
     if not team.strip():
-        raise StarredConfigError("Team code cannot be empty.")
+        raise WatchlistConfigError("Team code cannot be empty.")
     return resolver.resolve(team, league.strip().lower() if league else None)
 
 
-class StarredTeam(BaseModel):
-    """One starred team, keyed by `(sport, league, team)`."""
+class WatchedTeam(BaseModel):
+    """One watched team, keyed by `(sport, league, team)`."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -94,9 +94,9 @@ class StarredTeam(BaseModel):
         return (self.sport, self.league, self.team)
 
 
-def starred_teams_path(root_dir: Path | None = None) -> Path:
-    """Resolve the starred-teams file: env override, else `<root>/config/starred_teams.toml`."""
-    override = os.environ.get(STARRED_FILE_ENV)
+def watchlist_path(root_dir: Path | None = None) -> Path:
+    """Resolve the watchlist file: env override, else `<root>/config/watchlist.toml`."""
+    override = os.environ.get(WATCHLIST_FILE_ENV)
     if override:
         return Path(override).expanduser().resolve()
     root = root_dir if root_dir is not None else get_settings().paths.root_dir
@@ -108,14 +108,14 @@ def _toml_string(value: str) -> str:
     return f'"{escaped}"'
 
 
-class StarredTeamsConfig(BaseModel):
-    """Ordered, de-duplicated starred teams with load/save/add/remove/list."""
+class WatchlistConfig(BaseModel):
+    """Ordered, de-duplicated watched teams with load/save/add/remove/list."""
 
     model_config = ConfigDict(frozen=True)
 
-    teams: tuple[StarredTeam, ...] = ()
+    teams: tuple[WatchedTeam, ...] = ()
 
-    def list(self) -> tuple[StarredTeam, ...]:
+    def list(self) -> tuple[WatchedTeam, ...]:
         return self.teams
 
     def add(
@@ -124,20 +124,20 @@ class StarredTeamsConfig(BaseModel):
         team: str,
         league: str | None = None,
         label: str | None = None,
-    ) -> tuple[StarredTeamsConfig, StarredTeam, bool]:
+    ) -> tuple[WatchlistConfig, WatchedTeam, bool]:
         """Return `(new_config, entry, added)`; re-adding an existing key is a no-op."""
         resolved = resolve_team(sport, team, league)
-        entry = StarredTeam(
+        entry = WatchedTeam(
             sport=resolved.sport, league=resolved.league, team=resolved.team, label=label
         )
         existing = next((t for t in self.teams if t.key == entry.key), None)
         if existing is not None:
             return self, existing, False
-        return StarredTeamsConfig(teams=(*self.teams, entry)), entry, True
+        return WatchlistConfig(teams=(*self.teams, entry)), entry, True
 
     def remove(
         self, sport: str, team: str, league: str | None = None
-    ) -> tuple[StarredTeamsConfig, tuple[StarredTeam, ...]]:
+    ) -> tuple[WatchlistConfig, tuple[WatchedTeam, ...]]:
         """Return `(new_config, removed_entries)`; `league=None` matches any league."""
         resolved = resolve_team(sport, team, league)
         match_league = league is not None
@@ -149,24 +149,30 @@ class StarredTeamsConfig(BaseModel):
             and (not match_league or t.league == resolved.league)
         )
         keep = tuple(t for t in self.teams if t not in removed)
-        return StarredTeamsConfig(teams=keep), removed
+        return WatchlistConfig(teams=keep), removed
 
     @classmethod
-    def load(cls, path: Path) -> StarredTeamsConfig:
+    def load(cls, path: Path) -> WatchlistConfig:
         """Load and validate `path`; a missing file is an empty list."""
         if not path.exists():
             return cls()
         try:
             raw = tomllib.loads(path.read_text(encoding="utf-8"))
         except tomllib.TOMLDecodeError as exc:
-            raise StarredConfigError(f"Invalid TOML in '{path}': {exc}") from exc
-        rows = raw.get("starred", [])
+            raise WatchlistConfigError(f"Invalid TOML in '{path}': {exc}") from exc
+        if "starred" in raw:
+            raise WatchlistConfigError(
+                f"{path}: found a legacy [[starred]] table; the watchlist now uses [[watched]] "
+                f"(file config/watchlist.toml, env {WATCHLIST_FILE_ENV}). "
+                "Rename the table and file."
+            )
+        rows = raw.get("watched", [])
         if not isinstance(rows, list):
-            raise StarredConfigError(f"'starred' in '{path}' must be an array of tables.")
+            raise WatchlistConfigError(f"'watched' in '{path}' must be an array of tables.")
         config = cls()
         for i, row in enumerate(rows, start=1):
             if not isinstance(row, dict) or "sport" not in row or "team" not in row:
-                raise StarredConfigError(
+                raise WatchlistConfigError(
                     f"Entry #{i} in '{path}' needs at least `sport` and `team`."
                 )
             label = row.get("label")
@@ -182,7 +188,7 @@ class StarredTeamsConfig(BaseModel):
         blocks = []
         for t in self.teams:
             lines = [
-                "[[starred]]",
+                "[[watched]]",
                 f"sport = {_toml_string(t.sport)}",
                 f"league = {_toml_string(t.league)}",
                 f"team = {_toml_string(t.team)}",
@@ -190,7 +196,7 @@ class StarredTeamsConfig(BaseModel):
             if t.label:
                 lines.append(f"label = {_toml_string(t.label)}")
             blocks.append("\n".join(lines))
-        header = "# Managed by `sports-ml starred`; safe to edit by hand.\n"
+        header = "# Managed by `sports-ml watchlist`; safe to edit by hand.\n"
         return header + ("\n\n".join(blocks) + "\n" if blocks else "")
 
     def save(self, path: Path) -> None:
@@ -212,8 +218,8 @@ class StarredTeamsConfig(BaseModel):
 # ----------------------------------------------------------------------------- orchestration
 
 
-class StarredSkipReason(StrEnum):
-    """Why a starred team produced no prediction."""
+class WatchedSkipReason(StrEnum):
+    """Why a watched team produced no prediction."""
 
     NO_UPCOMING_GAME = "NO_UPCOMING_GAME"
     NO_TRAINED_ARTIFACTS = "NO_TRAINED_ARTIFACTS"
@@ -279,17 +285,17 @@ class LedgerSpec:
 
 
 @dataclass(frozen=True)
-class StarredSportAdapter:
+class WatchlistSportAdapter:
     """Per-sport hooks over an existing plugin predictor (no new modeling).
 
     `sync` runs at most once per sport per run, `load_predictor` once per sport, and `predict`
-    once per starred team (it must call the plugin's `predict_team_next_games`).
+    once per watched team (it must call the plugin's `predict_team_next_games`).
     """
 
     sport: str
     sync: Callable[[], None]
     load_predictor: Callable[[], Any]
-    predict: Callable[[Any, StarredTeam, int], Sequence[Any]]
+    predict: Callable[[Any, WatchedTeam, int], Sequence[Any]]
     locate: Callable[[Any], GameSlot]
     # Cheap check run before `sync` so a missing model skips the sport without downloading data.
     preflight: Callable[[], None] | None = None
@@ -305,32 +311,32 @@ class StarredSportAdapter:
 
 
 @dataclass(frozen=True)
-class StarredPrediction:
-    entry: StarredTeam
+class WatchedPrediction:
+    entry: WatchedTeam
     prediction: Any
     kickoff_utc: datetime
 
 
 @dataclass(frozen=True)
-class StarredSkip:
-    entry: StarredTeam
-    reason: StarredSkipReason
+class WatchedSkip:
+    entry: WatchedTeam
+    reason: WatchedSkipReason
     detail: str = ""
 
 
 @dataclass
-class StarredRunResult:
-    predictions: list[StarredPrediction] = field(default_factory=list)
-    skips: list[StarredSkip] = field(default_factory=list)
+class WatchlistRunResult:
+    predictions: list[WatchedPrediction] = field(default_factory=list)
+    skips: list[WatchedSkip] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @property
     def succeeded(self) -> bool:
         return bool(self.predictions)
 
-    def by_sport(self) -> dict[str, list[StarredPrediction]]:
+    def by_sport(self) -> dict[str, list[WatchedPrediction]]:
         """Predictions per sport (chronological), sports ordered by their first kickoff."""
-        groups: dict[str, list[StarredPrediction]] = {}
+        groups: dict[str, list[WatchedPrediction]] = {}
         for p in self.predictions:
             groups.setdefault(p.entry.sport, []).append(p)
         return dict(sorted(groups.items(), key=lambda kv: kv[1][0].kickoff_utc))
@@ -340,18 +346,18 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-def run_starred_predictions(
-    entries: Iterable[StarredTeam],
-    adapters: Mapping[str, StarredSportAdapter],
+def run_watchlist_predictions(
+    entries: Iterable[WatchedTeam],
+    adapters: Mapping[str, WatchlistSportAdapter],
     *,
     n_games: int = 1,
     on_event: Callable[[str], None] | None = None,
-) -> StarredRunResult:
-    """Predict each starred team's next `n_games`, never aborting on a per-team failure.
+) -> WatchlistRunResult:
+    """Predict each watched team's next `n_games`, never aborting on a per-team failure.
 
     Entries are grouped by sport: each sport is synced once and gets one predictor. A sync error
     is recorded as a warning and the cached Silver tables are used. Per-team failures become
-    `StarredSkip` rows; finished games are not "upcoming" and are dropped. Predictions are
+    `WatchedSkip` rows; finished games are not "upcoming" and are dropped. Predictions are
     returned sorted by kickoff time. `on_event` receives a progress line as each step starts or
     finishes (sync, predictor load, per-team result).
     """
@@ -360,8 +366,8 @@ def run_starred_predictions(
         if on_event is not None:
             on_event(message)
 
-    result = StarredRunResult()
-    by_sport: dict[str, list[StarredTeam]] = {}
+    result = WatchlistRunResult()
+    by_sport: dict[str, list[WatchedTeam]] = {}
     for entry in entries:
         by_sport.setdefault(entry.sport, []).append(entry)
 
@@ -369,7 +375,7 @@ def run_starred_predictions(
         adapter = adapters.get(sport)
         if adapter is None:
             result.skips.extend(
-                StarredSkip(t, StarredSkipReason.SOURCE_UNAVAILABLE, f"no adapter for '{sport}'")
+                WatchedSkip(t, WatchedSkipReason.SOURCE_UNAVAILABLE, f"no adapter for '{sport}'")
                 for t in teams
             )
             continue
@@ -379,7 +385,7 @@ def run_starred_predictions(
             except (ArtifactsMissingError, FileNotFoundError) as exc:
                 say(f"{sport}: skipped (NO_TRAINED_ARTIFACTS)")
                 result.skips.extend(
-                    StarredSkip(t, StarredSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
+                    WatchedSkip(t, WatchedSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
                 )
                 continue
         say(f"{sport}: syncing live data...")
@@ -396,13 +402,13 @@ def run_starred_predictions(
         except (ArtifactsMissingError, FileNotFoundError) as exc:
             say(f"{sport}: skipped (NO_TRAINED_ARTIFACTS)")
             result.skips.extend(
-                StarredSkip(t, StarredSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
+                WatchedSkip(t, WatchedSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
             )
             continue
         except Exception as exc:
             say(f"{sport}: skipped (SOURCE_UNAVAILABLE)")
             result.skips.extend(
-                StarredSkip(t, StarredSkipReason.SOURCE_UNAVAILABLE, str(exc)) for t in teams
+                WatchedSkip(t, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc)) for t in teams
             )
             continue
 
@@ -414,18 +420,18 @@ def run_starred_predictions(
             except Exception as exc:
                 say(f"{sport} {entry.team}: skipped (SOURCE_UNAVAILABLE)")
                 result.skips.append(
-                    StarredSkip(entry, StarredSkipReason.SOURCE_UNAVAILABLE, str(exc))
+                    WatchedSkip(entry, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc))
                 )
                 continue
             upcoming = []
             for pred in predictions:
                 slot = adapter.locate(pred)
                 if not slot.is_final:
-                    upcoming.append(StarredPrediction(entry, pred, _as_utc(slot.kickoff_utc)))
+                    upcoming.append(WatchedPrediction(entry, pred, _as_utc(slot.kickoff_utc)))
             if not upcoming:
                 say(f"{sport} {entry.team}: skipped (NO_UPCOMING_GAME)")
                 result.skips.append(
-                    StarredSkip(entry, StarredSkipReason.NO_UPCOMING_GAME, "no scheduled game")
+                    WatchedSkip(entry, WatchedSkipReason.NO_UPCOMING_GAME, "no scheduled game")
                 )
                 continue
             result.predictions.extend(upcoming)
@@ -441,17 +447,17 @@ __all__ = [
     "LedgerSpec",
     "ResolvedTeam",
     "ScheduledEvent",
-    "StarredConfigError",
-    "StarredPrediction",
-    "StarredRunResult",
-    "StarredSkip",
-    "StarredSkipReason",
-    "StarredSportAdapter",
-    "StarredTeam",
-    "StarredTeamsConfig",
     "TeamResolver",
+    "WatchedPrediction",
+    "WatchedSkip",
+    "WatchedSkipReason",
+    "WatchedTeam",
+    "WatchlistConfig",
+    "WatchlistConfigError",
+    "WatchlistRunResult",
+    "WatchlistSportAdapter",
     "register_team_resolver",
     "registered_sports",
     "resolve_team",
-    "starred_teams_path",
+    "watchlist_path",
 ]

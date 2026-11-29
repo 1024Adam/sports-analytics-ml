@@ -1,6 +1,6 @@
-"""`predict --starred --today`: the full local-day slate of starred games, started or not.
+"""`predict --watched --today`: the full local-day slate of watched games, started or not.
 
-Sport-agnostic orchestration over `StarredSportAdapter` hooks. The invariants:
+Sport-agnostic orchestration over `WatchlistSportAdapter` hooks. The invariants:
 
 * the schedule is enumerated *before* any predictor runs, so nothing unrelated is predicted or
   written to a ledger;
@@ -22,13 +22,13 @@ from datetime import time as dtime
 from enum import StrEnum
 from typing import Any
 
-from sports_ml.core.starred import (
+from sports_ml.core.watchlist import (
     ArtifactsMissingError,
     LedgerSpec,
     ScheduledEvent,
-    StarredSkipReason,
-    StarredSportAdapter,
-    StarredTeam,
+    WatchedSkipReason,
+    WatchedTeam,
+    WatchlistSportAdapter,
 )
 
 
@@ -50,7 +50,7 @@ _FUTURE_STATES = frozenset({"FUT", "PRE", "SCHEDULED", "NS", "PREVIEW", "PREGAME
 
 # Skip reasons that count as failures for the exit code (a missing kickoff is only reported).
 FAILURE_REASONS = frozenset(
-    {StarredSkipReason.NO_TRAINED_ARTIFACTS, StarredSkipReason.SOURCE_UNAVAILABLE}
+    {WatchedSkipReason.NO_TRAINED_ARTIFACTS, WatchedSkipReason.SOURCE_UNAVAILABLE}
 )
 
 
@@ -173,11 +173,11 @@ def select_pregame_row(
 
 
 @dataclass
-class StarredGame:
+class WatchedGame:
     """One deduplicated game on today's slate."""
 
     event: ScheduledEvent
-    entries: tuple[StarredTeam, ...]
+    entries: tuple[WatchedTeam, ...]
     status: EventStatus
     prediction: Any | None = None
     saved: SavedPick | None = None
@@ -194,13 +194,13 @@ class StarredGame:
 
 
 @dataclass(frozen=True)
-class StarredIssue:
+class WatchedIssue:
     """Something that prevented a game (or a sport) from being fully handled."""
 
     sport: str
     league: str
     subject: str
-    reason: StarredSkipReason | EventStatus
+    reason: WatchedSkipReason | EventStatus
     detail: str = ""
 
     @property
@@ -209,15 +209,15 @@ class StarredIssue:
 
 
 @dataclass
-class StarredTodayResult:
+class WatchlistTodayResult:
     day: date
     window_utc: tuple[datetime, datetime]
-    games: list[StarredGame] = field(default_factory=list)
-    issues: list[StarredIssue] = field(default_factory=list)
+    games: list[WatchedGame] = field(default_factory=list)
+    issues: list[WatchedIssue] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @property
-    def generated(self) -> list[StarredGame]:
+    def generated(self) -> list[WatchedGame]:
         return [g for g in self.games if g.prediction is not None]
 
     @property
@@ -226,14 +226,14 @@ class StarredTodayResult:
         failures = any(i.is_failure for i in self.issues)
         return 1 if failures and not self.generated else 0
 
-    def generated_by_sport(self) -> dict[str, list[StarredGame]]:
-        groups: dict[str, list[StarredGame]] = {}
+    def generated_by_sport(self) -> dict[str, list[WatchedGame]]:
+        groups: dict[str, list[WatchedGame]] = {}
         for game in self.generated:
             groups.setdefault(game.event.sport, []).append(game)
         return dict(sorted(groups.items(), key=lambda kv: kv[1][0].kickoff_utc or datetime.max))
 
 
-def _entries_for(event: ScheduledEvent, entries: Sequence[StarredTeam]) -> tuple[StarredTeam, ...]:
+def _entries_for(event: ScheduledEvent, entries: Sequence[WatchedTeam]) -> tuple[WatchedTeam, ...]:
     return tuple(
         e
         for e in entries
@@ -243,7 +243,7 @@ def _entries_for(event: ScheduledEvent, entries: Sequence[StarredTeam]) -> tuple
     )
 
 
-def _locate(adapter: StarredSportAdapter, event: ScheduledEvent) -> ScheduledEvent | None:
+def _locate(adapter: WatchlistSportAdapter, event: ScheduledEvent) -> ScheduledEvent | None:
     """Re-read the schedule and return the current version of `event` (None if it vanished)."""
     assert adapter.list_events is not None
     for candidate in adapter.list_events():
@@ -259,16 +259,16 @@ class _PredictorState:
     loaded: bool = False
 
 
-def _predictor_failure_reason(error: Exception) -> StarredSkipReason:
+def _predictor_failure_reason(error: Exception) -> WatchedSkipReason:
     return (
-        StarredSkipReason.NO_TRAINED_ARTIFACTS
+        WatchedSkipReason.NO_TRAINED_ARTIFACTS
         if isinstance(error, ArtifactsMissingError | FileNotFoundError)
-        else StarredSkipReason.SOURCE_UNAVAILABLE
+        else WatchedSkipReason.SOURCE_UNAVAILABLE
     )
 
 
 def _ensure_predictor(
-    adapter: StarredSportAdapter,
+    adapter: WatchlistSportAdapter,
     sport: str,
     state: _PredictorState,
     say: Callable[[str], None],
@@ -286,9 +286,9 @@ def _ensure_predictor(
 
 
 def _sync_sport(
-    adapter: StarredSportAdapter,
+    adapter: WatchlistSportAdapter,
     sport: str,
-    result: StarredTodayResult,
+    result: WatchlistTodayResult,
     say: Callable[[str], None],
 ) -> None:
     say(f"{sport}: syncing live data...")
@@ -306,13 +306,13 @@ def _sync_sport(
 
 def _slate_for_today(
     sport: str,
-    teams: Sequence[StarredTeam],
+    teams: Sequence[WatchedTeam],
     events: Sequence[ScheduledEvent],
     window: tuple[date, datetime, datetime],
-    result: StarredTodayResult,
-) -> dict[tuple[Any, ...], tuple[ScheduledEvent, tuple[StarredTeam, ...]]]:
+    result: WatchlistTodayResult,
+) -> dict[tuple[Any, ...], tuple[ScheduledEvent, tuple[WatchedTeam, ...]]]:
     day, start, end = window
-    slate: dict[tuple[Any, ...], tuple[ScheduledEvent, tuple[StarredTeam, ...]]] = {}
+    slate: dict[tuple[Any, ...], tuple[ScheduledEvent, tuple[WatchedTeam, ...]]] = {}
     for event in events:
         involved = _entries_for(event, teams)
         if not involved:
@@ -321,7 +321,7 @@ def _slate_for_today(
             near = event.game_date is not None and abs((event.game_date - day).days) <= 1
             if near:
                 result.issues.append(
-                    StarredIssue(
+                    WatchedIssue(
                         sport,
                         event.league,
                         f"{event.away_team} @ {event.home_team} ({event.game_date})",
@@ -336,11 +336,11 @@ def _slate_for_today(
 
 
 def _handle_slate_game(
-    adapter: StarredSportAdapter,
+    adapter: WatchlistSportAdapter,
     sport: str,
-    game: StarredGame,
+    game: WatchedGame,
     state: _PredictorState,
-    result: StarredTodayResult,
+    result: WatchlistTodayResult,
     read_clock: Callable[[], datetime],
     say: Callable[[str], None],
 ) -> None:
@@ -350,30 +350,30 @@ def _handle_slate_game(
     if state.error is not None:
         reason = _predictor_failure_reason(state.error)
         game.note = f"no prediction: {state.error}"
-        result.issues.append(StarredIssue(sport, event.league, label, reason, str(state.error)))
+        result.issues.append(WatchedIssue(sport, event.league, label, reason, str(state.error)))
     else:
         _predict_unstarted(adapter, state.predictor, game, result, read_clock, label, say)
 
 
-def run_starred_today(
-    entries: Iterable[StarredTeam],
-    adapters: Mapping[str, StarredSportAdapter],
+def run_watchlist_today(
+    entries: Iterable[WatchedTeam],
+    adapters: Mapping[str, WatchlistSportAdapter],
     *,
     clock: Callable[[], datetime] | None = None,
     tz: tzinfo | None = None,
     on_event: Callable[[str], None] | None = None,
-) -> StarredTodayResult:
-    """Build today's starred slate (see module docstring). Never aborts on a per-game failure."""
+) -> WatchlistTodayResult:
+    """Build today's watched slate (see module docstring). Never aborts on a per-game failure."""
     read_clock = clock if clock is not None else (lambda: datetime.now(tz=UTC))
     now = as_utc(read_clock())  # frozen for the whole invocation's day and status decisions
     day, start, end = local_day_bounds(now, tz)
-    result = StarredTodayResult(day=day, window_utc=(start, end))
+    result = WatchlistTodayResult(day=day, window_utc=(start, end))
 
     def say(message: str) -> None:
         if on_event is not None:
             on_event(message)
 
-    by_sport: dict[str, list[StarredTeam]] = {}
+    by_sport: dict[str, list[WatchedTeam]] = {}
     for entry in entries:
         by_sport.setdefault(entry.sport, []).append(entry)
 
@@ -382,11 +382,11 @@ def run_starred_today(
         if adapter is None or adapter.list_events is None:
             for t in teams:
                 result.issues.append(
-                    StarredIssue(
+                    WatchedIssue(
                         sport,
                         t.league,
                         t.team,
-                        StarredSkipReason.SOURCE_UNAVAILABLE,
+                        WatchedSkipReason.SOURCE_UNAVAILABLE,
                         f"no schedule support for '{sport}'",
                     )
                 )
@@ -399,11 +399,11 @@ def run_starred_today(
         except Exception as exc:
             for t in teams:
                 result.issues.append(
-                    StarredIssue(
+                    WatchedIssue(
                         sport,
                         t.league,
                         t.team,
-                        StarredSkipReason.SOURCE_UNAVAILABLE,
+                        WatchedSkipReason.SOURCE_UNAVAILABLE,
                         f"schedule unavailable: {exc}",
                     )
                 )
@@ -415,7 +415,7 @@ def run_starred_today(
             slate.values(),
             key=lambda item: (as_utc(item[0].kickoff_utc or now), item[0].event_id or 0),
         ):
-            game = StarredGame(event, involved, classify_event(event, now))
+            game = WatchedGame(event, involved, classify_event(event, now))
             result.games.append(game)
             if game.status is EventStatus.UPCOMING:
                 _handle_slate_game(adapter, sport, game, state, result, read_clock, say)
@@ -428,17 +428,17 @@ def run_starred_today(
     return result
 
 
-def _demote(game: StarredGame, status: EventStatus, note: str) -> None:
+def _demote(game: WatchedGame, status: EventStatus, note: str) -> None:
     game.status = status
     game.prediction = None
     game.note = note
 
 
 def _predict_unstarted(
-    adapter: StarredSportAdapter,
+    adapter: WatchlistSportAdapter,
     predictor: Any,
-    game: StarredGame,
-    result: StarredTodayResult,
+    game: WatchedGame,
+    result: WatchlistTodayResult,
     read_clock: Callable[[], datetime],
     label: str,
     say: Callable[[str], None],
@@ -446,11 +446,11 @@ def _predict_unstarted(
     event = game.event
     if adapter.predict_event is None or adapter.persist is None:
         result.issues.append(
-            StarredIssue(
+            WatchedIssue(
                 event.sport,
                 event.league,
                 label,
-                StarredSkipReason.SOURCE_UNAVAILABLE,
+                WatchedSkipReason.SOURCE_UNAVAILABLE,
                 "adapter cannot predict a single event",
             )
         )
@@ -460,8 +460,8 @@ def _predict_unstarted(
         current = _locate(adapter, event)
     except Exception as exc:
         result.issues.append(
-            StarredIssue(
-                event.sport, event.league, label, StarredSkipReason.SOURCE_UNAVAILABLE, str(exc)
+            WatchedIssue(
+                event.sport, event.league, label, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc)
             )
         )
         return
@@ -478,8 +478,8 @@ def _predict_unstarted(
     except Exception as exc:
         game.note = f"prediction failed: {exc}"
         result.issues.append(
-            StarredIssue(
-                event.sport, event.league, label, StarredSkipReason.SOURCE_UNAVAILABLE, str(exc)
+            WatchedIssue(
+                event.sport, event.league, label, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc)
             )
         )
         return
@@ -490,8 +490,8 @@ def _predict_unstarted(
     except Exception as exc:
         game.note = f"prediction discarded: could not re-verify the schedule ({exc})"
         result.issues.append(
-            StarredIssue(
-                event.sport, event.league, label, StarredSkipReason.SOURCE_UNAVAILABLE, str(exc)
+            WatchedIssue(
+                event.sport, event.league, label, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc)
             )
         )
         return
@@ -515,7 +515,7 @@ def _predict_unstarted(
 
 
 def _attach_saved(
-    adapter: StarredSportAdapter, game: StarredGame, events: Sequence[ScheduledEvent]
+    adapter: WatchlistSportAdapter, game: WatchedGame, events: Sequence[ScheduledEvent]
 ) -> None:
     event = game.event
     if adapter.load_ledger is None or adapter.ledger_spec is None:
@@ -549,11 +549,11 @@ def _attach_saved(
 __all__ = [
     "EventStatus",
     "SavedPick",
-    "StarredGame",
-    "StarredIssue",
-    "StarredTodayResult",
+    "WatchedGame",
+    "WatchedIssue",
+    "WatchlistTodayResult",
     "classify_event",
     "local_day_bounds",
-    "run_starred_today",
+    "run_watchlist_today",
     "select_pregame_row",
 ]

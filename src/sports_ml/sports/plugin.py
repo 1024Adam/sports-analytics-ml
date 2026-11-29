@@ -17,7 +17,7 @@ from rich.console import Console
 
 from sports_ml.config import Settings
 from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.starred import StarredSportAdapter, TeamResolver
+from sports_ml.core.watchlist import TeamResolver, WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 
 
@@ -60,18 +60,18 @@ class SportPlugin(Protocol):
     slug: str
     # Concrete league filters besides "all" (empty when the sport has no league concept).
     leagues: tuple[str, ...]
-    # Validates/normalizes this sport's starred teams (registered with `core.starred`).
+    # Validates/normalizes this sport's watched teams (registered with `core.watchlist`).
     team_resolver: TeamResolver
 
-    def build_starred_adapter(
+    def build_watchlist_adapter(
         self,
         settings: Settings,
         *,
         include_players: bool,
         offline: bool,
         sync: Callable[[], None],
-    ) -> StarredSportAdapter:
-        """Starred-teams hooks over this sport's predictor (`sync` is the live refresh)."""
+    ) -> WatchlistSportAdapter:
+        """Watchlist hooks over this sport's predictor (`sync` is the live refresh)."""
         ...
 
     def normalize_league(self, league: str) -> str:
@@ -89,7 +89,7 @@ class SportPlugin(Protocol):
         ...
 
     def sync_current_season(self, settings: Settings, console: Console, *, debug: bool) -> None:
-        """Best-effort live sync used before `predict starred`."""
+        """Best-effort live sync used before `predict --watched`."""
         ...
 
     def build_features(self, settings: Settings, *, league: str, console: Console) -> None:

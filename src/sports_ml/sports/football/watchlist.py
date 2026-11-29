@@ -1,4 +1,4 @@
-"""Starred-teams support for NFL football: team resolver and predictor adapter."""
+"""Watchlist support for NFL football: team resolver and predictor adapter."""
 
 from __future__ import annotations
 
@@ -8,26 +8,26 @@ from typing import Any
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.starred import (
+from sports_ml.core.watchlist import (
     GameSlot,
     LedgerSpec,
     ResolvedTeam,
     ScheduledEvent,
-    StarredConfigError,
-    StarredSportAdapter,
-    StarredTeam,
+    WatchedTeam,
+    WatchlistConfigError,
+    WatchlistSportAdapter,
 )
-from sports_ml.core.starred_silver import build_silver_adapter, predict_next_games
+from sports_ml.core.watchlist_silver import build_silver_adapter, predict_next_games
 from sports_ml.sports.football.constants import get_football_team_metadata, normalize_football_team
 
 
-def build_starred_adapter(
+def build_watchlist_adapter(
     settings: Settings,
     *,
     include_players: bool,
     offline: bool,
     sync: Callable[[], None],
-) -> StarredSportAdapter:
+) -> WatchlistSportAdapter:
     """Adapter over `FootballMatchupPredictor` (same entry points as `predict --sport football`).
 
     Football predictions are keyed by nflverse game ID and need no `offline` flag (its live sync is
@@ -38,7 +38,7 @@ def build_starred_adapter(
         FootballMatchupPredictor,
     )
 
-    def predict(p: FootballMatchupPredictor, e: StarredTeam, n: int) -> list[Any]:
+    def predict(p: FootballMatchupPredictor, e: WatchedTeam, n: int) -> list[Any]:
         return predict_next_games(p, e, n, include_players=include_players)
 
     def predict_event(p: FootballMatchupPredictor, ev: ScheduledEvent) -> Any:
@@ -95,11 +95,11 @@ class FootballTeamResolver:
 
     def resolve(self, team: str, league: str | None) -> ResolvedTeam:
         if league not in (None, "nfl"):
-            raise StarredConfigError(
+            raise WatchlistConfigError(
                 f"Unsupported football league '{league}'. Only 'nfl' is implemented."
             )
         code = normalize_football_team(team)
         meta = get_football_team_metadata(code)
         if meta is None:
-            raise StarredConfigError(f"Unknown NFL team '{team}'.")
+            raise WatchlistConfigError(f"Unknown NFL team '{team}'.")
         return ResolvedTeam(sport=self.sport, league="nfl", team=code, full_name=meta.team_name)

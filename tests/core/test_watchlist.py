@@ -1,4 +1,4 @@
-"""Tests for the starred-teams store and orchestrator (`core/starred.py`)."""
+"""Tests for the watchlist store and orchestrator (`core/watchlist.py`)."""
 
 from __future__ import annotations
 
@@ -13,29 +13,29 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from sports_ml.core.starred import (
+from sports_ml.core.watchlist import (
     ArtifactsMissingError,
     GameSlot,
     LedgerSpec,
     ScheduledEvent,
-    StarredConfigError,
-    StarredSkipReason,
-    StarredSportAdapter,
-    StarredTeam,
-    StarredTeamsConfig,
+    WatchedSkipReason,
+    WatchedTeam,
+    WatchlistConfig,
+    WatchlistConfigError,
+    WatchlistSportAdapter,
     registered_sports,
     resolve_team,
-    run_starred_predictions,
-    starred_teams_path,
+    run_watchlist_predictions,
+    watchlist_path,
 )
-from sports_ml.core.starred_today import (
+from sports_ml.core.watchlist_today import (
     EventStatus,
     classify_event,
     local_day_bounds,
-    run_starred_today,
+    run_watchlist_today,
     select_pregame_row,
 )
-from sports_ml.sports.starred import register_default_team_resolvers
+from sports_ml.sports.watchlist import register_default_team_resolvers
 
 T0 = datetime(2026, 1, 10, 20, 0, tzinfo=UTC)
 
@@ -50,10 +50,10 @@ def test_default_resolvers_cover_every_sport() -> None:
 
 
 def test_add_remove_list_round_trip_through_toml(tmp_path: Path) -> None:
-    path = tmp_path / "config" / "starred_teams.toml"
-    assert StarredTeamsConfig.load(path).list() == ()
+    path = tmp_path / "config" / "watchlist.toml"
+    assert WatchlistConfig.load(path).list() == ()
 
-    cfg, col, added = StarredTeamsConfig().add("hockey", "COL", label='The "Avs" \\ crew')
+    cfg, col, added = WatchlistConfig().add("hockey", "COL", label='The "Avs" \\ crew')
     assert added and (col.sport, col.league, col.team) == ("hockey", "nhl", "COL")
     cfg, lad, _ = cfg.add("baseball", "LAD")
     assert lad.league == "mlb"  # league auto-resolved and stored
@@ -63,7 +63,7 @@ def test_add_remove_list_round_trip_through_toml(tmp_path: Path) -> None:
     cfg, kc, _ = cfg.add("football", "KC")
     cfg.save(path)
 
-    loaded = StarredTeamsConfig.load(path)
+    loaded = WatchlistConfig.load(path)
     assert loaded == cfg
     assert [t.key for t in loaded.list()] == [
         ("hockey", "nhl", "COL"),
@@ -78,13 +78,13 @@ def test_add_remove_list_round_trip_through_toml(tmp_path: Path) -> None:
     assert [t.key for t in removed] == [("baseball", "mlb", "LAD")]
     assert len(after.list()) == 4
     after.save(path)
-    assert len(StarredTeamsConfig.load(path).list()) == 4
+    assert len(WatchlistConfig.load(path).list()) == 4
     _, nothing = after.remove("hockey", "BOS")
     assert nothing == ()
 
 
 def test_deduplication_and_cross_sport_collisions() -> None:
-    cfg, _, first = StarredTeamsConfig().add("hockey", "PHI")
+    cfg, _, first = WatchlistConfig().add("hockey", "PHI")
     cfg, again, second = cfg.add("hockey", "phi", league="nhl")
     assert first and not second and len(cfg.list()) == 1 and again.team == "PHI"
     cfg, baseball_phi, added = cfg.add("baseball", "PHI")  # Phillies share the tricode
@@ -100,60 +100,70 @@ def test_alias_normalization_and_league_filtered_removal() -> None:
     assert resolve_team("baseball", "WSH").team == resolve_team("baseball", "WAS").team
     assert resolve_team("hockey", "WSH").full_name == "Washington Capitals"
     assert resolve_team("football", "OAK").team == "LV"
-    cfg, entry, _ = StarredTeamsConfig().add("baseball", "OAK")
+    cfg, entry, _ = WatchlistConfig().add("baseball", "OAK")
     assert entry.team == "ATH"
     _, removed = cfg.remove("baseball", "oakland athletics")
     assert [t.team for t in removed] == ["ATH"]
 
 
 def test_rejects_unknown_sports_teams_and_league_mismatches() -> None:
-    with pytest.raises(StarredConfigError, match="Unknown sport 'cricket'"):
+    with pytest.raises(WatchlistConfigError, match="Unknown sport 'cricket'"):
         resolve_team("cricket", "MI")
-    with pytest.raises(StarredConfigError, match="Unknown NHL team"):
+    with pytest.raises(WatchlistConfigError, match="Unknown NHL team"):
         resolve_team("hockey", "ZZZ")
-    with pytest.raises(StarredConfigError, match="Unknown MLB/NPB club"):
+    with pytest.raises(WatchlistConfigError, match="Unknown MLB/NPB club"):
         resolve_team("baseball", "ZZZ")
-    with pytest.raises(StarredConfigError, match="plays in NPB"):
+    with pytest.raises(WatchlistConfigError, match="plays in NPB"):
         resolve_team("baseball", "HAN", "mlb")
-    with pytest.raises(StarredConfigError, match="Unsupported hockey league"):
+    with pytest.raises(WatchlistConfigError, match="Unsupported hockey league"):
         resolve_team("hockey", "COL", "khl")
-    with pytest.raises(StarredConfigError, match="Unknown EPL club"):
+    with pytest.raises(WatchlistConfigError, match="Unknown EPL club"):
         resolve_team("soccer", "Barcelona")
-    with pytest.raises(StarredConfigError, match="cannot be empty"):
+    with pytest.raises(WatchlistConfigError, match="cannot be empty"):
         resolve_team("hockey", "  ")
 
 
 def test_load_validates_schema_and_renormalizes_hand_edited_entries(tmp_path: Path) -> None:
     path = tmp_path / "s.toml"
     path.write_text(
-        '[[starred]]\nsport = "baseball"\nteam = "OAK"\n\n'
-        '[[starred]]\nsport = "baseball"\nteam = "ATH"\nleague = "mlb"\n',
+        '[[watched]]\nsport = "baseball"\nteam = "OAK"\n\n'
+        '[[watched]]\nsport = "baseball"\nteam = "ATH"\nleague = "mlb"\n',
         encoding="utf-8",
     )
-    loaded = StarredTeamsConfig.load(path)
+    loaded = WatchlistConfig.load(path)
     assert [t.key for t in loaded.list()] == [
         ("baseball", "mlb", "ATH")
     ]  # alias + duplicate merged
 
-    path.write_text('[[starred]]\nsport = "curling"\nteam = "X"\n', encoding="utf-8")
-    with pytest.raises(StarredConfigError, match="Unknown sport 'curling'"):
-        StarredTeamsConfig.load(path)
-    path.write_text('[[starred]]\nteam = "COL"\n', encoding="utf-8")
-    with pytest.raises(StarredConfigError, match="Entry #1"):
-        StarredTeamsConfig.load(path)
+    path.write_text('[[watched]]\nsport = "curling"\nteam = "X"\n', encoding="utf-8")
+    with pytest.raises(WatchlistConfigError, match="Unknown sport 'curling'"):
+        WatchlistConfig.load(path)
+    path.write_text('[[watched]]\nteam = "COL"\n', encoding="utf-8")
+    with pytest.raises(WatchlistConfigError, match="Entry #1"):
+        WatchlistConfig.load(path)
     path.write_text("this is = not [valid", encoding="utf-8")
-    with pytest.raises(StarredConfigError, match="Invalid TOML"):
-        StarredTeamsConfig.load(path)
-    path.write_text("starred = 3\n", encoding="utf-8")
-    with pytest.raises(StarredConfigError, match="array of tables"):
-        StarredTeamsConfig.load(path)
+    with pytest.raises(WatchlistConfigError, match="Invalid TOML"):
+        WatchlistConfig.load(path)
+    path.write_text("watched = 3\n", encoding="utf-8")
+    with pytest.raises(WatchlistConfigError, match="array of tables"):
+        WatchlistConfig.load(path)
+
+
+def test_load_rejects_a_legacy_starred_table_with_a_rename_hint(tmp_path: Path) -> None:
+    path = tmp_path / "watchlist.toml"
+    path.write_text('[[starred]]\nsport = "hockey"\nteam = "COL"\n', encoding="utf-8")
+    with pytest.raises(WatchlistConfigError, match=r"legacy \[\[starred\]\] table") as err:
+        WatchlistConfig.load(path)
+    assert str(path) in str(err.value)
+    assert "[[watched]]" in str(err.value)
+    assert "SPORTS_ML_WATCHLIST_FILE" in str(err.value)
 
 
 def test_save_is_atomic_and_never_leaves_partial_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = tmp_path / "starred.toml"
-    original, _, _ = StarredTeamsConfig().add("hockey", "COL")
+    path = tmp_path / "watchlist.toml"
+    original, _, _ = WatchlistConfig().add("hockey", "COL")
     original.save(path)
     before = path.read_text(encoding="utf-8")
 
@@ -167,33 +177,33 @@ def test_save_is_atomic_and_never_leaves_partial_files(
         bigger.save(path)
     monkeypatch.undo()
     assert path.read_text(encoding="utf-8") == before  # old file untouched
-    assert [p.name for p in tmp_path.iterdir()] == ["starred.toml"]  # temp file cleaned up
+    assert [p.name for p in tmp_path.iterdir()] == ["watchlist.toml"]  # temp file cleaned up
 
     fresh = tmp_path / "nested" / "dir" / "new.toml"
     bigger.save(fresh)
-    assert StarredTeamsConfig.load(fresh) == bigger
+    assert WatchlistConfig.load(fresh) == bigger
 
 
 def test_path_resolution_honors_env_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("SPORTS_ML_STARRED_TEAMS_FILE", raising=False)
+    monkeypatch.delenv("SPORTS_ML_WATCHLIST_FILE", raising=False)
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path / "root"))
-    assert starred_teams_path() == (tmp_path / "root").resolve() / "config" / "starred_teams.toml"
+    assert watchlist_path() == (tmp_path / "root").resolve() / "config" / "watchlist.toml"
     explicit = tmp_path / "elsewhere" / "mine.toml"
-    monkeypatch.setenv("SPORTS_ML_STARRED_TEAMS_FILE", str(explicit))
-    assert starred_teams_path() == explicit.resolve()  # the file override wins over the root
-    monkeypatch.delenv("SPORTS_ML_STARRED_TEAMS_FILE")
+    monkeypatch.setenv("SPORTS_ML_WATCHLIST_FILE", str(explicit))
+    assert watchlist_path() == explicit.resolve()  # the file override wins over the root
+    monkeypatch.delenv("SPORTS_ML_WATCHLIST_FILE")
     monkeypatch.delenv("SPORTS_ML_ROOT_DIR")
-    assert starred_teams_path(tmp_path) == tmp_path / "config" / "starred_teams.toml"
+    assert watchlist_path(tmp_path) == tmp_path / "config" / "watchlist.toml"
 
 
 def test_repo_ships_an_example_file_and_ignores_the_personal_one() -> None:
     root = Path(__file__).resolve().parents[2]
-    example = root / "config" / "starred_teams.example.toml"
-    loaded = StarredTeamsConfig.load(example)
+    example = root / "config" / "watchlist.example.toml"
+    loaded = WatchlistConfig.load(example)
     assert {t.sport for t in loaded.list()} == {"hockey", "soccer", "baseball", "football"}
-    assert "config/starred_teams.toml" in (root / ".gitignore").read_text(encoding="utf-8")
+    assert "config/watchlist.toml" in (root / ".gitignore").read_text(encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------- orchestrator
@@ -212,7 +222,7 @@ def _adapter(
     *,
     load_error: Exception | None = None,
     sync_error: Exception | None = None,
-) -> StarredSportAdapter:
+) -> WatchlistSportAdapter:
     def sync() -> None:
         log.append(f"sync:{sport}")
         if sync_error is not None:
@@ -224,19 +234,19 @@ def _adapter(
             raise load_error
         return object()
 
-    def predict(_p: Any, entry: StarredTeam, n: int) -> list[_Pred]:
+    def predict(_p: Any, entry: WatchedTeam, n: int) -> list[_Pred]:
         log.append(f"predict:{sport}:{entry.team}")
         value: Any = games[entry.team]
         if isinstance(value, Exception):
             raise value
         return list(value)[:n]
 
-    return StarredSportAdapter(sport, sync, load, predict, lambda p: GameSlot(p.kickoff, p.final))
+    return WatchlistSportAdapter(sport, sync, load, predict, lambda p: GameSlot(p.kickoff, p.final))
 
 
-def _entries(*specs: tuple[str, str]) -> list[StarredTeam]:
+def _entries(*specs: tuple[str, str]) -> list[WatchedTeam]:
     return [
-        StarredTeam(sport=s, league={"hockey": "nhl", "soccer": "epl"}[s], team=t) for s, t in specs
+        WatchedTeam(sport=s, league={"hockey": "nhl", "soccer": "epl"}[s], team=t) for s, t in specs
     ]
 
 
@@ -251,7 +261,7 @@ def test_orchestrator_syncs_once_per_sport_and_sorts_chronologically() -> None:
         log,
     )
     soccer = _adapter("soccer", {"ARS": [_Pred("ars", T0 + timedelta(hours=3))]}, log)
-    result = run_starred_predictions(
+    result = run_watchlist_predictions(
         _entries(("hockey", "COL"), ("soccer", "ARS"), ("hockey", "BOS")),
         {"hockey": hockey, "soccer": soccer},
     )
@@ -279,7 +289,7 @@ def test_orchestrator_partial_failures_become_skips() -> None:
         log,
     )
     soccer = _adapter("soccer", {"ARS": []}, log, load_error=ArtifactsMissingError("no bundle"))
-    result = run_starred_predictions(
+    result = run_watchlist_predictions(
         _entries(
             ("hockey", "COL"),
             ("hockey", "BOS"),
@@ -292,10 +302,10 @@ def test_orchestrator_partial_failures_become_skips() -> None:
     assert [p.entry.team for p in result.predictions] == ["COL"]
     reasons = {s.entry.team: s.reason for s in result.skips}
     assert reasons == {
-        "BOS": StarredSkipReason.NO_UPCOMING_GAME,
-        "TOR": StarredSkipReason.NO_UPCOMING_GAME,
-        "MTL": StarredSkipReason.SOURCE_UNAVAILABLE,
-        "ARS": StarredSkipReason.NO_TRAINED_ARTIFACTS,
+        "BOS": WatchedSkipReason.NO_UPCOMING_GAME,
+        "TOR": WatchedSkipReason.NO_UPCOMING_GAME,
+        "MTL": WatchedSkipReason.SOURCE_UNAVAILABLE,
+        "ARS": WatchedSkipReason.NO_TRAINED_ARTIFACTS,
     }
     assert "predict:soccer:ARS" not in log  # no predictor, nothing attempted
 
@@ -305,31 +315,31 @@ def test_orchestrator_missing_adapter_file_not_found_and_sync_failures() -> None
     cached = _adapter(
         "hockey", {"COL": [_Pred("col", T0)]}, log, sync_error=ConnectionError("offline")
     )
-    result = run_starred_predictions(
+    result = run_watchlist_predictions(
         _entries(("hockey", "COL"), ("soccer", "ARS")), {"hockey": cached}
     )
     assert result.succeeded  # a failed live sync falls back to cached tables
     assert any("hockey: live sync failed (offline)" in w for w in result.warnings)
     assert [(s.entry.team, s.reason) for s in result.skips] == [
-        ("ARS", StarredSkipReason.SOURCE_UNAVAILABLE)
+        ("ARS", WatchedSkipReason.SOURCE_UNAVAILABLE)
     ]
 
     missing = _adapter("soccer", {}, [], load_error=FileNotFoundError("Model bundle not found"))
-    only = run_starred_predictions(_entries(("soccer", "ARS")), {"soccer": missing})
+    only = run_watchlist_predictions(_entries(("soccer", "ARS")), {"soccer": missing})
     assert not only.succeeded
-    assert only.skips[0].reason is StarredSkipReason.NO_TRAINED_ARTIFACTS
+    assert only.skips[0].reason is WatchedSkipReason.NO_TRAINED_ARTIFACTS
     assert "Model bundle not found" in only.skips[0].detail
 
     broken = _adapter("soccer", {}, [], load_error=RuntimeError("corrupt pickle"))
     assert (
-        run_starred_predictions(_entries(("soccer", "ARS")), {"soccer": broken}).skips[0].reason
-        is StarredSkipReason.SOURCE_UNAVAILABLE
+        run_watchlist_predictions(_entries(("soccer", "ARS")), {"soccer": broken}).skips[0].reason
+        is WatchedSkipReason.SOURCE_UNAVAILABLE
     )
 
 
 def test_orchestrator_normalizes_naive_kickoffs_to_utc() -> None:
     adapter = _adapter("hockey", {"COL": [_Pred("col", datetime(2026, 1, 1, 12, 0))]}, [])
-    result = run_starred_predictions(_entries(("hockey", "COL")), {"hockey": adapter})
+    result = run_watchlist_predictions(_entries(("hockey", "COL")), {"hockey": adapter})
     assert result.predictions[0].kickoff_utc == datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 
 
@@ -341,7 +351,7 @@ def test_preflight_skips_before_sync_and_events_report_progress() -> None:
         raise ArtifactsMissingError("no bundle")
 
     guarded = _adapter("soccer", {"ARS": [_Pred("ars", T0)]}, log)
-    guarded = StarredSportAdapter(
+    guarded = WatchlistSportAdapter(
         guarded.sport,
         guarded.sync,
         guarded.load_predictor,
@@ -350,13 +360,13 @@ def test_preflight_skips_before_sync_and_events_report_progress() -> None:
         no_model,
     )
     hockey = _adapter("hockey", {"COL": [_Pred("col", T0)]}, log)
-    result = run_starred_predictions(
+    result = run_watchlist_predictions(
         _entries(("soccer", "ARS"), ("hockey", "COL")),
         {"soccer": guarded, "hockey": hockey},
         on_event=events.append,
     )
     assert "sync:soccer" not in log and "load:soccer" not in log  # nothing touched
-    assert result.skips[0].reason is StarredSkipReason.NO_TRAINED_ARTIFACTS
+    assert result.skips[0].reason is WatchedSkipReason.NO_TRAINED_ARTIFACTS
     assert events[0] == "soccer: skipped (NO_TRAINED_ARTIFACTS)"
     assert any(e.startswith("hockey: sync done") for e in events)
     assert any(e.startswith("hockey COL: predicted in") for e in events)
@@ -542,7 +552,7 @@ class _Fake:
         self.on_predict = on_predict
         self.log: list[str] = []
 
-    def adapter(self) -> StarredSportAdapter:
+    def adapter(self) -> WatchlistSportAdapter:
         def sync() -> None:
             self.log.append("sync")
             if self.sync_error is not None:
@@ -570,7 +580,7 @@ class _Fake:
         def persist(_p: Any, pred: Any) -> None:
             self.log.append(f"persist:{pred.tag}")
 
-        return StarredSportAdapter(
+        return WatchlistSportAdapter(
             self.sport,
             sync,
             load,
@@ -586,8 +596,8 @@ class _Fake:
         )
 
 
-def _starred(*specs: tuple[str, str, str]) -> list[StarredTeam]:
-    return [StarredTeam(sport=s, league=lg, team=t) for s, lg, t in specs]
+def _watched(*specs: tuple[str, str, str]) -> list[WatchedTeam]:
+    return [WatchedTeam(sport=s, league=lg, team=t) for s, lg, t in specs]
 
 
 NOW = _utc(2026, 1, 10, 18)  # 10:00 PST Jan 10
@@ -602,8 +612,8 @@ def test_today_selects_local_day_across_sports_near_utc_midnight() -> None:
     soccer = _ev(_utc(2026, 1, 10, 20), sport="soccer", league="EPL", home="ARS", away="MCI")
     hockey = _Fake("hockey", [inside_late, next_day, early, before])
     soccer_fake = _Fake("soccer", [soccer])
-    result = run_starred_today(
-        _starred(
+    result = run_watchlist_today(
+        _watched(
             ("hockey", "NHL", "COL"),
             ("hockey", "NHL", "BOS"),
             ("soccer", "EPL", "ARS"),
@@ -625,14 +635,14 @@ def test_today_selects_local_day_across_sports_near_utc_midnight() -> None:
     assert len(result.games) == 3  # tomorrow's 00:00 PST and yesterday's 23:59 PST excluded
 
 
-def test_today_dedupes_when_both_sides_are_starred_and_keeps_doubleheaders() -> None:
+def test_today_dedupes_when_both_sides_are_watched_and_keeps_doubleheaders() -> None:
     g1 = _ev(_utc(2026, 1, 10, 19), sport="baseball", league="MLB", home="LAD", away="SDP",
              event_id=10, seq=1)  # fmt: skip
     g2 = _ev(_utc(2026, 1, 10, 23), sport="baseball", league="MLB", home="LAD", away="SDP",
              event_id=11, seq=2)  # fmt: skip
     fake = _Fake("baseball", [g2, g1])
-    result = run_starred_today(
-        _starred(("baseball", "MLB", "LAD"), ("baseball", "MLB", "SDP")),
+    result = run_watchlist_today(
+        _watched(("baseball", "MLB", "LAD"), ("baseball", "MLB", "SDP")),
         {"baseball": fake.adapter()},
         clock=FIXED,
         tz=LA,
@@ -649,8 +659,8 @@ def test_today_predicts_and_records_unstarted_once_and_never_infers_started_game
     stale_future = _ev(NOW - timedelta(minutes=5), event_id=3, home="NYR", away="NJD", state="FUT")
     final = _ev(NOW - timedelta(hours=3), event_id=4, home="CHI", away="DAL", state="FINAL")
     fake = _Fake("hockey", [upcoming, underway, stale_future, final])
-    result = run_starred_today(
-        _starred(*(("hockey", "NHL", t) for t in ("COL", "BOS", "NYR", "CHI"))),
+    result = run_watchlist_today(
+        _watched(*(("hockey", "NHL", t) for t in ("COL", "BOS", "NYR", "CHI"))),
         {"hockey": fake.adapter()},
         clock=FIXED,
         tz=LA,
@@ -680,8 +690,8 @@ def test_today_game_that_starts_during_the_run_is_not_recorded() -> None:
         [_ev(kickoff, event_id=1)],
         on_predict=lambda: clock_now.__setitem__(0, kickoff + timedelta(seconds=1)),
     )
-    result = run_starred_today(
-        _starred(("hockey", "NHL", "COL")),
+    result = run_watchlist_today(
+        _watched(("hockey", "NHL", "COL")),
         {"hockey": fake.adapter()},
         clock=lambda: clock_now[0],
         tz=LA,
@@ -706,8 +716,8 @@ def test_today_reverifies_schedule_state_before_inference() -> None:
             return [_ev(NOW + timedelta(hours=1), event_id=1, state="POSTPONED")]
         return events
 
-    result = run_starred_today(
-        _starred(("hockey", "NHL", "COL")),
+    result = run_watchlist_today(
+        _watched(("hockey", "NHL", "COL")),
         {"hockey": replace(adapter, list_events=flaky_list)},
         clock=FIXED,
         tz=LA,
@@ -725,8 +735,8 @@ def test_today_reports_postponed_cancelled_and_missing_kickoff_explicitly() -> N
         _ev(None, event_id=4, home="NYR", away="CHI", game_date=date(2026, 3, 1)),  # far away
     ]
     fake = _Fake("hockey", events)
-    result = run_starred_today(
-        _starred(*(("hockey", "NHL", t) for t in ("COL", "BOS", "NYR"))),
+    result = run_watchlist_today(
+        _watched(*(("hockey", "NHL", t) for t in ("COL", "BOS", "NYR"))),
         {"hockey": fake.adapter()},
         clock=FIXED,
         tz=LA,
@@ -746,8 +756,8 @@ def test_today_attaches_latest_verified_saved_prediction_for_started_games() -> 
         _row(NOW, tag="after-start"),
     ]
     fake = _Fake("hockey", [_ev(kickoff, event_id=1)], ledger=ledger)
-    result = run_starred_today(
-        _starred(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
+    result = run_watchlist_today(
+        _watched(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
     )
     (game,) = result.games
     assert game.saved is not None and game.saved.row is not None
@@ -756,8 +766,8 @@ def test_today_attaches_latest_verified_saved_prediction_for_started_games() -> 
 
 def test_today_no_games_is_a_successful_empty_result() -> None:
     fake = _Fake("hockey", [_ev(NOW + timedelta(days=3), event_id=1)])
-    result = run_starred_today(
-        _starred(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
+    result = run_watchlist_today(
+        _watched(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
     )
     assert result.games == [] and result.issues == [] and result.exit_code == 0
     assert fake.log == ["sync"]  # nothing to predict, so the model is never loaded
@@ -765,8 +775,8 @@ def test_today_no_games_is_a_successful_empty_result() -> None:
 
 def test_today_sync_failure_warns_that_cached_schedules_may_be_incomplete() -> None:
     fake = _Fake("hockey", [], sync_error=ConnectionError("offline"))
-    result = run_starred_today(
-        _starred(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
+    result = run_watchlist_today(
+        _watched(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
     )
     assert result.games == [] and result.exit_code == 0
     assert any("cached schedules may be incomplete" in w for w in result.warnings)
@@ -775,32 +785,32 @@ def test_today_sync_failure_warns_that_cached_schedules_may_be_incomplete() -> N
 def test_today_failures_and_exit_codes() -> None:
     upcoming = _ev(NOW + timedelta(hours=1), event_id=1)
     underway = _ev(NOW - timedelta(hours=1), event_id=2, home="BOS", away="TOR")
-    starred_h = _starred(("hockey", "NHL", "COL"), ("hockey", "NHL", "BOS"))
+    watched_h = _watched(("hockey", "NHL", "COL"), ("hockey", "NHL", "BOS"))
 
     missing_model = _Fake("hockey", [upcoming, underway], load_error=ArtifactsMissingError("none"))
-    res = run_starred_today(starred_h, {"hockey": missing_model.adapter()}, clock=FIXED, tz=LA)
+    res = run_watchlist_today(watched_h, {"hockey": missing_model.adapter()}, clock=FIXED, tz=LA)
     assert [g.event.event_id for g in res.games] == [2, 1]  # status-only game still shown
-    assert [i.reason for i in res.issues] == [StarredSkipReason.NO_TRAINED_ARTIFACTS]
+    assert [i.reason for i in res.issues] == [WatchedSkipReason.NO_TRAINED_ARTIFACTS]
     assert res.exit_code == 1
 
     failing = _Fake("hockey", [upcoming], predict_error=RuntimeError("boom"))
-    res = run_starred_today(starred_h, {"hockey": failing.adapter()}, clock=FIXED, tz=LA)
+    res = run_watchlist_today(watched_h, {"hockey": failing.adapter()}, clock=FIXED, tz=LA)
     assert res.exit_code == 1 and "boom" in res.issues[0].detail
 
     # Mixed results keep partial success: one sport predicted, another sport's schedule missing.
     ok = _Fake("hockey", [upcoming])
     broken = _Fake("soccer", [], list_error=FileNotFoundError("no matches table"))
-    res = run_starred_today(
-        [*starred_h, *_starred(("soccer", "EPL", "ARS"))],
+    res = run_watchlist_today(
+        [*watched_h, *_watched(("soccer", "EPL", "ARS"))],
         {"hockey": ok.adapter(), "soccer": broken.adapter()},
         clock=FIXED,
         tz=LA,
     )
     assert len(res.generated) == 1 and res.issues and res.exit_code == 0
 
-    only_broken = run_starred_today(
-        _starred(("soccer", "EPL", "ARS")), {"soccer": broken.adapter()}, clock=FIXED, tz=LA
+    only_broken = run_watchlist_today(
+        _watched(("soccer", "EPL", "ARS")), {"soccer": broken.adapter()}, clock=FIXED, tz=LA
     )
     assert only_broken.exit_code == 1
-    no_adapter = run_starred_today(_starred(("football", "NFL", "KC")), {}, clock=FIXED, tz=LA)
+    no_adapter = run_watchlist_today(_watched(("football", "NFL", "KC")), {}, clock=FIXED, tz=LA)
     assert no_adapter.exit_code == 1

@@ -13,7 +13,7 @@ from sports_ml.cli.commands.predict import predict_command
 from sports_ml.cli.commands.refresh import refresh_command
 from sports_ml.cli.commands.score import score_predictions_command
 from sports_ml.cli.commands.train import train_command
-from sports_ml.cli.starred import starred_app
+from sports_ml.cli.watchlist import watchlist_app
 
 app = typer.Typer(
     name="sports-ml",
@@ -26,7 +26,7 @@ features_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(features_app, name="features")
-app.add_typer(starred_app, name="starred")
+app.add_typer(watchlist_app, name="watchlist")
 
 app.command("ingest")(ingest_command)
 features_app.command("build")(features_build_command)

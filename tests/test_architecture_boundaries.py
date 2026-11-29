@@ -80,7 +80,7 @@ def test_sport_plugins_never_import_other_sport_plugins() -> None:
         if not name.startswith(prefix):
             return False
         other = name[len(prefix) :].split(".")[0]
-        # Shared modules directly under sports/ (e.g. sports/starred.py) are not plugins.
+        # Shared modules directly under sports/ (e.g. sports/watchlist.py) are not plugins.
         is_plugin = (SRC_ROOT / "sports" / other).is_dir()
         return is_plugin and other != _sport_of(path)
 

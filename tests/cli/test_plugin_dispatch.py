@@ -16,7 +16,7 @@ from sports_ml.cli import app
 from sports_ml.config import Settings
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.starred import GameSlot, ResolvedTeam, StarredSportAdapter, TeamResolver
+from sports_ml.core.watchlist import GameSlot, ResolvedTeam, TeamResolver, WatchlistSportAdapter
 from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,
@@ -50,16 +50,16 @@ class FakePlugin:
     leagues: tuple[str, ...] = ("pga",)
     team_resolver: TeamResolver = _GolfResolver()
 
-    def build_starred_adapter(
+    def build_watchlist_adapter(
         self,
         settings: Settings,
         *,
         include_players: bool,
         offline: bool,
         sync: Callable[[], None],
-    ) -> StarredSportAdapter:
+    ) -> WatchlistSportAdapter:
         kickoff = datetime.now(tz=UTC) + timedelta(days=1)
-        return StarredSportAdapter(
+        return WatchlistSportAdapter(
             "golf",
             sync,
             lambda: object(),
@@ -271,19 +271,19 @@ def test_refresh_league_applies_only_to_plugins_that_offer_it(
         resolve_refresh_targets(None, "kbo")
 
 
-def test_starred_teams_work_for_a_fake_plugin_without_cli_edits(
+def test_watched_teams_work_for_a_fake_plugin_without_cli_edits(
     golf: FakePlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sports_ml.core import starred as core_starred
+    from sports_ml.core import watchlist as core_watchlist
 
-    monkeypatch.setattr(core_starred, "_RESOLVERS", dict(core_starred._RESOLVERS))
-    monkeypatch.setenv("SPORTS_ML_STARRED_TEAMS_FILE", str(tmp_path / "starred.toml"))
+    monkeypatch.setattr(core_watchlist, "_RESOLVERS", dict(core_watchlist._RESOLVERS))
+    monkeypatch.setenv("SPORTS_ML_WATCHLIST_FILE", str(tmp_path / "watchlist.toml"))
 
-    added = runner.invoke(app, ["starred", "add", "--sport", "golf", "--team", "tw"])
+    added = runner.invoke(app, ["watchlist", "add", "--sport", "golf", "--team", "tw"])
     assert added.exit_code == 0, added.output
     assert "Tiger Woods" in added.output
 
-    result = runner.invoke(app, ["predict", "--starred", "--offline"])
+    result = runner.invoke(app, ["predict", "--watched", "--offline"])
     assert result.exit_code == 0, result.output
     assert "golf" in result.output and "TW" in result.output
     assert ("render", 1) in golf.calls
