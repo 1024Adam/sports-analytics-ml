@@ -8,7 +8,7 @@ import numpy as np
 import polars as pl
 
 from sports_ml.config import RANDOM_SEED
-from tests.sports.football.synthetic import SyntheticSilver, player_ids
+from tests.fixtures.football.synthetic import SyntheticSilver, player_ids
 
 PLAYS_PER_TEAM = 64
 PASS_ROLES = ("WR1", "WR2", "WR3", "TE1", "RB1")

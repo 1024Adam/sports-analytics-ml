@@ -20,7 +20,8 @@ Every feature, rating system, or model update **must** guarantee zero future dat
    - Never use post-game box-score actuals (e.g., actual Time on Ice, actual starting goalie after puck drop, or post-match injury status) as pre-game model inputs.
 5. **Core vs. Sport-Plugin Separation**
    - Sport-agnostic engines (`contracts.py`, `features/temporal.py`, `features/ratings.py`, `features/schedule.py`, `modeling/validation.py`, `modeling/calibration.py`, `modeling/evaluation.py`, `data/cache.py`) belong in [`src/sports_ml/core/`](./src/sports_ml/core/), in the subpackage matching their purpose (`features/`, `modeling/`, `market/`, `data/`, `watchlist/`). `core/` never imports `sports` or `cli`, and `core/__init__.py` re-exports nothing: import the real module.
-   - Sport-specific ingestion, schemas, features, and two-stage predictors belong in [`src/sports_ml/sports/<sport>/`](./src/sports_ml/sports/).
+   - Sport-specific ingestion, schemas, features, and two-stage predictors belong in [`src/sports_ml/sports/<sport>/`](./src/sports_ml/sports/). Each sport exposes one `SportPlugin` (`plugin.py`, protocol in `sports/plugin.py`) with per-sport orchestration in `service.py`; adding a sport is a new `sports/<sport>/` package plus one entry in `BUILTIN_SPORTS` in `sports/registry.py`. One sport never imports another sport, and `sports` never imports `cli`.
+   - CLI commands live in [`src/sports_ml/cli/commands/`](./src/sports_ml/cli/commands/) and only parse options and dispatch through `get_plugin(sport)`; never add `if sport == ...` branches there. `tests/architecture/` enforces these import boundaries plus the size limits (functions <= 120 lines, non-constant modules <= 700 lines). See [`docs/architecture.md`](./docs/architecture.md) §4.3-4.4.
    - All raw disk caches (`data/raw/`) must use the shared Gzip helpers in [`src/sports_ml/core/data/cache.py`](./src/sports_ml/core/data/cache.py) (`*.csv.gz` / `*.json.gz` with legacy uncompressed fallback), and Silver/Gold Parquet writes must use `compression="zstd"`.
 
 ---
@@ -50,9 +51,11 @@ uv run ruff format --check .
 # 3. Strict static type checking
 uv run mypy src tests
 
-# 4. Offline deterministic test suite
-uv run pytest -q
+# 4. Offline deterministic test suite with the coverage gate
+uv run pytest --cov=sports_ml --cov-fail-under=90
 ```
+
+Or as one command: `uv run ruff check . && uv run ruff format --check . && uv run mypy src tests && uv run pytest --cov=sports_ml --cov-fail-under=90`.
 
 ### Test Suite Rules
 - **100% Offline & Deterministic**: Unit and integration tests in `tests/` must **never** make live network calls to external APIs (NHL Web API, MoneyPuck, FPL, Understat, etc.). Mock HTTP transports (`httpx.MockTransport`) or use local fixtures.
@@ -64,6 +67,6 @@ uv run pytest -q
 
 When submitting a pull request, verify:
 - [ ] Temporal boundaries (`.shift(1)` / walk-forward splits) are preserved with zero future leakage.
-- [ ] `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests`, and `uv run pytest` pass cleanly.
+- [ ] `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests`, and `uv run pytest --cov=sports_ml --cov-fail-under=90` pass cleanly.
 - [ ] No raw cached datasets (`data/`), local model binaries (`artifacts/`), or secrets are staged for commit.
 - [ ] Relevant design documentation in [`docs/`](./docs/) and [`README.md`](./README.md) is updated if schemas, features, or CLI flags changed.

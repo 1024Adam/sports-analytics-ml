@@ -177,7 +177,7 @@ For each game $g$ between Home Team $H$ and Away Team $A$, the Stage 1 feature m
 * `games_last_4d_home`, `games_last_6d_home` (detects 3-in-4 and 4-in-6 fatigue spots).
 * `travel_km_last_3d`, `tz_shift_hours`: Geodesic distance and timezone delta from previous game's venue.
 
-### 4.3 Team 5v5 Process & Shot Quality Features (`sports/hockey/features/team.py`)
+### 4.3 Team 5v5 Process & Shot Quality Features (`sports/hockey/features/team/`)
 Computed over rolling windows $W \in \{5, 10, 25\}$ games plus EWMA ($\alpha = 0.12$), with Bayesian prior shrinkage:
 * **5v5 Expected Goals Share**:
   $$\text{xGF\%}_{5v5} = \frac{\sum \text{xGF}_{5v5}}{\sum \text{xGF}_{5v5} + \sum \text{xGA}_{5v5}}$$

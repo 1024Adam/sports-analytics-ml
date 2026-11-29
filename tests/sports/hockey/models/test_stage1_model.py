@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 import numpy as np
-import polars as pl
 import pytest
 
 from sports_ml.config import RANDOM_SEED
@@ -15,66 +12,12 @@ from sports_ml.sports.hockey.models.stage1_game import (
     Stage1GameOutcomeModel,
     run_stage1_walk_forward_backtest,
 )
-
-
-def _synthetic_directional_stage1_df(n_games: int = 120) -> pl.DataFrame:
-    """Create a deterministic chronological Stage 1 dataset with a clear predictive signal."""
-    rng = np.random.default_rng(RANDOM_SEED)
-    base_time = datetime(2024, 10, 1, 23, 0, tzinfo=UTC)
-
-    rows = []
-    for i in range(n_games):
-        # 2 games per day across 60 days
-        day_offset = i // 2
-        ts = base_time + timedelta(days=day_offset, hours=i % 2)
-        strength_diff = float(rng.uniform(-1.5, 1.5))
-        elo_diff = 35.0 + 120.0 * strength_diff
-        elo_prob = 1.0 / (1.0 + 10.0 ** (-elo_diff / 400.0))
-
-        xgf_pct_home = float(np.clip(0.50 + 0.08 * strength_diff, 0.35, 0.65))
-        xgf_pct_away = float(np.clip(0.50 - 0.08 * strength_diff, 0.35, 0.65))
-        gsax_diff = 0.60 * strength_diff
-
-        true_logit = 1.8 * strength_diff
-        true_prob = 1.0 / (1.0 + np.exp(-true_logit))
-        home_win = 1 if float(rng.uniform(0.0, 1.0)) < true_prob else 0
-        home_reg_goals = max(1, int(round(3.2 + 1.1 * strength_diff)))
-        away_reg_goals = max(1, int(round(2.9 - 1.0 * strength_diff)))
-
-        rows.append(
-            {
-                "sport": "hockey",
-                "season": 20242025,
-                "game_id": 2024020001 + i,
-                "event_id": 2024020001 + i,
-                "event_seq": 1,
-                "start_time_utc": ts,
-                "home_team": "BOS" if i % 2 == 0 else "COL",
-                "away_team": "TOR" if i % 2 == 0 else "MTL",
-                "elo_home_pre": 1500.0 + 60.0 * strength_diff,
-                "elo_away_pre": 1500.0 - 60.0 * strength_diff,
-                "elo_diff_pre": elo_diff,
-                "elo_home_win_prob": elo_prob,
-                "xgf_pct_5v5_w10_home": xgf_pct_home,
-                "xgf_pct_5v5_w10_away": xgf_pct_away,
-                "xgf_pct_5v5_w10_diff": xgf_pct_home - xgf_pct_away,
-                "goalie_gsax_per_60_diff": gsax_diff,
-                "forward_ixg_per_60_diff": 0.25 * strength_diff,
-                "st_net_edge_home_vs_away": 0.10 * strength_diff,
-                "rest_advantage": 1 if strength_diff > 0 else 0,
-                "home_reg_goals": home_reg_goals,
-                "away_reg_goals": away_reg_goals,
-                "home_goals": home_reg_goals,
-                "away_goals": away_reg_goals,
-                "home_win": home_win,
-            }
-        )
-    return pl.DataFrame(rows)
+from tests.fixtures.hockey import synthetic_directional_stage1_df
 
 
 def test_stage1_probability_bounds_and_sum_to_one() -> None:
     """Verify predicted probabilities lie strictly in (0, 1) and P(Home) + P(Away) == 1.0."""
-    df = _synthetic_directional_stage1_df(n_games=100)
+    df = synthetic_directional_stage1_df(n_games=100)
     train_df = df.slice(0, 70)
     val_df = df.slice(70, 15)
     test_df = df.slice(85, 15)
@@ -98,7 +41,7 @@ def test_stage1_probability_bounds_and_sum_to_one() -> None:
 
 def test_walk_forward_never_fits_gbdt_or_calibrator_on_validation_dates() -> None:
     """Verify walk-forward training strictly isolates GBDT train, calibrator val, and test folds."""
-    df = _synthetic_directional_stage1_df(n_games=120)
+    df = synthetic_directional_stage1_df(n_games=120)
 
     # 1. Explicit temporal leakage guard when train_df overlaps val_df
     overlapping_train = df.slice(0, 80)
@@ -126,7 +69,7 @@ def test_walk_forward_never_fits_gbdt_or_calibrator_on_validation_dates() -> Non
 
 def test_calibrated_model_beats_constant_home_win_rate_baseline() -> None:
     """Verify calibrated model achieves lower Brier Score and Log Loss than constant baseline."""
-    df = _synthetic_directional_stage1_df(n_games=140)
+    df = synthetic_directional_stage1_df(n_games=140)
     bt_result = run_stage1_walk_forward_backtest(
         df,
         n_splits=3,

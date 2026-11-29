@@ -15,11 +15,8 @@ from sports_ml.sports.hockey.ingestion.shifts import (
     compute_shift_overlap_qoc_qot,
     enrich_skater_micro_logs_with_shifts,
 )
+from tests.fixtures.hockey import sample_boxscore_payload, sample_schedule_payload
 from tests.golden.digest import digest
-from tests.sports.hockey.ingestion.test_ingestion import (
-    _sample_boxscore_payload,
-    _sample_schedule_payload,
-)
 
 _MP_TEAMS_CSV = (
     b"gameId,team,situation,xGoalsFor,xGoalsAgainst,shotAttemptsFor,shotAttemptsAgainst,"
@@ -52,8 +49,8 @@ def _odds_df() -> pl.DataFrame:
 
 def _games_results(tmp_path: Path) -> dict[str, str]:
     reconciler = HockeySilverReconciler(silver_dir=tmp_path / "games")
-    fut = parse_schedule_payload(_sample_schedule_payload(game2_state="FUT"))
-    final = parse_schedule_payload(_sample_schedule_payload(game2_state="FINAL"))
+    fut = parse_schedule_payload(sample_schedule_payload(game2_state="FUT"))
+    final = parse_schedule_payload(sample_schedule_payload(game2_state="FINAL"))
     out: dict[str, str] = {}
     out["empty_nopersist"] = digest(reconciler.reconcile_games(pl.DataFrame(), persist=False))
     out["v1_fut"] = digest(reconciler.reconcile_games(fut))
@@ -67,10 +64,10 @@ def _team_log_results(tmp_path: Path) -> dict[str, str]:
     mp_df = MoneyPuckClient(cache_dir=tmp_path / "mp").load_team_game_stats(
         2024, csv_bytes=_MP_TEAMS_CSV
     )
-    t1, _, _ = parse_boxscore_payload(_sample_boxscore_payload(2024020001))
-    t2, _, _ = parse_boxscore_payload(_sample_boxscore_payload(2024020002))
-    t3, _, _ = parse_boxscore_payload(_sample_boxscore_payload(2024020003))
-    games = parse_schedule_payload(_sample_schedule_payload(game2_state="FINAL"))
+    t1, _, _ = parse_boxscore_payload(sample_boxscore_payload(2024020001))
+    t2, _, _ = parse_boxscore_payload(sample_boxscore_payload(2024020002))
+    t3, _, _ = parse_boxscore_payload(sample_boxscore_payload(2024020003))
+    games = parse_schedule_payload(sample_schedule_payload(game2_state="FINAL"))
     out: dict[str, str] = {}
 
     plain = HockeySilverReconciler(silver_dir=tmp_path / "plain")

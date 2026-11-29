@@ -20,8 +20,8 @@ from sports_ml.config import get_settings
 from sports_ml.sports.plugin import IngestRequest
 from sports_ml.sports.soccer.models import SoccerMatchupPredictor
 from sports_ml.sports.soccer.service import build_soccer_features, ingest_soccer, train_soccer
+from tests.fixtures.soccer import write_offline_soccer_fixtures
 from tests.golden.digest import digest
-from tests.sports.soccer.test_soccer_cli_e2e import _write_offline_soccer_fixtures
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +29,7 @@ def trained_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     root = tmp_path_factory.mktemp("soccer_predictor_paths_golden")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("SPORTS_ML_ROOT_DIR", str(root))
-        _write_offline_soccer_fixtures(root / "data" / "raw")
+        write_offline_soccer_fixtures(root / "data" / "raw")
         settings = get_settings(root_dir=root)
         console = Console(quiet=True)
         ingest_soccer(settings, IngestRequest(offline=True), console)

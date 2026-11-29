@@ -24,10 +24,12 @@ from sports_ml.sports.soccer.models.stage1 import (
 )
 from sports_ml.sports.soccer.models.stage2_player import Stage2SoccerPlayerModel
 from sports_ml.sports.soccer.service import build_soccer_features, ingest_soccer, train_soccer
+from tests.fixtures.soccer import (
+    synthetic_directional_soccer_stage1_df,
+    synthetic_soccer_stage2_df,
+    write_offline_soccer_fixtures,
+)
 from tests.golden.digest import digest
-from tests.sports.soccer.models.test_stage1_model import _synthetic_directional_soccer_stage1_df
-from tests.sports.soccer.models.test_stage2_player import _synthetic_soccer_stage2_df
-from tests.sports.soccer.test_soccer_cli_e2e import _write_offline_soccer_fixtures
 
 
 def _stage1_state(model: Stage1SoccerMatchModel, test_df: pl.DataFrame) -> Any:
@@ -41,7 +43,7 @@ def _stage1_state(model: Stage1SoccerMatchModel, test_df: pl.DataFrame) -> Any:
 
 
 def _case_s1_fit_with_val() -> Any:
-    df = _synthetic_directional_soccer_stage1_df(n_matches=120)
+    df = synthetic_directional_soccer_stage1_df(n_matches=120)
     out = {}
     for method in ("sigmoid", "isotonic"):
         model = Stage1SoccerMatchModel(calibration_method=method)
@@ -51,14 +53,14 @@ def _case_s1_fit_with_val() -> Any:
 
 
 def _case_s1_fit_no_val() -> Any:
-    df = _synthetic_directional_soccer_stage1_df(n_matches=120)
+    df = synthetic_directional_soccer_stage1_df(n_matches=120)
     model = Stage1SoccerMatchModel()
     model.fit(df.slice(0, 100))
     return _stage1_state(model, df.slice(100, 20))
 
 
 def _case_s1_fit_few_timestamps() -> Any:
-    df = _synthetic_directional_soccer_stage1_df(n_matches=60)
+    df = synthetic_directional_soccer_stage1_df(n_matches=60)
     ts = df["start_time_utc"].unique().sort().to_list()[:3]
     clustered = df.head(45).with_columns(
         pl.Series("start_time_utc", [ts[i % 3] for i in range(45)]).dt.cast_time_unit("us")
@@ -69,7 +71,7 @@ def _case_s1_fit_few_timestamps() -> Any:
 
 
 def _case_s1_fit_missing_class_no_goals() -> Any:
-    df = _synthetic_directional_soccer_stage1_df(n_matches=120)
+    df = synthetic_directional_soccer_stage1_df(n_matches=120)
     train = df.slice(0, 80).filter(pl.col("outcome_1x2") != 1).drop("home_goals", "away_goals")
     model = Stage1SoccerMatchModel()
     model.fit(train, df.slice(80, 20))
@@ -77,7 +79,7 @@ def _case_s1_fit_missing_class_no_goals() -> Any:
 
 
 def _case_s1_fit_errors() -> Any:
-    df = _synthetic_directional_soccer_stage1_df(n_matches=120)
+    df = synthetic_directional_soccer_stage1_df(n_matches=120)
     messages = []
     for train, val in (
         (df.head(0), None),
@@ -124,12 +126,12 @@ def _with_market(df: pl.DataFrame, *, probs: bool) -> pl.DataFrame:
 
 
 def _case_s1_backtest_base() -> Any:
-    df = _synthetic_directional_soccer_stage1_df(n_matches=140)
+    df = synthetic_directional_soccer_stage1_df(n_matches=140)
     return _backtest_state(df, n_splits=3, min_train_groups=15)
 
 
 def _case_s1_backtest_isotonic_goals_only() -> Any:
-    df = _synthetic_directional_soccer_stage1_df(n_matches=140)
+    df = synthetic_directional_soccer_stage1_df(n_matches=140)
     no_outcome = df.drop("outcome_1x2", "elo_home_win_prob", "elo_draw_prob", "elo_away_win_prob")
     return _backtest_state(
         no_outcome, n_splits=2, min_train_groups=20, calibration_method="isotonic"
@@ -137,12 +139,12 @@ def _case_s1_backtest_isotonic_goals_only() -> Any:
 
 
 def _case_s1_backtest_market_probs() -> Any:
-    df = _with_market(_synthetic_directional_soccer_stage1_df(n_matches=140), probs=True)
+    df = _with_market(synthetic_directional_soccer_stage1_df(n_matches=140), probs=True)
     return _backtest_state(df, n_splits=3, min_train_groups=15)
 
 
 def _case_s1_backtest_market_odds_only() -> Any:
-    df = _with_market(_synthetic_directional_soccer_stage1_df(n_matches=140), probs=False)
+    df = _with_market(synthetic_directional_soccer_stage1_df(n_matches=140), probs=False)
     return _backtest_state(df, n_splits=3, min_train_groups=15)
 
 
@@ -155,7 +157,7 @@ def _s2_state(model: Stage2SoccerPlayerModel, test_df: pl.DataFrame) -> Any:
 
 
 def _case_s2_predict_full() -> Any:
-    outfield, _ = _synthetic_soccer_stage2_df(n_matches=18)
+    outfield, _ = synthetic_soccer_stage2_df(n_matches=18)
     model = Stage2SoccerPlayerModel().fit(outfield)
     test = outfield.filter(pl.col("match_id") >= 2024017)
     return {
@@ -172,7 +174,7 @@ def _case_s2_predict_full() -> Any:
 
 
 def _case_s2_predict_minimal_columns() -> Any:
-    outfield, _ = _synthetic_soccer_stage2_df(n_matches=18)
+    outfield, _ = synthetic_soccer_stage2_df(n_matches=18)
     reduced = outfield.drop(
         "team_injury_vacated_minutes_pos",
         "availability_weight",
@@ -187,7 +189,7 @@ def _case_s2_predict_minimal_columns() -> Any:
 
 
 def _case_s2_no_scoring_signal() -> Any:
-    outfield, _ = _synthetic_soccer_stage2_df(n_matches=12)
+    outfield, _ = synthetic_soccer_stage2_df(n_matches=12)
     zeroed = outfield.with_columns(
         pl.lit(0, dtype=pl.Int64).alias("goals"),
         pl.lit(0, dtype=pl.Int64).alias("assists"),
@@ -242,7 +244,7 @@ def trained_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     root = tmp_path_factory.mktemp("soccer_predictor_golden")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("SPORTS_ML_ROOT_DIR", str(root))
-        _write_offline_soccer_fixtures(root / "data" / "raw")
+        write_offline_soccer_fixtures(root / "data" / "raw")
         settings = get_settings(root_dir=root)
         console = Console(quiet=True)
         ingest_soccer(settings, IngestRequest(offline=True), console)

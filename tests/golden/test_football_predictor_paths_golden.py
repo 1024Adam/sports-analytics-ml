@@ -19,9 +19,14 @@ from sports_ml.sports.football.models import (
     train_football_stage1_bundle,
 )
 from sports_ml.sports.football.models.predictor import parse_matchup
+from tests.fixtures.football.golden_helpers import (
+    build_predictor,
+    clear_ledgers,
+    plain,
+    read_ledgers,
+)
+from tests.fixtures.football.synthetic import build_synthetic_silver, write_synthetic_silver
 from tests.golden.digest import digest
-from tests.golden.test_football_models_golden import _clear_ledgers, _ledgers, _plain, _predictor
-from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
 
 
 @pytest.fixture(scope="module")
@@ -69,7 +74,7 @@ def test_from_artifacts_with_and_without_as_of(seeded_root: Path) -> None:
 
 
 def test_predict_week_matchup_filter_and_parse_errors(seeded_root: Path) -> None:
-    predictor = _predictor(seeded_root)
+    predictor = build_predictor(seeded_root)
     season, week = _upcoming(predictor)
     one = predictor.predict_week(
         season, week, include_players=True, persist_ledger=False, matchup_filter="kc @ buf"
@@ -79,7 +84,7 @@ def test_predict_week_matchup_filter_and_parse_errors(seeded_root: Path) -> None
     with pytest.raises(ValueError) as bad:
         predictor.predict_week(season, week, persist_ledger=False, matchup_filter="KCBUF")
     assert str(bad.value) == "Invalid matchup format 'KCBUF'. Expected 'AWAY@HOME' (e.g., KC@BUF)."
-    assert digest(_plain(one)) == "0e00ec4b66da1e1f"
+    assert digest(plain(one)) == "0e00ec4b66da1e1f"
 
 
 def test_parse_matchup_valid_and_invalid() -> None:
@@ -92,7 +97,7 @@ def test_parse_matchup_valid_and_invalid() -> None:
 
 
 def test_predict_date_all_and_filtered(seeded_root: Path) -> None:
-    predictor = _predictor(seeded_root)
+    predictor = build_predictor(seeded_root)
     season, week = _upcoming(predictor)
     first = predictor.predict_matchup(
         season, week, "KC", "BUF", include_players=False, persist_ledger=False
@@ -103,11 +108,11 @@ def test_predict_date_all_and_filtered(seeded_root: Path) -> None:
     )
     none_that_day = predictor.predict_date(date(1999, 1, 1), persist_ledger=False)
     assert predictor.predict_games([], persist_ledger=False) == []
-    assert digest([_plain(whole_day), no_match, none_that_day]) == "92e523bddccb6e56"
+    assert digest([plain(whole_day), no_match, none_that_day]) == "92e523bddccb6e56"
 
 
 def test_predict_matchup_missing_game_and_unknown_team(seeded_root: Path) -> None:
-    predictor = _predictor(seeded_root)
+    predictor = build_predictor(seeded_root)
     season, week = _upcoming(predictor)
     with pytest.raises(ValueError) as missing:
         predictor.predict_matchup(season, week, "BUF", "KC", persist_ledger=False)
@@ -121,7 +126,7 @@ def test_predict_matchup_missing_game_and_unknown_team(seeded_root: Path) -> Non
 
 
 def test_predict_team_next_games_from_date_and_fallbacks(seeded_root: Path) -> None:
-    predictor = _predictor(seeded_root)
+    predictor = build_predictor(seeded_root)
     silver_games = predictor._load_silver().games
     mid = silver_games.filter(pl.col("game_state") == "FINAL").sort("start_time_utc")["game_date"][
         20
@@ -133,11 +138,11 @@ def test_predict_team_next_games_from_date_and_fallbacks(seeded_root: Path) -> N
         "KC", n_games=3, from_date=date(2099, 1, 1), persist_ledger=False
     )
     zero = predictor.predict_team_next_games("kc", n_games=0, persist_ledger=False)
-    assert digest([_plain(from_mid), _plain(past_end), _plain(zero)]) == "6adf60f8583d2a95"
+    assert digest([plain(from_mid), plain(past_end), plain(zero)]) == "6adf60f8583d2a95"
 
 
 def test_qb_cards_and_warnings_across_all_games(seeded_root: Path) -> None:
-    predictor = _predictor(seeded_root)
+    predictor = build_predictor(seeded_root)
     ids = sorted(int(g) for g in predictor._load_silver().games["game_id"].to_list())
     with_players = predictor.predict_games(ids, include_players=True, persist_ledger=False)
     stage1_only = predictor.predict_games(ids, persist_ledger=False)
@@ -152,7 +157,7 @@ def test_qb_cards_and_warnings_across_all_games(seeded_root: Path) -> None:
                 seen,
                 [(p.game_id, p.home_qb, p.away_qb, p.warnings) for p in with_players],
                 [(p.game_id, p.home_qb, p.away_qb, p.warnings) for p in stage1_only],
-                _plain(stage1_only_flagged),
+                plain(stage1_only_flagged),
             ]
         )
         == "57c299400e68163d"
@@ -160,15 +165,15 @@ def test_qb_cards_and_warnings_across_all_games(seeded_root: Path) -> None:
 
 
 def test_ledger_appends_twice_and_scores(seeded_root: Path) -> None:
-    _clear_ledgers(seeded_root)
-    predictor = _predictor(seeded_root)
+    clear_ledgers(seeded_root)
+    predictor = build_predictor(seeded_root)
     season, week = _upcoming(predictor)
     final_games = predictor._load_silver().games.filter(pl.col("game_state") == "FINAL")
     last_final = final_games.sort("start_time_utc").tail(4)["game_id"].to_list()
     predictor.predict_week(season, week, include_players=True)
     predictor.predict_games(last_final, include_players=True)
     predictor.predict_games(last_final)
-    ledgers = _ledgers(seeded_root)
+    ledgers = read_ledgers(seeded_root)
     score = score_football_prediction_ledger(get_settings(root_dir=seeded_root))
-    _clear_ledgers(seeded_root)
-    assert digest([ledgers, _plain(score)]) == "e4b2bf9225d04afd"
+    clear_ledgers(seeded_root)
+    assert digest([ledgers, plain(score)]) == "e4b2bf9225d04afd"

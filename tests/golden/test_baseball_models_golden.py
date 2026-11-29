@@ -10,8 +10,6 @@ from typing import Any
 import polars as pl
 import pytest
 
-from sports_ml.config import get_settings
-from sports_ml.core.modeling.registry import ModelMetadata
 from sports_ml.sports.baseball.features import (
     build_baseball_stage1_game_features,
     build_baseball_stage2_batter_features,
@@ -22,17 +20,15 @@ from sports_ml.sports.baseball.models import (
     BaseballStage1BacktestResult,
     Stage1BaseballGameModel,
     Stage2BaseballPlayerModel,
-    build_and_persist_baseball_gold_features,
     reconcile_baseball_stage2_projections,
     run_baseball_stage1_walk_forward_backtest,
 )
+from tests.fixtures.baseball import (
+    build_baseball_predictor,
+    build_synthetic_baseball_silver_tables,
+    generate_synthetic_directional_baseball_features,
+)
 from tests.golden.digest import digest
-from tests.sports.baseball.features.test_baseball_features import (
-    _build_synthetic_baseball_silver_tables,
-)
-from tests.sports.baseball.models.test_stage1_model import (
-    _generate_synthetic_directional_baseball_features,
-)
 
 _OPTIONAL_BATTER_COLS = [
     "batting_slot_num",
@@ -91,7 +87,7 @@ def _backtest_summary(res: BaseballStage1BacktestResult) -> dict[str, Any]:
 
 
 def test_golden_stage1_fit_predict() -> None:
-    df = _generate_synthetic_directional_baseball_features(n_mlb=60, n_npb=50)
+    df = generate_synthetic_directional_baseball_features(n_mlb=60, n_npb=50)
     mlb_only = df.filter(pl.col("league") == "MLB")
     npb_only = df.filter(pl.col("league") == "NPB")
     outputs: list[Any] = []
@@ -116,7 +112,7 @@ def test_golden_stage1_fit_predict() -> None:
 
 
 def test_golden_stage1_walk_forward_backtest() -> None:
-    df = _generate_synthetic_directional_baseball_features(n_mlb=80, n_npb=60)
+    df = generate_synthetic_directional_baseball_features(n_mlb=80, n_npb=60)
     results = [
         _backtest_summary(
             run_baseball_stage1_walk_forward_backtest(df, n_splits=3, min_train_groups=20)
@@ -146,7 +142,7 @@ def test_golden_stage1_walk_forward_backtest() -> None:
 
 
 def _stage2_inputs() -> tuple[pl.DataFrame, pl.DataFrame]:
-    games_df, team_df, pitcher_df, batter_df = _build_synthetic_baseball_silver_tables()
+    games_df, team_df, pitcher_df, batter_df = build_synthetic_baseball_silver_tables()
     s1_df = build_baseball_stage1_game_features(games_df, team_df, pitcher_df, batter_df)
     s2_bat = build_baseball_stage2_batter_features(games_df, batter_df, s1_df)
     s2_pit = build_baseball_stage2_pitcher_features(games_df, pitcher_df, s1_df)
@@ -189,38 +185,9 @@ def test_golden_stage2_predict_batters_and_pitchers() -> None:
         Stage2BaseballPlayerModel().predict_pitchers(s2_pit)
 
 
-def _predictor(tmp_path: Path) -> BaseballMatchupPredictor:
-    settings = get_settings(root_dir=tmp_path)
-    silver_dir = settings.paths.silver_dir / "baseball"
-    silver_dir.mkdir(parents=True)
-    games_df, team_df, pitcher_df, batter_df = _build_synthetic_baseball_silver_tables()
-    games_df.write_parquet(silver_dir / "games.parquet")
-    team_df.write_parquet(silver_dir / "team_game_logs.parquet")
-    pitcher_df.write_parquet(silver_dir / "pitcher_game_logs.parquet")
-    batter_df.write_parquet(silver_dir / "batter_game_logs.parquet")
-    s1_df, s2_bat, s2_pit = build_and_persist_baseball_gold_features(settings)
-    stage1 = Stage1BaseballGameModel().fit(s1_df)
-    stage2 = Stage2BaseballPlayerModel().fit(s2_bat, s2_pit)
-    metadata = ModelMetadata(
-        sport="baseball",
-        model_version="golden",
-        stage1_feature_columns=[],
-        stage1_feature_dtypes={},
-        schema_sha256="x",
-        min_event_date="2025-05-01",
-        max_event_date="2025-08-12",
-        total_events=5,
-        git_commit_sha="deadbeef",
-        validation_metrics={},
-    )
-    return BaseballMatchupPredictor(
-        metadata=metadata, stage1_model=stage1, stage2_model=stage2, settings=settings
-    )
-
-
 def test_golden_predict_matchup(tmp_path: Path) -> None:
     warnings.filterwarnings("ignore")
-    predictor = _predictor(tmp_path)
+    predictor = build_baseball_predictor(tmp_path)
     preds = [
         predictor.predict_matchup("LAD", "SDP", date(2025, 5, 2), include_players=True),
         predictor.predict_matchup("LAD", "SDP", date(2025, 5, 3), event_seq=2),
@@ -248,7 +215,7 @@ def test_golden_predict_matchup(tmp_path: Path) -> None:
 
 
 def test_golden_stage1_default_branches_without_optional_columns() -> None:
-    df = _generate_synthetic_directional_baseball_features(n_mlb=60, n_npb=50)
+    df = generate_synthetic_directional_baseball_features(n_mlb=60, n_npb=50)
     drop_sets = [
         ["diff_elo_pre"],
         ["diff_elo_pre", "elo_diff_pre"],

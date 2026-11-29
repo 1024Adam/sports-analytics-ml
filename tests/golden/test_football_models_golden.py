@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import dataclasses
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pytest
-from pydantic import BaseModel
 
 from sports_ml.config import get_settings
 from sports_ml.sports.football.features import (
@@ -23,22 +21,15 @@ from sports_ml.sports.football.models import (
     score_football_prediction_ledger,
     train_football_stage1_bundle,
 )
+from tests.fixtures.football.golden_helpers import (
+    build_predictor,
+    clear_ledgers,
+    plain,
+    read_ledgers,
+)
+from tests.fixtures.football.stage1_gold import synthetic_gold
+from tests.fixtures.football.synthetic import build_synthetic_silver, write_synthetic_silver
 from tests.golden.digest import digest
-from tests.sports.football.models.test_stage1_model import synthetic_gold
-from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
-
-
-def _plain(value: Any) -> Any:
-    """Expand pydantic models / dataclasses so `digest` rounds every float they hold."""
-    if isinstance(value, BaseModel):
-        return _plain(value.model_dump())
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
-    if isinstance(value, dict):
-        return {k: _plain(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_plain(v) for v in value]
-    return value
 
 
 @pytest.fixture(scope="module")
@@ -120,7 +111,7 @@ def test_fit_rejects_empty_inputs(gold: pl.DataFrame) -> None:
 
 def test_backtest_season_folds(gold: pl.DataFrame) -> None:
     result = run_football_stage1_walk_forward_backtest(gold, min_train_seasons=3, n_bootstrap=50)
-    assert digest(_plain(result)) == "f4d59c071704dbf7"
+    assert digest(plain(result)) == "f4d59c071704dbf7"
 
 
 def test_backtest_week_blocks_and_identity_calibration(gold: pl.DataFrame) -> None:
@@ -135,7 +126,7 @@ def test_backtest_week_blocks_and_identity_calibration(gold: pl.DataFrame) -> No
     guarded = run_football_stage1_walk_forward_backtest(
         gold, min_train_seasons=4, min_calibration_samples=100_000, n_bootstrap=10
     )
-    assert digest([_plain(blocks), _plain(guarded)]) == "1a0fb3a033f71610"
+    assert digest([plain(blocks), plain(guarded)]) == "1a0fb3a033f71610"
 
 
 def test_backtest_requires_enough_seasons(gold: pl.DataFrame) -> None:
@@ -162,42 +153,17 @@ def seeded_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
-def _predictor(root: Path) -> FootballMatchupPredictor:
-    settings = get_settings(root_dir=root)
-    as_of = datetime(2030, 1, 1, tzinfo=UTC)
-    return FootballMatchupPredictor.from_artifacts(
-        settings.paths.artifacts_dir / "football" / "latest",
-        settings=settings,
-        as_of_time_utc=as_of,
-    )
-
-
-def _ledgers(root: Path) -> list[pl.DataFrame | None]:
-    pred_dir = get_settings(root_dir=root).paths.predictions_dir
-    out: list[pl.DataFrame | None] = []
-    for name in ("football_predictions.parquet", "football_player_predictions.parquet"):
-        path = pred_dir / name
-        out.append(pl.read_parquet(path).drop("predicted_at_utc") if path.exists() else None)
-    return out
-
-
-def _clear_ledgers(root: Path) -> None:
-    pred_dir = get_settings(root_dir=root).paths.predictions_dir
-    for name in ("football_predictions.parquet", "football_player_predictions.parquet"):
-        (pred_dir / name).unlink(missing_ok=True)
-
-
 def test_predictor_upcoming_week_with_players_and_ledgers(seeded_root: Path) -> None:
-    _clear_ledgers(seeded_root)
-    predictor = _predictor(seeded_root)
+    clear_ledgers(seeded_root)
+    predictor = build_predictor(seeded_root)
     upcoming = predictor.upcoming_week()
     assert upcoming is not None
     preds = predictor.predict_week(*upcoming, include_players=True)
-    assert digest([_plain(preds), _ledgers(seeded_root)]) == "6dcbf3881a6b4119"
+    assert digest([plain(preds), read_ledgers(seeded_root)]) == "6dcbf3881a6b4119"
 
 
 def test_predictor_entry_points_without_ledger(seeded_root: Path) -> None:
-    predictor = _predictor(seeded_root)
+    predictor = build_predictor(seeded_root)
     upcoming = predictor.upcoming_week()
     assert upcoming is not None
     matchup = predictor.predict_matchup(
@@ -211,12 +177,12 @@ def test_predictor_entry_points_without_ledger(seeded_root: Path) -> None:
     no_stage2 = predictor.predict_week(
         upcoming[0], upcoming[1], include_players=True, persist_ledger=False
     )
-    assert digest(_plain([matchup, nxt, day, no_stage2])) == "e3f88debba058c54"
+    assert digest(plain([matchup, nxt, day, no_stage2])) == "e3f88debba058c54"
 
 
 def test_predictor_retrospective_prediction_and_ledger_scoring(seeded_root: Path) -> None:
-    _clear_ledgers(seeded_root)
-    predictor = _predictor(seeded_root)
+    clear_ledgers(seeded_root)
+    predictor = build_predictor(seeded_root)
     done = predictor._load_silver().games.filter(pl.col("game_state") == "FINAL")
     rows = done.sort("start_time_utc").tail(3).to_dicts()
     preds = [
@@ -230,7 +196,7 @@ def test_predictor_retrospective_prediction_and_ledger_scoring(seeded_root: Path
         for r in rows
     ]
     score = score_football_prediction_ledger(get_settings(root_dir=seeded_root))
-    assert digest([_plain(preds), _plain(score), _ledgers(seeded_root)]) == "5f0ae719abda683e"
+    assert digest([plain(preds), plain(score), read_ledgers(seeded_root)]) == "5f0ae719abda683e"
 
 
 def test_predictor_with_resolver_start_offset(seeded_root: Path) -> None:
@@ -243,4 +209,4 @@ def test_predictor_with_resolver_start_offset(seeded_root: Path) -> None:
     upcoming = predictor.upcoming_week()
     assert upcoming is not None
     preds = predictor.predict_week(*upcoming, include_players=True, persist_ledger=False)
-    assert digest(_plain(preds)) == "0e00ec4b66da1e1f"
+    assert digest(plain(preds)) == "0e00ec4b66da1e1f"

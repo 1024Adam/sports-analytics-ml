@@ -20,7 +20,7 @@ Always separate **sport-agnostic core infrastructure** from **sport-specific plu
   - **Dynamic Rating Engines (`core/features/ratings.py`)**: Pairwise Elo / Glicko-2 (with home-field advantage, starter-unit adjustment hooks, MOV scaling, and off-season mean regression) plus extensible multi-entrant field skill ratings.
   - **Schedule & Venue Context (`core/features/schedule.py`)**: Rest days, back-to-backs, doubleheader turnarounds, $k$-in-$m$ density, travel distance/time zones, and venue/park/course modifier hooks.
   - **Walk-Forward Validation & Calibration (`core/modeling/validation.py`, `core/modeling/calibration.py`, `core/modeling/evaluation.py`)**: Time-series splitters, binary & group-softmax probability calibration (Platt / isotonic), and evaluation metrics (**Log Loss**, **Brier Score**, calibration curves, Poisson deviance / MAE).
-- **Sport Adapters (`src/sports_ml/sports/<sport>/`, starting with `hockey/`)**:
+- **Sport Adapters (`src/sports_ml/sports/<sport>/`: `hockey/`, `soccer/`, `baseball/`, `football/`)**: each sport implements the `SportPlugin` protocol (`sports/plugin.py`) in `plugin.py` and is registered in `sports/registry.py`; the CLI (`src/sports_ml/cli/commands/`) only parses options and dispatches via `get_plugin(sport)`, so a new sport needs no CLI edits.
   - Data ingestion & caching (e.g., NHL Web API, MoneyPuck historical CSVs).
   - Sport-specific pre-game features:
     - **Team process metrics**: Rolling 5v5 Expected Goals share ($xGF\%$), Corsi/Fenwick ($CF\%$, $FF\%$), high-danger chances, PDO (shooting % + save % for regression detection), and Special Teams efficiency (PP% vs. PK%).

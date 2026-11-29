@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -19,87 +18,12 @@ from sports_ml.sports.hockey.models.stage2_player import (
     Stage2PlayerProjectionModel,
     reconcile_skater_team_goals,
 )
-
-
-def _synthetic_stage2_skater_df(n_games: int = 20) -> pl.DataFrame:
-    """Create a deterministic multi-game Stage 2 skater feature & target dataset."""
-    rng = np.random.default_rng(RANDOM_SEED)
-    base_time = datetime(2024, 10, 1, 23, 0, tzinfo=UTC)
-
-    players = [
-        (8477956, "David Pastrnak", "BOS", "F", 16.5, 3.8, 10.5, 1.5, 1.8),
-        (8473419, "Brad Marchand", "BOS", "F", 15.0, 3.0, 7.5, 0.9, 1.4),
-        (8479325, "Charlie McAvoy", "BOS", "D", 20.0, 2.5, 5.5, 0.35, 1.2),
-        (8479318, "Auston Matthews", "TOR", "F", 17.0, 4.0, 11.5, 1.7, 1.4),
-        (8478483, "Mitch Marner", "TOR", "F", 16.5, 3.5, 6.8, 0.8, 2.0),
-        (8476853, "Morgan Rielly", "TOR", "D", 19.5, 2.5, 5.2, 0.30, 1.3),
-    ]
-
-    rows = []
-    for g_idx in range(n_games):
-        gid = 2024020100 + g_idx
-        ts = base_time + timedelta(days=g_idx * 2)
-        gdate = date(2024, 10, 1) + timedelta(days=g_idx * 2)
-        for pid, pname, team, pos, ev_toi, pp_toi, sog_60, g_60, a_60 in players:
-            opp = "TOR" if team == "BOS" else "BOS"
-            tot_toi = ev_toi + pp_toi
-            opp_gsax = float(rng.uniform(-0.8, 0.8))
-            s1_lambda = float(rng.uniform(2.5, 3.8))
-
-            sog = max(0, int(round(sog_60 * (tot_toi / 60.0) + rng.normal(0.0, 0.6))))
-            goals = 1 if float(rng.uniform(0.0, 1.0)) < (g_60 * tot_toi / 60.0) else 0
-            assists = 1 if float(rng.uniform(0.0, 1.0)) < (a_60 * tot_toi / 60.0) else 0
-
-            rows.append(
-                {
-                    "game_id": gid,
-                    "event_id": gid,
-                    "event_seq": 1,
-                    "game_date": gdate,
-                    "start_time_utc": ts,
-                    "season": 20242025,
-                    "player_id": pid,
-                    "player_name": pname,
-                    "team": team,
-                    "opponent": opp,
-                    "position_group": pos,
-                    "is_home": team == "BOS",
-                    "rolling_toi_ev_min": ev_toi,
-                    "rolling_toi_pp_min": pp_toi,
-                    "rolling_toi_total_min": tot_toi,
-                    "rolling_shifts_per_game": tot_toi * 1.25,
-                    "team_injury_vacated_toi_f_or_d": 0.0,
-                    "rolling_sog_per_60": sog_60,
-                    "rolling_icf_per_60": sog_60 * 1.8,
-                    "rolling_ixg_per_60": g_60 * 0.95,
-                    "rolling_goals_per_60": g_60,
-                    "rolling_assists_per_60": a_60,
-                    "rolling_points_per_60": g_60 + a_60,
-                    "career_shooting_pct_shrunk": 0.13 if pos == "F" else 0.055,
-                    "opp_xga_per_60_5v5": 2.55,
-                    "opp_sa_per_60_5v5": 30.0,
-                    "opp_pk_xga_per_60": 7.5,
-                    "opp_penalties_taken_per_60": 3.0,
-                    "opp_goalie_gsax_per_60_shrunk": opp_gsax,
-                    "stage1_team_win_prob": 0.55 if team == "BOS" else 0.45,
-                    "stage1_expected_team_goals": s1_lambda,
-                    "team_rest_days": 2,
-                    "is_b2b": False,
-                    "toi_ev_min": ev_toi,
-                    "toi_pp_min": pp_toi,
-                    "toi_total_min": tot_toi,
-                    "sog": sog,
-                    "goals": goals,
-                    "assists": assists,
-                    "points": goals + assists,
-                }
-            )
-    return pl.DataFrame(rows)
+from tests.fixtures.hockey import populate_raw_fixture_lakehouse, synthetic_stage2_skater_df
 
 
 def test_stage2_non_negativity_and_probability_bounds() -> None:
     """Verify all predicted counts/TOI are >= 0 and milestone probabilities lie in [0, 1]."""
-    df = _synthetic_stage2_skater_df(n_games=20)
+    df = synthetic_stage2_skater_df(n_games=20)
     train_df = df.filter(pl.col("game_id") < 2024020118)
     test_df = df.filter(pl.col("game_id") >= 2024020118)
 
@@ -154,7 +78,7 @@ def test_stage2_non_negativity_and_probability_bounds() -> None:
 
 def test_stage_conditioning_monotonicity_lambda_and_goalie_gsax() -> None:
     """Increasing Stage 1 expected team goals or facing a weaker goalie increases projections."""
-    df = _synthetic_stage2_skater_df(n_games=20)
+    df = synthetic_stage2_skater_df(n_games=20)
     train_df = df.filter(pl.col("game_id") < 2024020119)
     base_matchup = df.filter(pl.col("game_id") == 2024020119)
 
@@ -241,194 +165,13 @@ def test_stage2_can_be_toggled_off_with_zero_overhead() -> None:
         reconcile_skater_team_goals(pl.DataFrame({"a": [1]}), gamma=1.5)
 
 
-def _populate_raw_fixture_lakehouse(root_dir: Path) -> None:
-    """Write deterministic raw NHL API JSONs and MoneyPuck CSVs into `root_dir/data/raw/`."""
-    sched_dir = root_dir / "data" / "raw" / "nhl_api" / "schedules"
-    box_dir = root_dir / "data" / "raw" / "nhl_api" / "boxscores"
-    mp_dir = root_dir / "data" / "raw" / "moneypuck"
-    sched_dir.mkdir(parents=True, exist_ok=True)
-    box_dir.mkdir(parents=True, exist_ok=True)
-    mp_dir.mkdir(parents=True, exist_ok=True)
-
-    game_Week = []
-    for idx in range(6):
-        gid = 2024020001 + idx
-        d_str = f"2024-10-{10 + idx * 2:02d}"
-        home_t = "BOS" if idx % 2 == 0 else "TOR"
-        away_t = "TOR" if idx % 2 == 0 else "BOS"
-        h_score = 4 if idx % 2 == 0 else 2
-        a_score = 2 if idx % 2 == 0 else 3
-        game_Week.append(
-            {
-                "date": d_str,
-                "games": [
-                    {
-                        "id": gid,
-                        "season": 20242025,
-                        "gameType": 2,
-                        "startTimeUTC": f"{d_str}T23:00:00Z",
-                        "gameState": "FINAL",
-                        "homeTeam": {"abbrev": home_t, "score": h_score},
-                        "awayTeam": {"abbrev": away_t, "score": a_score},
-                        "gameOutcome": {"lastPeriodType": "REG"},
-                    }
-                ],
-            }
-        )
-
-        box_payload = {
-            "id": gid,
-            "season": 20242025,
-            "gameDate": d_str,
-            "startTimeUTC": f"{d_str}T23:00:00Z",
-            "gameState": "FINAL",
-            "gameOutcome": {"lastPeriodType": "REG"},
-            "homeTeam": {"abbrev": home_t, "score": h_score, "sog": 32},
-            "awayTeam": {"abbrev": away_t, "score": a_score, "sog": 27},
-            "playerByGameStats": {
-                "homeTeam": {
-                    "forwards": [
-                        {
-                            "playerId": 8477956 if home_t == "BOS" else 8479318,
-                            "name": {"default": "Star Forward H"},
-                            "toi": "20:00",
-                            "powerPlayToi": "03:30",
-                            "shorthandedToi": "00:00",
-                            "goals": 2,
-                            "assists": 1,
-                            "points": 3,
-                            "sog": 5,
-                            "powerPlayGoals": 1,
-                            "blockedShots": 1,
-                            "pim": 0,
-                        }
-                    ],
-                    "defense": [
-                        {
-                            "playerId": 8479325 if home_t == "BOS" else 8476853,
-                            "name": {"default": "Top Defense H"},
-                            "toi": "23:30",
-                            "powerPlayToi": "02:30",
-                            "shorthandedToi": "02:00",
-                            "goals": 0,
-                            "assists": 1,
-                            "points": 1,
-                            "sog": 3,
-                            "powerPlayGoals": 0,
-                            "blockedShots": 2,
-                            "pim": 2,
-                        }
-                    ],
-                    "goalies": [
-                        {
-                            "playerId": 8480280 if home_t == "BOS" else 8479361,
-                            "name": {"default": "Starter H"},
-                            "starter": True,
-                            "toi": "60:00",
-                            "shotsAgainst": 27,
-                            "saves": 25,
-                            "goalsAgainst": a_score,
-                        }
-                    ],
-                },
-                "awayTeam": {
-                    "forwards": [
-                        {
-                            "playerId": 8479318 if away_t == "TOR" else 8477956,
-                            "name": {"default": "Star Forward A"},
-                            "toi": "20:30",
-                            "powerPlayToi": "03:30",
-                            "shorthandedToi": "00:00",
-                            "goals": 1,
-                            "assists": 1,
-                            "points": 2,
-                            "sog": 4,
-                            "powerPlayGoals": 0,
-                            "blockedShots": 1,
-                            "pim": 0,
-                        }
-                    ],
-                    "defense": [
-                        {
-                            "playerId": 8476853 if away_t == "TOR" else 8479325,
-                            "name": {"default": "Top Defense A"},
-                            "toi": "23:00",
-                            "powerPlayToi": "02:00",
-                            "shorthandedToi": "02:00",
-                            "goals": 0,
-                            "assists": 1,
-                            "points": 1,
-                            "sog": 2,
-                            "powerPlayGoals": 0,
-                            "blockedShots": 2,
-                            "pim": 0,
-                        }
-                    ],
-                    "goalies": [
-                        {
-                            "playerId": 8479361 if away_t == "TOR" else 8480280,
-                            "name": {"default": "Starter A"},
-                            "starter": True,
-                            "toi": "60:00",
-                            "shotsAgainst": 32,
-                            "saves": 28,
-                            "goalsAgainst": h_score,
-                        }
-                    ],
-                },
-            },
-        }
-        (box_dir / f"{gid}.json").write_text(json.dumps(box_payload), encoding="utf-8")
-
-    (sched_dir / "schedule_2024-10-10.json").write_text(
-        json.dumps({"gameWeek": game_Week}), encoding="utf-8"
-    )
-
-    # Also add upcoming FUT club schedule games for COL and BOS
-    club_col_games = [
-        {
-            "id": 2024020010,
-            "season": 20242025,
-            "gameType": 2,
-            "gameDate": "2024-10-22",
-            "startTimeUTC": "2024-10-22T23:00:00Z",
-            "gameState": "FUT",
-            "homeTeam": {"abbrev": "COL"},
-            "awayTeam": {"abbrev": "BOS"},
-        },
-        {
-            "id": 2024020011,
-            "season": 20242025,
-            "gameType": 2,
-            "gameDate": "2024-10-24",
-            "startTimeUTC": "2024-10-24T23:00:00Z",
-            "gameState": "FUT",
-            "homeTeam": {"abbrev": "TOR"},
-            "awayTeam": {"abbrev": "COL"},
-        },
-        {
-            "id": 2024020012,
-            "season": 20242025,
-            "gameType": 2,
-            "gameDate": "2024-10-26",
-            "startTimeUTC": "2024-10-26T23:00:00Z",
-            "gameState": "FUT",
-            "homeTeam": {"abbrev": "COL"},
-            "awayTeam": {"abbrev": "TOR"},
-        },
-    ]
-    (sched_dir / "club_COL_20242025.json").write_text(
-        json.dumps({"games": club_col_games}), encoding="utf-8"
-    )
-
-
 def test_end_to_end_cli_and_predictor_pipeline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify full CLI workflow: ingest -> features -> train -> backtest -> predict -> score."""
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
-    _populate_raw_fixture_lakehouse(tmp_path)
+    populate_raw_fixture_lakehouse(tmp_path)
 
     runner = CliRunner()
 

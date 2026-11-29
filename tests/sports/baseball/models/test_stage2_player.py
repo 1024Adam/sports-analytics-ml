@@ -13,14 +13,12 @@ from sports_ml.sports.baseball.features import (
 from sports_ml.sports.baseball.models import (
     Stage2BaseballPlayerModel,
 )
-from tests.sports.baseball.features.test_baseball_features import (
-    _build_synthetic_baseball_silver_tables,
-)
+from tests.fixtures.baseball import build_synthetic_baseball_silver_tables
 
 
 def test_stage2_pitcher_and_batter_bounds_and_slot_monotonicity() -> None:
     """Verify non-negativity, probability bounds, and Batting Order Slot 1 > Slot 9 PA."""
-    games_df, team_df, pitcher_df, batter_df = _build_synthetic_baseball_silver_tables()
+    games_df, team_df, pitcher_df, batter_df = build_synthetic_baseball_silver_tables()
     s1_df = build_baseball_stage1_game_features(games_df, team_df, pitcher_df, batter_df)
     s2_bat = build_baseball_stage2_batter_features(games_df, batter_df, s1_df)
     s2_pit = build_baseball_stage2_pitcher_features(games_df, pitcher_df, s1_df)
@@ -76,7 +74,7 @@ def test_stage2_pitcher_and_batter_bounds_and_slot_monotonicity() -> None:
 
 def test_stage_conditioning_park_factor_and_strikeout_monotonicity() -> None:
     """Verify Stage 1 expected runs, park factor, and SP K% shift Stage 2 monotonically."""
-    games_df, team_df, pitcher_df, batter_df = _build_synthetic_baseball_silver_tables()
+    games_df, team_df, pitcher_df, batter_df = build_synthetic_baseball_silver_tables()
     s1_df = build_baseball_stage1_game_features(games_df, team_df, pitcher_df, batter_df)
     s2_bat = build_baseball_stage2_batter_features(games_df, batter_df, s1_df)
     s2_pit = build_baseball_stage2_pitcher_features(games_df, pitcher_df, s1_df)

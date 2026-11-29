@@ -17,8 +17,8 @@ from sports_ml.sports.hockey.models.predictor import (
     score_prediction_ledger,
 )
 from sports_ml.sports.hockey.service import run_hockey_ingestion, train_hockey
+from tests.fixtures.hockey import populate_raw_fixture_lakehouse
 from tests.golden.digest import digest
-from tests.sports.hockey.models.test_stage2_player import _populate_raw_fixture_lakehouse
 
 
 def _dump(pred: MatchupPrediction) -> str:
@@ -35,7 +35,7 @@ def _prepare_predictor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[HockeyMatchupPredictor, Settings]:
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
-    _populate_raw_fixture_lakehouse(tmp_path)
+    populate_raw_fixture_lakehouse(tmp_path)
     settings = get_settings(root_dir=tmp_path)
     run_hockey_ingestion(settings, offline=True)
     train_hockey(

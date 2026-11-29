@@ -33,13 +33,13 @@ from sports_ml.sports.football.ingestion import (
 )
 from sports_ml.sports.football.ingestion.reconciler import build_team_game_logs
 from sports_ml.sports.football.models import Stage1FootballGameModel, Stage2FootballPlayerModel
-from tests.sports.football.synthetic import (
+from tests.fixtures.football.synthetic import (
     SyntheticSilver,
     build_synthetic_player_logs,
     build_synthetic_silver,
     player_ids,
 )
-from tests.sports.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
+from tests.fixtures.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
 
 SEASONS = (2014, 2015, 2016, 2017)
 

@@ -12,12 +12,12 @@ from sports_ml.sports.hockey.ingestion.pbp_shots import (
     parse_moneypuck_shots_csv,
     parse_nhl_pbp_payload,
 )
+from tests.fixtures.hockey import sample_boxscore_payload
 from tests.golden.digest import digest
-from tests.sports.hockey.ingestion.test_ingestion import _sample_boxscore_payload
 
 
 def _variants() -> dict[str, dict[str, Any]]:
-    base = _sample_boxscore_payload()
+    base = sample_boxscore_payload()
 
     shootout_home = copy.deepcopy(base)
     shootout_home["gameOutcome"] = {"lastPeriodType": "SO"}

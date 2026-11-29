@@ -18,20 +18,20 @@ from sports_ml.sports.football.ingestion import (
     build_snap_game_logs,
     build_team_game_logs,
 )
-from tests.golden.digest import digest
-from tests.sports.football.ingestion.test_football_ingestion import (
+from tests.fixtures.football.nflverse import (
     QB_WAS,
-    _pbp,
-    _player_stats,
-    _players,
-    _routes,
-    _schedule,
-    _snap_counts,
-    _transport,
-    _was_availability_inputs,
+    nflverse_routes,
+    nflverse_transport,
+    pbp_frame,
+    player_stats_frame,
+    players_frame,
+    schedule_frame,
+    snap_counts_frame,
+    was_availability_inputs,
 )
-from tests.sports.football.synthetic import build_synthetic_silver
-from tests.sports.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
+from tests.fixtures.football.synthetic import build_synthetic_silver
+from tests.fixtures.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
+from tests.golden.digest import digest
 
 
 def _silver_tables(rec: FootballSilverReconciler) -> dict[str, pl.DataFrame | None]:
@@ -87,16 +87,16 @@ def _modern_depth() -> pl.DataFrame:
 
 
 def test_ingest_full_season(tmp_path: Path) -> None:
-    client = NflverseClient(tmp_path / "raw", transport=_transport(_routes()))
+    client = NflverseClient(tmp_path / "raw", transport=nflverse_transport(nflverse_routes()))
     rec = FootballSilverReconciler(tmp_path / "silver")
     report = NflverseIngestor(client, rec, active_season=2026).ingest(from_year=2023, to_year=2023)
     assert digest([report.model_dump(), _silver_tables(rec)]) == "81c7e1826b6e0e00"
 
 
 def test_ingest_windowed_and_missing_assets(tmp_path: Path) -> None:
-    routes = _routes()
+    routes = nflverse_routes()
     del routes[next(u for u in routes if "player_stats" in u or "stats_player" in u)]
-    client = NflverseClient(tmp_path / "raw", transport=_transport(routes))
+    client = NflverseClient(tmp_path / "raw", transport=nflverse_transport(routes))
     rec = FootballSilverReconciler(tmp_path / "silver")
     report = NflverseIngestor(client, rec, active_season=2026).ingest(
         start_date=date(2023, 9, 10), end_date=date(2023, 9, 10)
@@ -106,15 +106,18 @@ def test_ingest_windowed_and_missing_assets(tmp_path: Path) -> None:
 
 def test_reconciler_methods_over_fixture_inputs(tmp_path: Path) -> None:
     rec = FootballSilverReconciler(tmp_path / "silver")
-    pbp = _pbp()
-    injuries, depth, weekly = _was_availability_inputs()
-    games = rec.reconcile_games(_schedule())
+    pbp = pbp_frame()
+    injuries, depth, weekly = was_availability_inputs()
+    games = rec.reconcile_games(schedule_frame())
     out = {
         "games": games,
         "team": rec.reconcile_team_game_logs(pbp),
         "qb": rec.reconcile_qb_game_logs(pbp),
         "player": rec.reconcile_player_game_logs(
-            _player_stats(), snap_counts_df=_snap_counts(), players_df=_players(), pbp_df=pbp
+            player_stats_frame(),
+            snap_counts_df=snap_counts_frame(),
+            players_df=players_frame(),
+            pbp_df=pbp,
         ),
         "snap": rec.reconcile_snap_game_logs(_full_snap_counts(), players_df=_snap_players()),
         "avail": rec.reconcile_availability(
@@ -126,18 +129,18 @@ def test_reconciler_methods_over_fixture_inputs(tmp_path: Path) -> None:
 
 
 def test_pure_builders_over_fixture_inputs() -> None:
-    games = build_games_frame(_schedule())
-    pbp = _pbp()
-    injuries, depth, weekly = _was_availability_inputs()
+    games = build_games_frame(schedule_frame())
+    pbp = pbp_frame()
+    injuries, depth, weekly = was_availability_inputs()
     out = {
         "games": games,
         "team": build_team_game_logs(pbp, games),
         "qb": build_qb_game_logs(pbp, games),
         "player": build_player_game_logs(
-            _player_stats(),
+            player_stats_frame(),
             games,
-            snap_counts_df=_snap_counts(),
-            players_df=_players(),
+            snap_counts_df=snap_counts_frame(),
+            players_df=players_frame(),
             pbp_df=pbp,
         ),
         "snap": build_snap_game_logs(_full_snap_counts(), _snap_players(), games),

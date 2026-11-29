@@ -27,9 +27,9 @@ from sports_ml.sports.football import service as football_service
 from sports_ml.sports.hockey import service as hockey_service
 from sports_ml.sports.hockey.models.predictor import HockeyMatchupPredictor, MatchupPrediction
 from sports_ml.sports.soccer import service as soccer_service
-from tests.sports.baseball.test_baseball_cli_e2e import _seed_offline_baseball_raw_cache
-from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
-from tests.sports.soccer.test_soccer_cli_e2e import _write_offline_soccer_fixtures
+from tests.fixtures.baseball import seed_offline_baseball_raw_cache
+from tests.fixtures.football.synthetic import build_synthetic_silver, write_synthetic_silver
+from tests.fixtures.soccer import write_offline_soccer_fixtures
 
 runner = CliRunner()
 
@@ -171,12 +171,12 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     )
     _write_hockey_fixture(root)
 
-    _seed_offline_baseball_raw_cache(root / "data" / "raw")
+    seed_offline_baseball_raw_cache(root / "data" / "raw")
     _invoke("ingest", "--sport", "baseball", "--league", "all", "--offline")
     _invoke("features", "build", "--sport", "baseball", "--league", "all")
     _invoke("train", "--sport", "baseball", "--league", "all")
 
-    _write_offline_soccer_fixtures(root / "data" / "raw")
+    write_offline_soccer_fixtures(root / "data" / "raw")
     _invoke("ingest", "--sport", "soccer", "--offline")
     _invoke("features", "build", "--sport", "soccer")
     _invoke("train", "--sport", "soccer")

@@ -61,7 +61,7 @@ Missing-source degradation is explicit via `has_snap_counts`, `has_ngs`, and `ha
 
 ## 3. Canonical Polars Parquet Schemas (Silver Layer)
 
-Silver tables live under `data/silver/football/`, sorted by `(start_time_utc, event_seq, game_id)`. The Python source of truth is `src/sports_ml/sports/football/constants.py` (`SILVER_FOOTBALL_*_SCHEMA`); Milestone 23 extends team/player logs with play-by-play aggregates.
+Silver tables live under `data/silver/football/`, sorted by `(start_time_utc, event_seq, game_id)`. The Python source of truth is `src/sports_ml/sports/football/constants/` (`SILVER_FOOTBALL_*_SCHEMA` in `constants/schemas.py`); Milestone 23 extends team/player logs with play-by-play aggregates.
 
 ### 3.1 `games.parquet` (1 row per game)
 | Column | Polars Type | Description |
@@ -106,7 +106,7 @@ One row per `(game_id, team, player_id, source, as_of_time_utc)` with `source` $
 
 ---
 
-## 4. Registries (`constants.py`)
+## 4. Registries (`constants/`)
 
 * **32-team registry** (`NFL_TEAMS_32`): AFC/NFC × East/North/South/West with nflverse tricodes. Aliases: `OAK→LV`, `SD→LAC`, `STL/SL/LAR→LA`, `WSH→WAS`, `JAC→JAX`, `ARZ→ARI`, `BLT→BAL`, `CLV→CLE`, `HST→HOU`, plus PFR codes and historical full names.
 * **Stadium registry** (`FOOTBALL_STADIUMS`): coordinates, IANA timezone, `roof` ∈ {`dome`, `closed_retractable`, `open_retractable`, `outdoors`} (default configuration; observed roof state is Milestone 27), `surface` ∈ {`grass`, `turf`}, `altitude_m` (Denver ≈ 1609 m), 30 active venues, relocation-era venues, Super Bowl host seasons, and neutral/international venues (London ×3, Munich, Frankfurt, Mexico City, São Paulo, Madrid, Dublin) flagged `is_neutral_site` / `is_international`. `is_neutral_game(season_type, venue_id)` is true for Super Bowls and neutral venues.
@@ -150,7 +150,7 @@ Computed per `(team, season)` from the **previous** kickoff only:
 ## 6. Temporal Boundary Rules
 1. Sort strictly by `(start_time_utc, event_seq, game_id)`; Thursday → Sunday → Monday ordering is preserved by kickoff instants.
 2. Pre-game state only: ratings are recorded before post-game updates; cadence features use the prior appearance and the scheduled kickoff of the current game.
-3. Mutating the score, overtime flag, or kickoff of any game at index `≥ t` leaves features for games `< t` bit-for-bit unchanged (covered by `tests/sports/football/test_football_schedule_and_elo.py`).
+3. Mutating the score, overtime flag, or kickoff of any game at index `≥ t` leaves features for games `< t` bit-for-bit unchanged (covered by `tests/sports/football/features/test_football_schedule_and_elo.py`).
 4. Odds, observed weather, and post-game availability are quarantined from feature tables (Milestones 23, 24, 27, 29).
 
 ---
@@ -162,7 +162,7 @@ Computed per `(team, season)` from the **previous** kickoff only:
 ### 7.1 Play-level filters (Silver `team_game_logs`)
 `f_off_*` columns aggregate only scrimmage `pass`/`run` plays with offense win probability in `[0.05, 0.95]` (garbage time removed; unknown WP excluded) and exclude QB kneels and spikes, so neither enters an EPA/play or success-rate denominator. Early downs = downs 1-2; explosive = pass >= 20 yd or run >= 10 yd. Points per drive counts drives whose first scrimmage play is inside the band (TD = 7, FG = 3, else 0). Raw red-zone drives/TD drives and fumbles are unfiltered. Defensive metrics are the opponent's offensive numerators/denominators in the same game.
 
-### 7.2 Team rolling features and cold start (`team.py`)
+### 7.2 Team rolling features and cold start (`features/team/`)
 Metrics (`epa_per_play`, `pass_epa_per_dropback`, `rush_epa_per_rush`, `success_rate`, `early_down_success_rate`, `explosive_play_rate`, `sack_rate`, `turnover_rate`, `points_per_drive`, and offense-only `penalty_yards_per_game`) exist for offense (`off_*`) and defense (`def_*`) with four variants: season-to-date (`_std`), rolling 4/8 games (`_roll4`, `_roll8`, `pregame_exposure_rate`), and EWMA (`_ewma`, alpha 0.30). All use `shift(1)` inside `[team, season]`.
 
 $$\hat r = \frac{n\,r_{\text{curr}} + k\,\pi}{n + k},\quad k = 8\ \text{games},\quad \pi = w\,r_{\text{team, prev season}} + (1-w)\,r_{\text{league, prev season}}$$
@@ -198,7 +198,7 @@ Home/away `days_rest`, `is_short_week`, `is_post_bye`, `is_post_mini_bye`, `prio
 
 Reference result on real nflverse data (2012-2024 Silver, 8 test seasons 2017-2024, `min_train_seasons=5`): log loss `0.624` vs QB-Elo `0.631` (95% CI of the difference `[-0.011, -0.001]`), plain Elo `0.635`, home prior `0.690`; ECE `0.018`; margin MAE `10.19` vs `11.22` (zero-margin baseline). Expected totals are not better than the league-mean baseline (`11.12` vs `11.07` MAE) because the Stage 1 features are mostly home-minus-away differences; level features (pace, PROE, weather) arrive in Milestones 27-28.
 
-## 9. Stage 2 Player Projections (`features/player.py`, `models/stage2_player.py`, Milestone 26)
+## 9. Stage 2 Player Projections (`features/player/`, `models/stage2_player.py`, Milestone 26)
 
 **Gold rows** (`build_football_stage2_features`, persisted by `build_and_persist_football_stage2_features` to `data/gold/football/stage2_features.parquet`): QB, RB, WR and TE (FB/HB map to RB) per `(game_id, team, player_id)`. A chronological loop emits each game's rows *before* updating decayed (0.93/game) per-player state, so game `T` features depend only on games `< T`. Completed games emit actual participants with `actual_*` labels; upcoming games emit the team's recent contributors (QB 2, RB 4, WR 5, TE 3) plus any resolver-named starter, with null labels.
 
@@ -206,7 +206,7 @@ Reference result on real nflverse data (2012-2024 Silver, 8 test seasons 2017-20
 * **Model** (`Stage2FootballPlayerModel`, a structural model rather than a GBDT): (1) team opportunity - non-negative ridge for team pass and rush attempts from expected margin, expected total, pace and pass rate, with a game-script floor so a higher expected margin always shifts volume from the pass to the run; (2) player lines = opportunity x active-weighted shares x shrunk rates x defense index; (3) `reconcile_football_stage2_projections` (`gamma = 0.5`) conserves opportunity (QB attempts sum to team pass attempts; targets and RB carries never exceed team totals; an inactive player's volume is redistributed, never created) and soft-scales yards and TDs toward Stage 1 expected-points totals; (4) `prob_anytime_td = p_active * (1 - exp(-lambda))` and zero-inflated gamma thresholds (`prob_250plus_pass_yds`, `prob_300plus_pass_yds`, `prob_2plus_pass_td`, `prob_75plus_rush_yds`, `prob_100plus_rush_yds`, `prob_5plus_rec`, `prob_75plus_rec_yds`, `prob_100plus_rec_yds`), with `prob_100plus <= prob_75plus` guaranteed.
 * **Training**: Stage 2 conditions on *in-sample* Stage 1 expected scores (a mild, documented optimism); `evaluate_football_stage2_holdout` fits on earlier seasons and scores the newest seasons against out-of-sample Stage 1 scores. Historical rows contain only players who actually played (a selection caveat the holdout MAE inherits); `route_participation` and PROE are proxies until snap/route data is wired in.
 
-## 10. Unified Predictor and CLI (`models/predictor.py`, `reporting.py`, Milestone 26)
+## 10. Unified Predictor and CLI (`models/predictor/`, `reporting.py`, `service.py`, Milestone 26)
 
 `FootballMatchupPredictor.from_artifacts(artifacts/football/latest)` exposes `predict_matchup(season, week, away, home)`, `predict_week`, `predict_date`, and `predict_team_next_games`. Gold is rebuilt from Silver with the 2-tier resolver's starter injected for not-yet-final games; Stage 2 rows for the requested games are rebuilt with the target games' realized participants withheld (so retrospective predictions never see who actually played), and each QB row's `p_active` is scaled by the resolver's `P(starts)`.
 
@@ -278,7 +278,7 @@ Season-bootstrap 95% intervals of the after-minus-before differences all include
 
 Season-bootstrap 95% intervals of the shipped-minus-before difference: log loss `-0.0002 [-0.0006, +0.0003]`, margin MAE `-0.016 [-0.047, +0.015]`, total MAE `-0.023 [-0.043, -0.003]` (a small gain in expected totals; no regression anywhere).
 
-**Stage 2** (`features/player.py`): `yprr` (receiving yards per route run, a **proxy**: routes = offensive snaps x the team's dropback share, shrunk toward `YPRR_PRIORS` with `k = 80`), `rush_yards_over_expected_per_att` (NGS rush yards over expected per carry, shrunk toward 0 with `k = 40`, RB/QB only), and `ngs_is_imputed` join the existing `air_yards_share`/`target_share`. All three are updated only after a game's rows are emitted. `Stage2FootballPlayerModel` adds `0.25 * rush_yards_over_expected_per_att` to yards per carry and scales yards per target by `1 + 0.15 * (yprr / prior - 1)` (clipped to 0.85-1.15). Holdout MAE (last three seasons with player rows) before to after: RB rush yards `21.064 -> 21.014`, WR receiving yards `23.673 -> 23.593`, all other stats unchanged. Real separation and routes charts are not available, so `separation` only appears in the experimental team columns.
+**Stage 2** (`features/player/`): `yprr` (receiving yards per route run, a **proxy**: routes = offensive snaps x the team's dropback share, shrunk toward `YPRR_PRIORS` with `k = 80`), `rush_yards_over_expected_per_att` (NGS rush yards over expected per carry, shrunk toward 0 with `k = 40`, RB/QB only), and `ngs_is_imputed` join the existing `air_yards_share`/`target_share`. All three are updated only after a game's rows are emitted. `Stage2FootballPlayerModel` adds `0.25 * rush_yards_over_expected_per_att` to yards per carry and scales yards per target by `1 + 0.15 * (yprr / prior - 1)` (clipped to 0.85-1.15). Holdout MAE (last three seasons with player rows) before to after: RB rush yards `21.064 -> 21.014`, WR receiving yards `23.673 -> 23.593`, all other stats unchanged. Real separation and routes charts are not available, so `separation` only appears in the experimental team columns.
 
 ## 13. Closing-Odds Benchmark, De-Vigging & ATS / Total Evaluation (Milestone 29)
 

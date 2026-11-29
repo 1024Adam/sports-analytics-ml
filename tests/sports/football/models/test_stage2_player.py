@@ -35,7 +35,7 @@ from sports_ml.sports.football.models.stage2_player import (
     PROJECTION_COLUMNS,
     team_context_from_stage1,
 )
-from tests.sports.football.synthetic import (
+from tests.fixtures.football.synthetic import (
     SyntheticSilver,
     build_synthetic_player_logs,
     build_synthetic_silver,

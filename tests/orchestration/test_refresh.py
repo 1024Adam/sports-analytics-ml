@@ -31,7 +31,7 @@ from sports_ml.sports.hockey import service as hockey_service
 from sports_ml.sports.hockey.ingestion.odds import NHLOddsIngestor
 from sports_ml.sports.registry import get_plugin
 from sports_ml.sports.soccer import service as soccer_service
-from tests.sports.hockey.ingestion.test_ingestion import _sample_boxscore_payload
+from tests.fixtures.hockey import sample_boxscore_payload
 
 runner = CliRunner()
 
@@ -259,7 +259,7 @@ class _FakeNHL:
         self.boxscore_calls.append(gid)
         if gid in self.fail_boxscores:
             raise httpx.ReadTimeout("slow")
-        payload = _sample_boxscore_payload(gid)
+        payload = sample_boxscore_payload(gid)
         write_cached_json(self.cache_dir / "boxscores" / f"{gid}.json.gz", payload)
         return payload
 

@@ -34,165 +34,7 @@ from sports_ml.sports.hockey.ingestion import (
     parse_schedule_payload,
     parse_toi_minutes,
 )
-
-
-def _sample_schedule_payload(game2_state: str = "FUT") -> dict[str, Any]:
-    game2: dict[str, Any] = {
-        "id": 2024020002,
-        "season": 20242025,
-        "gameType": 2,
-        "startTimeUTC": "2024-10-12T23:00:00Z",
-        "gameState": game2_state,
-        "homeTeam": {"abbrev": "S.J", "score": 3 if game2_state == "FINAL" else None},
-        "awayTeam": {"abbrev": "ARI", "score": 2 if game2_state == "FINAL" else None},
-        "gameOutcome": {"lastPeriodType": "SO"} if game2_state == "FINAL" else {},
-    }
-    return {
-        "gameWeek": [
-            {
-                "date": "2024-10-10",
-                "games": [
-                    {
-                        "id": 2024010001,
-                        "season": 20242025,
-                        "gameType": 1,  # Preseason -> must be excluded by default
-                        "startTimeUTC": "2024-10-05T23:00:00Z",
-                        "gameState": "FINAL",
-                        "homeTeam": {"abbrev": "BOS", "score": 3},
-                        "awayTeam": {"abbrev": "TOR", "score": 1},
-                    },
-                    {
-                        "id": 2024020001,
-                        "season": 20242025,
-                        "gameType": 2,
-                        "startTimeUTC": "2024-10-10T23:00:00Z",
-                        "gameState": "FINAL",
-                        "homeTeam": {"abbrev": "BOS", "score": 4},
-                        "awayTeam": {"abbrev": "TOR", "score": 2},
-                        "gameOutcome": {"lastPeriodType": "REG"},
-                    },
-                ],
-            },
-            {
-                "date": "2024-10-12",
-                "games": [game2],
-            },
-        ]
-    }
-
-
-def _sample_boxscore_payload(game_id: int = 2024020001) -> dict[str, Any]:
-    return {
-        "id": game_id,
-        "season": 20242025,
-        "gameDate": "2024-10-10",
-        "startTimeUTC": "2024-10-10T23:00:00Z",
-        "gameState": "FINAL",
-        "gameOutcome": {"lastPeriodType": "REG"},
-        "homeTeam": {"abbrev": "BOS", "score": 4, "sog": 32},
-        "awayTeam": {"abbrev": "TOR", "score": 2, "sog": 28},
-        "playerByGameStats": {
-            "homeTeam": {
-                "forwards": [
-                    {
-                        "playerId": 8477956,
-                        "name": {"default": "David Pastrnak"},
-                        "toi": "19:30",
-                        "powerPlayToi": "03:30",
-                        "shorthandedToi": "00:00",
-                        "goals": 2,
-                        "assists": 1,
-                        "points": 3,
-                        "sog": 6,
-                        "powerPlayGoals": 1,
-                        "blockedShots": 1,
-                        "pim": 2,
-                    }
-                ],
-                "defense": [
-                    {
-                        "playerId": 8479325,
-                        "name": {"default": "Charlie McAvoy"},
-                        "toi": "24:15",
-                        "powerPlayToi": "02:15",
-                        "shorthandedToi": "03:00",
-                        "goals": 0,
-                        "assists": 2,
-                        "points": 2,
-                        "sog": 3,
-                        "powerPlayGoals": 0,
-                        "blockedShots": 3,
-                        "pim": 0,
-                    }
-                ],
-                "goalies": [
-                    {
-                        "playerId": 8480280,
-                        "name": {"default": "Jeremy Swayman"},
-                        "starter": True,
-                        "toi": "60:00",
-                        "shotsAgainst": 28,
-                        "saves": 26,
-                        "goalsAgainst": 2,
-                    },
-                    {
-                        "playerId": 8476914,
-                        "name": {"default": "Joonas Korpisalo"},
-                        "starter": False,
-                        "toi": "00:00",
-                        "shotsAgainst": 0,
-                        "saves": 0,
-                        "goalsAgainst": 0,
-                    },
-                ],
-            },
-            "awayTeam": {
-                "forwards": [
-                    {
-                        "playerId": 8479318,
-                        "name": {"default": "Auston Matthews"},
-                        "toi": "21:00",
-                        "powerPlayToi": "04:00",
-                        "shorthandedToi": "00:30",
-                        "goals": 1,
-                        "assists": 0,
-                        "points": 1,
-                        "sog": 5,
-                        "powerPlayGoals": 0,
-                        "blockedShots": 1,
-                        "pim": 0,
-                    }
-                ],
-                "defense": [
-                    {
-                        "playerId": 8476853,
-                        "name": {"default": "Morgan Rielly"},
-                        "toi": "23:00",
-                        "powerPlayToi": "03:00",
-                        "shorthandedToi": "01:30",
-                        "goals": 0,
-                        "assists": 1,
-                        "points": 1,
-                        "sog": 2,
-                        "powerPlayGoals": 0,
-                        "blockedShots": 2,
-                        "pim": 0,
-                    }
-                ],
-                "goalies": [
-                    {
-                        "playerId": 8479361,
-                        "name": {"default": "Joseph Woll"},
-                        "starter": True,
-                        "toi": "58:45",
-                        "shotsAgainst": 32,
-                        "saves": 28,
-                        "goalsAgainst": 4,
-                    }
-                ],
-            },
-        },
-    }
+from tests.fixtures.hockey import sample_boxscore_payload, sample_schedule_payload
 
 
 def _sample_roster_payload() -> dict[str, Any]:
@@ -274,7 +116,7 @@ def test_toi_parsing_and_season_derivation() -> None:
 def test_schedule_and_boxscore_parsing_and_shootout_reg_goals() -> None:
     """Verify preseason exclusion, shootout reg_goals subtraction, and schema adherence."""
     # First parse with game 2 as FUT, then as FINAL (SO 3-2)
-    sched_fut = parse_schedule_payload(_sample_schedule_payload(game2_state="FUT"))
+    sched_fut = parse_schedule_payload(sample_schedule_payload(game2_state="FUT"))
     assert sched_fut.height == 2  # Preseason game 2024010001 excluded
     assert dict(sched_fut.schema) == SILVER_GAMES_SCHEMA
 
@@ -285,7 +127,7 @@ def test_schedule_and_boxscore_parsing_and_shootout_reg_goals() -> None:
     assert row_fut["home_goals"] is None
     assert row_fut["home_win"] is None
 
-    sched_final = parse_schedule_payload(_sample_schedule_payload(game2_state="FINAL"))
+    sched_final = parse_schedule_payload(sample_schedule_payload(game2_state="FINAL"))
     row_final = sched_final.filter(pl.col("game_id") == 2024020002).row(0, named=True)
     assert row_final["game_state"] == "FINAL"
     assert row_final["finish_period_type"] == "SO"
@@ -296,7 +138,7 @@ def test_schedule_and_boxscore_parsing_and_shootout_reg_goals() -> None:
     assert row_final["away_reg_goals"] == 2
     assert row_final["home_win"] == 1
 
-    team_df, skater_df, goalie_df = parse_boxscore_payload(_sample_boxscore_payload())
+    team_df, skater_df, goalie_df = parse_boxscore_payload(sample_boxscore_payload())
     assert dict(team_df.schema) == SILVER_TEAM_GAME_LOGS_SCHEMA
     assert dict(skater_df.schema) == SILVER_SKATER_GAME_LOGS_SCHEMA
     assert dict(goalie_df.schema) == SILVER_GOALIE_GAME_LOGS_SCHEMA
@@ -316,11 +158,11 @@ def test_nhl_api_client_caching_and_deprecated_url_guard(tmp_path: Path) -> None
         path = request.url.path
         if "boxscore" in path:
             call_counts["boxscore"] += 1
-            return httpx.Response(200, json=_sample_boxscore_payload(2024020001))
+            return httpx.Response(200, json=sample_boxscore_payload(2024020001))
         if "schedule" in path:
             call_counts["schedule"] += 1
             state = "FUT" if call_counts["schedule"] == 1 else "FINAL"
-            return httpx.Response(200, json=_sample_schedule_payload(game2_state=state))
+            return httpx.Response(200, json=sample_schedule_payload(game2_state=state))
         if "roster" in path:
             return httpx.Response(200, json=_sample_roster_payload())
         return httpx.Response(404)
@@ -385,20 +227,20 @@ def test_moneypuck_csv_parsing_and_silver_reconciliation(tmp_path: Path) -> None
 
     # 1. Reconcile games with game 2024020002 initially FUT, then upserted as FINAL
     games_v1 = reconciler.reconcile_games(
-        parse_schedule_payload(_sample_schedule_payload(game2_state="FUT"))
+        parse_schedule_payload(sample_schedule_payload(game2_state="FUT"))
     )
     assert games_v1.filter(pl.col("game_id") == 2024020002)["game_state"][0] == "FUT"
 
     games_v2 = reconciler.reconcile_games(
-        parse_schedule_payload(_sample_schedule_payload(game2_state="FINAL"))
+        parse_schedule_payload(sample_schedule_payload(game2_state="FINAL"))
     )
     assert games_v2.height == 2
     assert games_v2["game_id"].n_unique() == 2
     assert games_v2.filter(pl.col("game_id") == 2024020002)["game_state"][0] == "FINAL"
 
     # 2. Reconcile Game 1 (with MoneyPuck) and Game 2 (MoneyPuck lags -> graceful fallback)
-    t1, s1, g1 = parse_boxscore_payload(_sample_boxscore_payload(2024020001))
-    t2, s2, g2 = parse_boxscore_payload(_sample_boxscore_payload(2024020002))
+    t1, s1, g1 = parse_boxscore_payload(sample_boxscore_payload(2024020001))
+    t2, s2, g2 = parse_boxscore_payload(sample_boxscore_payload(2024020002))
 
     team_logs = reconciler.reconcile_team_game_logs(
         pl.concat([t1, t2]), moneypuck_teams_df=mp_teams_df
@@ -442,7 +284,7 @@ def test_two_tier_pregame_lineup_goalie_and_injury_resolver() -> None:
     tier1_res = resolver.resolve_team_lineup(
         "BOS",
         roster_df,
-        boxscore_payload=_sample_boxscore_payload(),
+        boxscore_payload=sample_boxscore_payload(),
     )
     assert tier1_res.goalie_status == "CONFIRMED_NHL_OFFICIAL"
     assert tier1_res.starting_goalie_id == 8480280
@@ -467,7 +309,7 @@ def test_two_tier_pregame_lineup_goalie_and_injury_resolver() -> None:
     assert tier2_res.active_skater_ids == [8477956, 8479325]
 
     # Fallback Heuristic: B2B switches from last night's primary starter to backup
-    _, _, g_logs = parse_boxscore_payload(_sample_boxscore_payload())
+    _, _, g_logs = parse_boxscore_payload(sample_boxscore_payload())
     fallback_res = resolver.resolve_team_lineup(
         "BOS",
         roster_df,
@@ -573,7 +415,7 @@ def test_data_source_health_probes_success_and_failure(tmp_path: Path) -> None:
 
     def _healthy_nhl(req: httpx.Request) -> httpx.Response:
         if "schedule" in req.url.path:
-            return httpx.Response(200, json=_sample_schedule_payload())
+            return httpx.Response(200, json=sample_schedule_payload())
         if "roster" in req.url.path:
             return httpx.Response(200, json=_sample_roster_payload())
         return httpx.Response(404)
@@ -690,9 +532,9 @@ def test_moneypuck_shared_teams_all_cache_and_gzip_storage(tmp_path: Path) -> No
         transport=httpx.MockTransport(
             lambda req: httpx.Response(
                 200,
-                json=_sample_boxscore_payload(2024020001)
+                json=sample_boxscore_payload(2024020001)
                 if "boxscore" in req.url.path
-                else _sample_schedule_payload(game2_state="FINAL"),
+                else sample_schedule_payload(game2_state="FINAL"),
             )
         ),
     )

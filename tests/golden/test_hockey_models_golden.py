@@ -9,9 +9,8 @@ from sports_ml.sports.hockey.models.stage1_game import (
     run_stage1_walk_forward_backtest,
 )
 from sports_ml.sports.hockey.models.stage2_player import Stage2PlayerProjectionModel
+from tests.fixtures.hockey import synthetic_directional_stage1_df, synthetic_stage2_skater_df
 from tests.golden.digest import digest
-from tests.sports.hockey.models.test_stage1_model import _synthetic_directional_stage1_df
-from tests.sports.hockey.models.test_stage2_player import _synthetic_stage2_skater_df
 
 
 def _with_market(df: pl.DataFrame, *, prob: bool, odds: bool) -> pl.DataFrame:
@@ -28,7 +27,7 @@ def _with_market(df: pl.DataFrame, *, prob: bool, odds: bool) -> pl.DataFrame:
 
 
 def _stage1_fit_results() -> dict[str, str]:
-    df = _synthetic_directional_stage1_df(n_games=100)
+    df = synthetic_directional_stage1_df(n_games=100)
     train_df, val_df, test_df = df.slice(0, 70), df.slice(70, 15), df.slice(85, 15)
     out: dict[str, str] = {}
     for method in ("sigmoid", "isotonic"):
@@ -55,7 +54,7 @@ def _stage1_fit_results() -> dict[str, str]:
 
 
 def _stage1_backtest_results() -> dict[str, str]:
-    df = _synthetic_directional_stage1_df(n_games=120)
+    df = synthetic_directional_stage1_df(n_games=120)
     out: dict[str, str] = {}
     variants = {
         "plain": df,
@@ -74,7 +73,7 @@ def _stage1_backtest_results() -> dict[str, str]:
 
 
 def _stage2_results() -> dict[str, str]:
-    df = _synthetic_stage2_skater_df(n_games=20)
+    df = synthetic_stage2_skater_df(n_games=20)
     train_df = df.filter(pl.col("game_id") < 2024020118)
     test_df = df.filter(pl.col("game_id") >= 2024020118)
     out: dict[str, str] = {}

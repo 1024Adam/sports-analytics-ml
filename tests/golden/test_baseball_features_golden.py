@@ -14,10 +14,8 @@ from sports_ml.sports.baseball.features import (
     resolve_pitcher_prior,
 )
 from sports_ml.sports.baseball.features.team import _compute_team_history_features_for_games
+from tests.fixtures.baseball import build_synthetic_baseball_silver_tables
 from tests.golden.digest import digest
-from tests.sports.baseball.features.test_baseball_features import (
-    _build_synthetic_baseball_silver_tables,
-)
 
 
 def _pitcher_priors() -> dict[int, object]:
@@ -49,7 +47,7 @@ def _batter_priors() -> dict[int, object]:
 
 
 def test_golden_starting_pitcher_rolling() -> None:
-    _, _, pitcher_df, _ = _build_synthetic_baseball_silver_tables()
+    _, _, pitcher_df, _ = build_synthetic_baseball_silver_tables()
     results = [
         build_starting_pitcher_rolling_features(pitcher_df),
         build_starting_pitcher_rolling_features(pitcher_df, windows=(3,), shrinkage_k_bf=150.0),
@@ -63,7 +61,7 @@ def test_golden_starting_pitcher_rolling() -> None:
 
 
 def test_golden_resolve_game_starting_pitcher_features() -> None:
-    games_df, _, pitcher_df, _ = _build_synthetic_baseball_silver_tables()
+    games_df, _, pitcher_df, _ = build_synthetic_baseball_silver_tables()
     results = [
         resolve_game_starting_pitcher_features(games_df, pitcher_df),
         resolve_game_starting_pitcher_features(
@@ -79,7 +77,7 @@ def test_golden_resolve_game_starting_pitcher_features() -> None:
 
 
 def test_golden_platoon_lineup_strength() -> None:
-    games_df, _, _, batter_df = _build_synthetic_baseball_silver_tables()
+    games_df, _, _, batter_df = build_synthetic_baseball_silver_tables()
     flipped = games_df.with_columns(pl.lit("L").alias("away_sp_hand"))
     results = [
         build_platoon_lineup_strength_features(games_df, batter_df),
@@ -102,7 +100,7 @@ def test_golden_platoon_lineup_strength() -> None:
 
 
 def test_golden_bullpen_pregame() -> None:
-    games_df, team_df, pitcher_df, _ = _build_synthetic_baseball_silver_tables()
+    games_df, team_df, pitcher_df, _ = build_synthetic_baseball_silver_tables()
     results = [
         build_bullpen_pregame_features(games_df, team_df, pitcher_df),
         build_bullpen_pregame_features(games_df, team_df),
@@ -114,7 +112,7 @@ def test_golden_bullpen_pregame() -> None:
 
 
 def test_golden_team_history_features() -> None:
-    games_df, team_df, _, _ = _build_synthetic_baseball_silver_tables()
+    games_df, team_df, _, _ = build_synthetic_baseball_silver_tables()
     results = [
         _compute_team_history_features_for_games(games_df, team_df),
         _compute_team_history_features_for_games(games_df, pl.DataFrame()),
@@ -125,7 +123,7 @@ def test_golden_team_history_features() -> None:
 
 
 def test_golden_stage1_game_features() -> None:
-    games_df, team_df, pitcher_df, batter_df = _build_synthetic_baseball_silver_tables()
+    games_df, team_df, pitcher_df, batter_df = build_synthetic_baseball_silver_tables()
     flipped = games_df.with_columns(
         pl.when((pl.col("game_id") == 1003) & (pl.col("event_seq") == 1))
         .then(pl.lit("L"))

@@ -10,7 +10,7 @@
 2. **Stage 2 — Player Matchup Stat Projections (Optional)**: On-demand per-player predictions for both teams' active rosters in a matchup (Skaters: expected goals, assists, points, shots on goal, TOI, and point/goal probabilities; Goalies: expected shots against, saves, goals against, save %), conditioned on Stage 1 game environment and opponent strength.
 
 ### Core Architectural Tenets
-* **Multi-Sport Extensibility**: Sport-agnostic time-series engines (Elo/Glicko ratings, rolling/EWMA transformers, rest/travel schedule calculators, walk-forward splitters, calibration wrappers) live in `src/sports_ml/core/`. Sport-specific ingestion, domain metrics, and roster rules live in `src/sports_ml/sports/<sport>/` (starting with `hockey/`).
+* **Multi-Sport Extensibility**: Sport-agnostic time-series engines (Elo/Glicko ratings, rolling/EWMA transformers, rest/travel schedule calculators, walk-forward splitters, calibration wrappers) live in `src/sports_ml/core/`. Sport-specific ingestion, domain metrics, and roster rules live in `src/sports_ml/sports/<sport>/` (`hockey/`, `soccer/`, `baseball/`, `football/`), each exposed to the CLI through one `SportPlugin` in the plugin registry (§4.3).
 * **Zero Data Leakage by Construction**: All feature pipelines enforce a strict temporal firewall—any feature generated for game $g$ starting at timestamp $T_g$ is computed exclusively from games completed at $T < T_g$.
 * **Dual Interface (CLI + Python Package)**: Every workflow (ingestion, feature generation, training, backtesting, and matchup prediction) is exposed both as a typed Python API and via the `sports-ml` CLI.
 
@@ -114,11 +114,11 @@ When the user requests player projections (e.g., `sports-ml predict --home BOS -
 
 ## 4. Multi-Sport Plugin Contract (NHL, MLB, PGA Extensibility)
 
-To ensure adding future sports—specifically **Baseball (MLB)** and **Golf (PGA)**—requires **zero rewrites** of `src/sports_ml/core/`, the core engine is designed around two competition topologies (`head_to_head` and `multi_entrant_field`) and generalized exposure-normalized temporal primitives:
+To ensure adding sports requires **zero rewrites** of `src/sports_ml/core/` (hockey, soccer, baseball and football are implemented; **Golf (PGA)** is the planned next sport), the core engine is designed around two competition topologies (`head_to_head` and `multi_entrant_field`) and generalized exposure-normalized temporal primitives:
 
 ### 4.1 How `core/` Generalizes Across Hockey, Baseball, and Golf
 
-| Architectural Dimension | `core/` Abstraction | Hockey (`sports/hockey/`) | Baseball (`sports/baseball/` - Future) | Golf (`sports/golf/` - Future) | Football (`sports/football/`, NFL) |
+| Architectural Dimension | `core/` Abstraction | Hockey (`sports/hockey/`) | Baseball (`sports/baseball/`, MLB & NPB) | Golf (`sports/golf/` - Future) | Football (`sports/football/`, NFL) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Competition Topology** | `head_to_head` (2 sides) & `multi_entrant_field` ($N$ entrants in an `event_id`) | `head_to_head` (Home Team vs. Away Team) | `head_to_head` (Home Team vs. Away Team, incl. same-day doubleheaders) | Both `multi_entrant_field` (120–156 golfers in 4-round event) & `head_to_head` (tournament/round matchups) | `head_to_head`; one game per team per week (`event_seq = 1`), byes, playoff bracket `WC/DIV/CON/SB` |
 | **Temporal Ordering Key** | `(start_time_utc, event_seq, event_id)` (never assumes 1 game/day) | Regular season / playoff game timestamp | Handles Game 1 (`event_seq=1`) vs. Game 2 (`event_seq=2`) of MLB doubleheaders | Handles Round 1–4 (`event_seq=1..4`) sequential cut & tee-time ordering | Same key; Thursday → Sunday → Monday ordering by kickoff instant |
@@ -148,6 +148,29 @@ To ensure adding future sports—specifically **Baseball (MLB)** and **Golf (PGA
 | `core/market/` | Evaluation-only market math: `market`, `market_lines`, `odds`. | Evaluation only; market columns never feed model features. |
 | `core/data/` | Data plumbing: `cache`, `http`, `frames`, `health`. | Only the `sports`/`cli` ban applies. |
 | `core/watchlist/` | Watchlist store, `TeamResolver` registry, Silver adapters, `--today` classification. | Not imported by `core/features/` or `core/modeling/`. |
+
+### 4.3 Plugin Registry
+
+Every sport is reached through one `SportPlugin` (a `runtime_checkable` `Protocol` in `sports/plugin.py`). Its members are `slug`, `leagues`, `team_resolver`, `build_watchlist_adapter`, `normalize_league`, `ingest`, `refresh_ingest`, `sync_current_season`, `build_features`, `backtest`, `train`, `predict`, `render_predictions`, `score` and `check_sources`; `IngestRequest` / `PredictRequest` carry the parsed CLI options.
+
+* **Registry (`sports/registry.py`)**: `get_plugin(sport)` resolves `--sport` (raising `UserInputError` for an unknown sport), `register_plugin(plugin)` adds or replaces a plugin, `available_sports()` lists registered slugs, and the built-ins named in `BUILTIN_SPORTS` (`hockey`, `soccer`, `baseball`, `football`) are imported lazily from `sports/<sport>/plugin.py` (`PLUGIN`) on first lookup. The registry lives in `sports/`, not `core/`, so the `core <- sports <- cli` direction holds.
+* **CLI commands only parse options and dispatch**: each `cli/commands/*.py` module builds a request, calls `get_plugin(sport)` and delegates; there are no `if sport == ...` branches in `cli/`. Per-sport orchestration lives in `sports/<sport>/service.py` (with `ingestion_steps.py` where the steps are numerous), Rich rendering in `sports/<sport>/reporting.py`; plugins receive the injected `Console` and never import `sports_ml.cli`.
+* **Adding a sport** = a new `sports/<sport>/` package (standard root: `plugin.py`, `adapter.py`, `service.py`, `watchlist.py`, `reporting.py`, `constants`) plus one entry in `BUILTIN_SPORTS`. No CLI edits are needed.
+* **Proof**: `tests/cli/test_plugin_dispatch.py` registers a fake plugin and drives every command through the CLI with zero CLI changes.
+
+### 4.4 Dependency & Size Boundary Rules
+
+`tests/architecture/test_architecture_boundaries.py` (an AST import scan) enforces the dependency direction `core <- sports/<sport> <- cli`:
+
+1. `core/` never imports `sports` or `cli`.
+2. `core/features/` and `core/modeling/` never import `core/watchlist/`.
+3. `core/` has exactly one level of subpackages: only `contracts.py`, `errors.py`, `formatting.py` and `reporting.py` at the root, and exactly `data`, `features`, `market`, `modeling`, `watchlist` below it.
+4. `sports/` never imports `cli`.
+5. One `sports/<a>` never imports `sports/<b>`; shared code belongs in `core/`. (Shared modules directly under `sports/`, such as `registry.py` and `watchlist.py`, are not plugins.)
+6. Every sport has the standard root files `__init__.py`, `adapter.py`, `plugin.py`, `reporting.py`, `service.py`, `watchlist.py` and a `constants` module or package; the only other allowed root modules are `ingestion_steps.py`, `ids.py` and `innings.py`.
+7. No `models/`, `features/` or `ingestion/` folder of a sport has more than 9 loose modules (group families into one-level subpackages).
+
+`tests/architecture/test_code_size_limits.py` (an `ast` test with no allowlist) caps functions at **120 lines** and non-constant modules at **700 lines**; pure-data `constants` modules/packages are exempt from the module cap.
 
 ---
 
@@ -183,8 +206,14 @@ sports-analytics-ml/
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
 ├── docs/
 │   ├── architecture.md              # This system architecture blueprint
-│   ├── data-and-features.md         # Schemas, data sources & mathematical feature specs
-│   └── roadmap.md                   # Phased implementation milestones & test gates
+│   ├── roadmap.md                   # Phased implementation milestones & test gates
+│   ├── hockey-data-and-features.md  # NHL schemas, data sources & feature specs
+│   ├── soccer-data-and-features.md  # EPL schemas, data sources & feature specs
+│   ├── baseball-data-and-features.md # MLB/NPB schemas, data sources & feature specs
+│   ├── football-data-and-features.md # NFL schemas, data sources & feature specs
+│   ├── stage1-model-training.md     # Hockey Stage 1 training notes & feature importance
+│   ├── stage2-model-training.md     # Hockey Stage 2 training notes & feature importance
+│   └── refactor-plan.md             # Structure & modularity remediation plan (phases 0-7)
 ├── data/                            # Git-ignored local data lakehouse (Parquet + Gzip raw cache)
 │   ├── raw/                         # Gzip-compressed (.csv.gz, .json.gz) HTTP caches + .meta.json sidecars
 │   ├── bronze/                      # Normalized typed Parquet tables
@@ -200,13 +229,14 @@ sports-analytics-ml/
 ├── src/
 │   └── sports_ml/
 │       ├── __init__.py
-│       ├── cli/                     # Typer CLI package
+│       ├── cli/                     # Typer CLI package (parses options, dispatches via the plugin registry)
 │       │   ├── __init__.py          # Re-exports the root `sports-ml` app
 │       │   ├── app.py               # Typer app assembly: command registration only
 │       │   ├── context.py           # Shared Rich console + `UserInputError` -> usage-error mapping
-│       │   ├── commands/            # One thin module per command (`ingest|features|train|refresh|backtest|predict|score|check_sources|cache`), dispatching via `get_plugin(sport)`
-│       │   ├── watchlist.py         # `sports-ml watchlist add|remove|list` + `predict --watched` runner
-│       │   └── watchlist_render.py  # Watchlist run commands and Rich rendering
+│       │   ├── options.py           # Reusable Typer option/argument aliases (`predict` flags)
+│       │   ├── commands/            # One thin module per command: ingest, features, train, refresh, backtest, predict, score, check_sources, cache (`compact-cache`), watchlist (`watchlist add|remove|list` + `predict --watched` runner)
+│       │   └── render/
+│       │       └── watchlist.py     # Watchlist run Rich rendering
 │       ├── orchestration/
 │       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
@@ -242,64 +272,114 @@ sports-analytics-ml/
 │       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator)
 │       │       └── watchlist_today.py  # `--today` slate classification over the same adapters
 │       └── sports/
-│           ├── football/            # NFL FOOTBALL PLUGIN (Phase 6)
+│           ├── plugin.py            # `SportPlugin` protocol + `IngestRequest` / `PredictRequest`
+│           ├── registry.py          # `get_plugin` / `register_plugin` / `available_sports`; `BUILTIN_SPORTS`
+│           ├── watchlist.py         # Composes every registered plugin's team resolver / watchlist adapter
+│           │
+│           │   # Standard sport root (enforced by tests/architecture): plugin.py, adapter.py, service.py,
+│           │   # watchlist.py, reporting.py, constants[.py | /]; optional ingestion_steps.py, ids.py, innings.py
+│           ├── baseball/            # MLB & NPB BASEBALL PLUGIN
+│           │   ├── plugin.py        # BaseballPlugin: the `SportPlugin` implementation (`PLUGIN`)
+│           │   ├── adapter.py       # BaseballAdapter implementing SportAdapter
+│           │   ├── service.py       # Per-sport ingest / features / train / backtest / predict / score orchestration
+│           │   ├── ingestion_steps.py # Ingestion pipeline steps used by `service.py`
+│           │   ├── watchlist.py     # Baseball team resolver + watchlist adapter
+│           │   ├── reporting.py     # Rich renderers for predictions and reports
+│           │   ├── innings.py       # `parse_baseball_ip_to_outs` / `outs_to_true_innings`
+│           │   ├── constants/       # Data-only package: aliases, lookup, metadata, priors, schemas, teams, venues
+│           │   ├── ingestion/       # `mlb/` (api, boxscore, schedule), `npb/` (client, schedule, boxscore, micro), statcast, statcast_micro, lineups, odds, reconciler, game_outcome, health
+│           │   ├── features/        # team, pitcher, bullpen, lineup, player, translation (cross-league), elo_hooks, pipeline
+│           │   └── models/          # gold_features, matchup_row, ledger_scoring, prediction_types, negative_binomial; `predictor/` (predictor, assembly, players), `stage1/` (game, fit, backtest, targets), `stage2/` (player, reconcile)
+│           ├── football/            # NFL FOOTBALL PLUGIN
+│           │   ├── plugin.py        # FootballPlugin: the `SportPlugin` implementation (`PLUGIN`)
 │           │   ├── adapter.py       # FootballAdapter implementing SportAdapter
-│           │   ├── constants.py     # 32 teams, stadium registry, Elo/prior parameters, Silver schemas
-│           │   ├── ingestion/       # nflverse_client, lineups (2-tier QB resolver), health, reconciler, ingestor, weather (Open-Meteo forecasts), pbp_micro + ngs (micro logs), odds (closing-line archive/live snapshot)
+│           │   ├── service.py       # Per-sport orchestration (incl. the ingestion steps)
+│           │   ├── watchlist.py     # Football team resolver + watchlist adapter
+│           │   ├── reporting.py     # Rich renderers for predictions and reports
+│           │   ├── ids.py           # `gsis_id_to_int` and related ID helpers
+│           │   ├── constants/       # Data-only package: teams, stadiums, game_ids, ratings, micro, stage2_priors, schemas, metadata
+│           │   ├── ingestion/       # nflverse_client, lineups (2-tier QB resolver), health, ingestor, weather (Open-Meteo forecasts), pbp_aggregates, pbp_micro + ngs (micro logs), odds (closing-line archive/live snapshot); `reconciler/` (reconciler, games, logs, availability)
 │           │   ├── models/
-│           │   │   ├── stage1_game.py   # Calibrated win prob + expected scores, walk-forward backtest
+│           │   │   ├── stage1/          # `game.py` (calibrated win prob + expected scores, walk-forward backtest), `model.py`
 │           │   │   ├── stage2_player.py # QB/RB/WR/TE projections, opportunity-conserving reconciliation
 │           │   │   ├── market_eval.py   # Evaluation-only closing-odds benchmark, ATS/total/CLV
-│           │   │   ├── predictor.py     # FootballMatchupPredictor, ledger, QB warnings, live scoring
+│           │   │   ├── predictor/       # FootballMatchupPredictor (`predictor.py`), `ledger`, `qb` warnings, `silver`, `stage2`, `types`
 │           │   │   └── training.py      # Fingerprinted artifacts/football bundle persistence
 │           │   └── features/
 │           │       ├── elo_hooks.py        # MOV Elo driver, starting-QB & venue Elo hooks
 │           │       ├── schedule_hooks.py   # Weekly cadence, Thursday/Monday, body-clock & international travel
-│           │       ├── team.py             # Rolling/EWMA EPA, ridge SoS, luck signals, cold-start shrinkage
+│           │       ├── team/               # Rolling/EWMA EPA, ridge SoS, luck signals, cold-start shrinkage (`team.py`, `config.py`)
 │           │       ├── qb.py               # Starting-QB features, draft priors, qb_value for the Elo hook
 │           │       ├── schedule_context.py # Per-game rest/travel/round context + Elo & QB-adjusted Elo
 │           │       ├── micro.py            # Rolling PROE/pace/pressure-proxy/CPOE/red-zone micro features
 │           │       ├── environment.py      # Wind/cold/precip penalties, roof/surface/altitude interactions, env shifts
 │           │       ├── availability.py     # Position-group availability indices, empirical start probabilities
-│           │       ├── player.py           # Stage 2 player Gold rows (shares, rates, defense vs position, p_active)
+│           │       ├── player/             # Stage 2 player Gold rows (`player.py`, `row`, `state`, `columns`)
 │           │       └── pipeline.py         # Gold stage1/stage2 parquet + odds/observed-outcome firewall
-│           └── hockey/              # NHL HOCKEY PLUGIN
-│               ├── __init__.py
-│               ├── adapter.py       # HockeyAdapter implementing SportAdapter
-│               ├── constants.py     # NHL 32 teams, arena coordinates, ID mappings
-│               ├── ingestion/
-│               │   ├── nhl_api.py   # Async/cached client for api-web.nhle.com (schedule, boxscore, roster)
-│               │   ├── moneypuck.py # Downloader & parser for MoneyPuck teams/skaters/goalies CSVs
-│               │   ├── lineups.py   # 2-Tier live pre-game lineup, starting goalie & injury resolver
-│               │   ├── health.py    # Upstream connectivity & schema contract probes (`check-sources`)
-│               │   └── reconciler.py# Joins NHL API & MoneyPuck into Bronze/Silver Parquet tables
-│               ├── features/
-│               │   ├── team.py      # 5v5 xG%, Corsi, Fenwick, PDO, Special Teams rolling features
-│               │   ├── goalie.py    # Starting goalie resolver & rolling GSAx / SV% features
-│               │   ├── roster.py    # TOI-weighted active skater aggregation for Stage 1 game features
-│               │   └── player.py    # Individual skater & goalie matchup feature builder for Stage 2
-│               └── models/
-│                   ├── stage1_game.py   # Mandatory Calibrated Win Probability model pipeline
-│                   ├── stage2_player.py # Optional Skater/Goalie stat projection pipeline & reconciler
-│                   └── predictor.py     # Unified two-stage matchup inference service
+│           ├── hockey/              # NHL HOCKEY PLUGIN
+│           │   ├── __init__.py
+│           │   ├── plugin.py        # HockeyPlugin: the `SportPlugin` implementation (`PLUGIN`)
+│           │   ├── adapter.py       # HockeyAdapter implementing SportAdapter
+│           │   ├── service.py       # Per-sport ingest / features / train / backtest / predict / score orchestration
+│           │   ├── ingestion_steps.py # Ingestion pipeline steps used by `service.py`
+│           │   ├── watchlist.py     # Hockey team resolver + watchlist adapter
+│           │   ├── reporting.py     # Rich renderers for predictions and reports
+│           │   ├── constants.py     # NHL 32 teams, arena coordinates, ID mappings
+│           │   ├── ingestion/
+│           │   │   ├── nhl_api.py   # Async/cached client for api-web.nhle.com (schedule, boxscore, roster)
+│           │   │   ├── nhl_boxscore.py # Boxscore payload parser
+│           │   │   ├── moneypuck.py # Downloader & parser for MoneyPuck teams/skaters/goalies CSVs
+│           │   │   ├── pbp_shots.py # Play-by-play shot events -> micro logs
+│           │   │   ├── shifts.py    # Shift charts -> overlap / QoC / QoT
+│           │   │   ├── odds.py      # Evaluation-only closing-odds ingestion
+│           │   │   ├── lineups.py   # 2-Tier live pre-game lineup, starting goalie & injury resolver
+│           │   │   ├── health.py    # Upstream connectivity & schema contract probes (`check-sources`)
+│           │   │   └── reconciler.py# Joins NHL API & MoneyPuck into Bronze/Silver Parquet tables
+│           │   ├── features/
+│           │   │   ├── team/        # 5v5 xG%, Corsi, Fenwick, PDO, Special Teams rolling features (`team.py`, `rolling`, `priors`)
+│           │   │   ├── goalie.py    # Starting goalie resolver & rolling GSAx / SV% features
+│           │   │   ├── roster.py    # TOI-weighted active skater aggregation for Stage 1 game features
+│           │   │   ├── player.py    # Individual skater & goalie matchup feature builder for Stage 2
+│           │   │   └── pipeline.py  # Gold stage1/stage2 parquet + odds firewall
+│           │   └── models/
+│           │       ├── stage1_game.py   # Mandatory Calibrated Win Probability model pipeline
+│           │       ├── stage2_player.py # Optional Skater/Goalie stat projection pipeline & reconciler
+│           │       ├── prediction_types.py # Prediction result dataclasses
+│           │       └── predictor/       # Unified two-stage matchup inference service (`predictor.py`, `inputs`, `players`, `roster`)
+│           └── soccer/              # EPL SOCCER PLUGIN
+│               ├── plugin.py        # SoccerPlugin: the `SportPlugin` implementation (`PLUGIN`)
+│               ├── adapter.py       # SoccerAdapter implementing SportAdapter
+│               ├── service.py       # Per-sport orchestration (incl. the ingestion steps)
+│               ├── watchlist.py     # Soccer team resolver + watchlist adapter
+│               ├── reporting.py     # Rich renderers for predictions and reports
+│               ├── constants.py     # EPL teams, aliases, Silver schemas
+│               ├── ingestion/       # football_data, fpl_api, understat, shot_events, non_league_fixtures, lineups, odds, health; `reconciler/` (reconciler, team_logs)
+│               ├── features/        # `team/` (team, rolling, priors, fatigue), goalkeeper, roster, player, pipeline
+│               └── models/          # gold_features, matchup_row, ledger_scoring, player_projections, stage2_player; `predictor/` (predictor, inputs), `stage1/` (match, columns)
 └── tests/
     ├── conftest.py                  # Synthetic multi-season NHL fixtures (deterministic Polars DataFrames)
+    ├── architecture/                # `test_architecture_boundaries.py` (import/layout rules), `test_code_size_limits.py` (<= 120-line functions, <= 700-line modules)
+    ├── cli/                         # `test_plugin_dispatch.py` (fake plugin through every command), `test_watchlist_cli_e2e.py`
     ├── core/                        # Mirrors src/sports_ml/core/ subpackages
     │   ├── features/
     │   │   ├── test_temporal_leakage.py # Property tests proving future mutations never alter past features
     │   │   ├── test_ratings.py      # Elo update, HFA, OT handling & offseason regression tests
     │   │   └── test_schedule.py     # B2B, rest, travel distance & boundary tests
-    │   ├── modeling/
-    │   │   └── test_validation.py   # Walk-forward chronological split tests
-    │   ├── market/
-    │   ├── data/
-    │   └── watchlist/
+    │   ├── modeling/                # test_validation, test_predictor, test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
+    │   ├── market/                  # test_market
+    │   ├── data/                    # test_cache_compaction
+    │   ├── watchlist/               # test_watchlist
+    │   ├── test_formatting.py
+    │   └── test_shared_helpers.py
+    ├── golden/                      # Golden-digest regression tests for the Phase 5 function splits (+ `digest.py` helper)
+    ├── orchestration/               # test_refresh
     └── sports/
-        └── hockey/
-            ├── test_ingestion.py    # Schema normalization & ID reconciliation tests
-            ├── test_hockey_features.py # xG%, PDO, goalie GSAx & TOI-weighted roster tests
-            ├── test_stage1_model.py # Calibrated win probability bounds & sum-to-one tests
-            └── test_stage2_player.py# Optional player stat projection & stage-coherence tests
+        ├── baseball/ football/ hockey/ soccer/   # one folder per sport, same shape:
+        │   ├── models/              # test_stage1_model, test_stage2_player
+        │   ├── features/            # Sport feature tests (rolling, Elo, schedule, micro, ...)
+        │   ├── ingestion/           # Parser, schema normalization & ID reconciliation tests
+        │   └── test_*_cli_e2e.py, test_*odds_firewall.py, adapter/constants tests at the sport root
+        └── football/synthetic*.py   # Shared synthetic NFL fixtures
 ```
 
 ---
@@ -382,7 +462,7 @@ The watchlist is one feature split across three layers, each with a single respo
 | :--- | :--- | :--- |
 | Agnostic engine | `core/watchlist/watchlist.py`, `core/watchlist/watchlist_today.py`, `core/watchlist/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
 | Sport hooks | `sports/<sport>/watchlist.py` | The sport's `TeamResolver` and `build_watchlist_adapter(...)` over its predictor (`predict_team_next_games`, `predict_matchup`). Exposed to the CLI only through `SportPlugin.team_resolver` / `SportPlugin.build_watchlist_adapter`. |
-| Composition and UI | `sports/watchlist.py`, `cli/watchlist.py`, `cli/watchlist_render.py` | `sports/watchlist.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
+| Composition and UI | `sports/watchlist.py`, `cli/commands/watchlist.py`, `cli/render/watchlist.py` | `sports/watchlist.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
 
 A new sport therefore adds watchlist support by implementing two plugin members, with no CLI edits.
 
@@ -468,7 +548,7 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
      2. `ruff check .` (linting)
      3. `ruff format --check .` (formatting check)
      4. `mypy src tests` (static type checking)
-     5. `pytest --cov=sports_ml` (unit, schema, and anti-leakage test suite)
+     5. `pytest --cov=sports_ml --cov-fail-under=<floor>` (unit, schema, anti-leakage, golden and architecture test suite; the coverage floor is ratcheted in `ci.yml`)
 2. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
    Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources` for hockey and soccer, verifying live reachability and schema contracts without coupling PR checks to third-party uptime. Both sports are checked even if one fails; the workflow still fails for any unhealthy source. Upstream outages or access restrictions (such as an Understat maintenance page or a DailyFaceoff HTTP 403) require the provider to restore access.
 
@@ -497,5 +577,13 @@ Live pre-game predictions surface explicit confidence indicators in the `Predict
 * **Lockfile (`uv.lock`)**: Guarantees identical package versions across local development and GitHub Actions CI.
 * **Central Seed (`RANDOM_SEED = 42` in `config.py`)**: Propagated to all GBDT estimators, cross-validation splitters, and calibrators for deterministic training.
 * **Strict `.gitignore`**: Excludes `data/`, `artifacts/`, `.venv/`, and tool caches so raw data and model binaries are never committed to the repository.
+
+### 9.5 Artifact trust model
+* **Model bundles are pickles.** They are local and git-ignored (`artifacts/`). Unpickling executes code, so only load bundles you trained yourself; never load bundles from untrusted sources.
+* **Pickle hashes.** `ModelRegistry.save_bundle` records the SHA-256 of each pickle (`stage1_model_sha256`, `stage2_model_sha256`) in `metadata.json`. `ModelRegistry.load_bundle` verifies them **before** unpickling: a mismatch, a missing hash, or a stage-2 pickle added to or removed from the bundle after publication raises `ArtifactIntegrityError`. Bundles saved before the hashes existed are refused; retrain them.
+* **Schema fingerprint.** The feature-schema SHA-256 fingerprint (`schema_sha256`, plus `stage2_schema_sha256` for Stage 2) is checked at inference time by `ModelRegistry.validate_features`.
+* **Git SHA is audit-only.** `git_commit_sha` is recorded for traceability and is not enforced.
+* **What the hashes do not cover.** They protect against corruption, partial writes, and swapping a pickle alone, **not** against someone who can rewrite both the pickle and `metadata.json`.
+* **Atomic publication.** A bundle is written to a staging directory, loaded back and validated, and only then swapped into place, so a failed publish never leaves a half-written bundle (the previous bundle is restored on failure).
 
 

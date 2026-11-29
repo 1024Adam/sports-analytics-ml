@@ -34,6 +34,7 @@ from sports_ml.sports.baseball.ingestion import (
     resolve_npb_sub_league_and_dh,
     resolve_npb_venue,
 )
+from tests.fixtures.baseball import sample_mlb_boxscore_payload
 
 
 def _sample_mlb_schedule_payload() -> dict[str, Any]:
@@ -93,153 +94,6 @@ def _sample_mlb_schedule_payload() -> dict[str, Any]:
     }
 
 
-def _sample_mlb_boxscore_payload() -> dict[str, Any]:
-    def _make_side(
-        abbrev: str,
-        runs: int,
-        sp_id: int,
-        rp_id: int,
-        batter_base_id: int,
-    ) -> dict[str, Any]:
-        players: dict[str, Any] = {
-            f"ID{sp_id}": {
-                "person": {"id": sp_id, "fullName": f"Starter {sp_id}"},
-                "pitchHand": {"code": "R"},
-                "stats": {
-                    "pitching": {
-                        "inningsPitched": "6.1",
-                        "battersFaced": 24,
-                        "numberOfPitches": 96,
-                        "strikes": 64,
-                        "hits": 4,
-                        "runs": 2,
-                        "earnedRuns": 2,
-                        "homeRuns": 1,
-                        "baseOnBalls": 1,
-                        "intentionalWalks": 0,
-                        "hitByPitch": 0,
-                        "strikeOuts": 8,
-                        "groundOuts": 6,
-                        "airOuts": 5,
-                        "lineOuts": 0,
-                    }
-                },
-            },
-            f"ID{rp_id}": {
-                "person": {"id": rp_id, "fullName": f"Reliever {rp_id}"},
-                "pitchHand": {"code": "L"},
-                "stats": {
-                    "pitching": {
-                        "inningsPitched": "2.2",
-                        "battersFaced": 9,
-                        "numberOfPitches": 35,
-                        "strikes": 24,
-                        "hits": 1,
-                        "runs": 0,
-                        "earnedRuns": 0,
-                        "homeRuns": 0,
-                        "baseOnBalls": 1,
-                        "intentionalWalks": 0,
-                        "hitByPitch": 0,
-                        "strikeOuts": 3,
-                        "groundOuts": 3,
-                        "airOuts": 2,
-                        "lineOuts": 0,
-                    }
-                },
-            },
-        }
-        batter_ids: list[int] = []
-        for slot in range(1, 10):
-            bid = batter_base_id + slot
-            batter_ids.append(bid)
-            players[f"ID{bid}"] = {
-                "person": {"id": bid, "fullName": f"Batter {bid}"},
-                "batSide": {"code": "L" if slot % 2 == 0 else "R"},
-                "position": {"abbreviation": "C" if slot == 9 else "OF"},
-                "battingOrder": f"{slot}00",
-                "stats": {
-                    "batting": {
-                        "plateAppearances": 4,
-                        "atBats": 3,
-                        "hits": 1 if slot <= 5 else 0,
-                        "doubles": 1 if slot == 2 else 0,
-                        "triples": 0,
-                        "homeRuns": 1 if slot == 4 else 0,
-                        "runs": 1 if slot <= runs else 0,
-                        "rbi": 1 if slot <= runs else 0,
-                        "baseOnBalls": 1,
-                        "intentionalWalks": 0,
-                        "hitByPitch": 0,
-                        "strikeOuts": 1,
-                        "sacFlies": 0,
-                        "stolenBases": 1 if slot == 1 else 0,
-                        "caughtStealing": 0,
-                    }
-                },
-            }
-        # Add 1 pinch hitter (slot 0, battingOrder '901')
-        ph_id = batter_base_id + 99
-        batter_ids.append(ph_id)
-        players[f"ID{ph_id}"] = {
-            "person": {"id": ph_id, "fullName": f"Pinch {ph_id}"},
-            "batSide": {"code": "S"},
-            "position": {"abbreviation": "PH"},
-            "battingOrder": "901",
-            "stats": {
-                "batting": {
-                    "plateAppearances": 1,
-                    "atBats": 1,
-                    "hits": 0,
-                    "doubles": 0,
-                    "triples": 0,
-                    "homeRuns": 0,
-                    "runs": 0,
-                    "rbi": 0,
-                    "baseOnBalls": 0,
-                    "intentionalWalks": 0,
-                    "hitByPitch": 0,
-                    "strikeOuts": 1,
-                    "sacFlies": 0,
-                    "stolenBases": 0,
-                    "caughtStealing": 0,
-                }
-            },
-        }
-        return {
-            "team": {"abbreviation": abbrev},
-            "pitchers": [sp_id, rp_id],
-            "batters": batter_ids,
-            "players": players,
-            "teamStats": {
-                "batting": {
-                    "runs": runs,
-                    "hits": 5,
-                    "doubles": 1,
-                    "triples": 0,
-                    "homeRuns": 1,
-                    "baseOnBalls": 9,
-                    "intentionalWalks": 0,
-                    "hitByPitch": 0,
-                    "strikeOuts": 10,
-                    "sacFlies": 0,
-                    "atBats": 28,
-                    "plateAppearances": 37,
-                    "leftOnBase": 6,
-                },
-                "pitching": {"inningsPitched": "9.0", "outs": 27},
-                "fielding": {"errors": 0},
-            },
-        }
-
-    return {
-        "teams": {
-            "home": _make_side("LAD", 5, 801, 811, 1000),
-            "away": _make_side("SD", 2, 802, 812, 2000),
-        }
-    }
-
-
 def test_mlb_schedule_and_boxscore_parsing_with_doubleheader_and_ip_outs() -> None:
     """Verify MLB schedule doubleheaders (event_seq=1,2) and boxscore .1/.2 IP outs parsing."""
     sched_df = parse_mlb_schedule_payload(_sample_mlb_schedule_payload(), season=2025)
@@ -251,7 +105,7 @@ def test_mlb_schedule_and_boxscore_parsing_with_doubleheader_and_ip_outs() -> No
     assert sched_df["home_win"].to_list() == [1, None]
 
     team_df, pitcher_df, batter_df = parse_mlb_boxscore_payload(
-        _sample_mlb_boxscore_payload(),
+        sample_mlb_boxscore_payload(),
         game_id=777001,
         event_seq=1,
         game_date=date(2025, 5, 10),
@@ -597,7 +451,7 @@ def test_silver_reconciler_statcast_join_fallback_and_health_probes(tmp_path: Pa
         if "statsapi.mlb.com" in url and "/schedule" in url:
             return httpx.Response(200, json=_sample_mlb_schedule_payload())
         if "statsapi.mlb.com" in url and "/boxscore" in url:
-            return httpx.Response(200, json=_sample_mlb_boxscore_payload())
+            return httpx.Response(200, json=sample_mlb_boxscore_payload())
         if "statsapi.mlb.com" in url and "/roster" in url:
             return httpx.Response(
                 200,

@@ -18,8 +18,8 @@ from sports_ml.sports.soccer.features.team import (
     compute_cross_competition_fatigue_features,
 )
 from sports_ml.sports.soccer.ingestion.non_league_fixtures import parse_non_league_fixtures_records
+from tests.fixtures.soccer import synthetic_epl_dataset
 from tests.golden.digest import digest
-from tests.sports.soccer.features.test_soccer_features import _synthetic_epl_dataset
 
 
 def _schedule() -> pl.DataFrame:
@@ -88,7 +88,7 @@ def _player_micro(outfield: pl.DataFrame) -> pl.DataFrame:
 
 
 def _team_logs_with_cup() -> pl.DataFrame:
-    _, team_logs, _, _ = _synthetic_epl_dataset()
+    _, team_logs, _, _ = synthetic_epl_dataset()
     cup = pl.DataFrame(
         [
             {
@@ -118,7 +118,7 @@ def _team_logs_with_cup() -> pl.DataFrame:
 
 
 def _matches_with_future() -> pl.DataFrame:
-    matches, _, _, _ = _synthetic_epl_dataset()
+    matches, _, _, _ = synthetic_epl_dataset()
     fut = pl.DataFrame(
         [
             {
@@ -192,7 +192,7 @@ def _squad_meta() -> pl.DataFrame:
 
 
 def _case_team_rolling_basic() -> Any:
-    _, team_logs, _, _ = _synthetic_epl_dataset()
+    _, team_logs, _, _ = synthetic_epl_dataset()
     return build_soccer_team_rolling_features(team_logs)
 
 
@@ -206,7 +206,7 @@ def _case_team_rolling_full() -> Any:
 
 
 def _case_team_rolling_windows() -> Any:
-    _, team_logs, _, _ = _synthetic_epl_dataset()
+    _, team_logs, _, _ = synthetic_epl_dataset()
     return build_soccer_team_rolling_features(
         team_logs, windows=(3, 5), ewma_alpha=0.3, shrinkage_k=4.0
     )
@@ -227,12 +227,12 @@ def _case_fatigue_empty() -> Any:
 
 
 def _case_stage1_basic() -> Any:
-    matches, team_logs, _, _ = _synthetic_epl_dataset()
+    matches, team_logs, _, _ = synthetic_epl_dataset()
     return build_soccer_stage1_match_features(matches, team_logs)
 
 
 def _case_stage1_full() -> Any:
-    matches, team_logs, outfield, gk = _synthetic_epl_dataset()
+    matches, team_logs, outfield, gk = synthetic_epl_dataset()
     return build_soccer_stage1_match_features(
         matches,
         team_logs,
@@ -244,24 +244,24 @@ def _case_stage1_full() -> Any:
 
 
 def _case_stage1_future_fixture() -> Any:
-    _, team_logs, outfield, gk = _synthetic_epl_dataset()
+    _, team_logs, outfield, gk = synthetic_epl_dataset()
     return build_soccer_stage1_match_features(_matches_with_future(), team_logs, outfield, gk)
 
 
 def _case_stage1_future_fixture_schedule() -> Any:
-    _, team_logs, outfield, _ = _synthetic_epl_dataset()
+    _, team_logs, outfield, _ = synthetic_epl_dataset()
     return build_soccer_stage1_match_features(
         _matches_with_future(), team_logs, outfield, all_comp_schedule_df=_schedule()
     )
 
 
 def _case_roster_basic() -> Any:
-    _, _, outfield, _ = _synthetic_epl_dataset()
+    _, _, outfield, _ = synthetic_epl_dataset()
     return build_soccer_roster_strength_features(outfield)
 
 
 def _case_roster_full() -> Any:
-    _, _, outfield, _ = _synthetic_epl_dataset()
+    _, _, outfield, _ = synthetic_epl_dataset()
     return build_soccer_roster_strength_features(
         outfield,
         all_comp_schedule_df=_schedule(),
@@ -272,14 +272,14 @@ def _case_roster_full() -> Any:
 
 
 def _case_roster_empty() -> Any:
-    _, _, outfield, _ = _synthetic_epl_dataset()
+    _, _, outfield, _ = synthetic_epl_dataset()
     return build_soccer_roster_strength_features(
         outfield.with_columns(pl.lit("UCL").alias("competition_type"))
     )
 
 
 def _case_player_basic() -> Any:
-    _, team_logs, outfield, gk = _synthetic_epl_dataset()
+    _, team_logs, outfield, gk = synthetic_epl_dataset()
     return build_soccer_stage2_player_features(
         outfield,
         build_soccer_team_rolling_features(team_logs),
@@ -288,7 +288,7 @@ def _case_player_basic() -> Any:
 
 
 def _case_player_full() -> Any:
-    _, team_logs, outfield, gk = _synthetic_epl_dataset()
+    _, team_logs, outfield, gk = synthetic_epl_dataset()
     return build_soccer_stage2_player_features(
         outfield,
         build_soccer_team_rolling_features(team_logs),
@@ -301,7 +301,7 @@ def _case_player_full() -> Any:
 
 
 def _case_player_no_team_gk_windows() -> Any:
-    _, _, outfield, _ = _synthetic_epl_dataset()
+    _, _, outfield, _ = synthetic_epl_dataset()
     return build_soccer_stage2_player_features(
         outfield,
         pl.DataFrame(),

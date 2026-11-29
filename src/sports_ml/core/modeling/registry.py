@@ -25,6 +25,15 @@ class SchemaMismatchError(ValueError):
     """Raised when live inference features do not match the saved model schema fingerprint."""
 
 
+class ArtifactIntegrityError(ValueError):
+    """Raised when a model pickle is missing, unexpected, or does not match its recorded SHA-256."""
+
+
+def sha256_hex(data: bytes) -> str:
+    """SHA-256 hex digest of `data`."""
+    return hashlib.sha256(data).hexdigest()
+
+
 def compute_schema_fingerprint(
     feature_columns: Sequence[str],
     feature_dtypes: Mapping[str, str],
@@ -84,6 +93,9 @@ class ModelMetadata(BaseModel):
     total_events: int
     git_commit_sha: str
     validation_metrics: dict[str, float]
+    # SHA-256 of each pickle file, verified by `ModelRegistry.load_bundle` before unpickling.
+    stage1_model_sha256: str | None = None
+    stage2_model_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +106,23 @@ class LoadedModelBundle:
     stage1_model: Any
     stage2_model: Any | None
     bundle_dir: Path
+
+
+def _read_verified(path: Path, expected_sha256: str | None) -> bytes:
+    """Read `path` and return its bytes only if they hash to `expected_sha256`."""
+    if expected_sha256 is None:
+        raise ArtifactIntegrityError(
+            f"'{path.parent}' has no recorded SHA-256 for {path.name} (metadata.json predates "
+            "pickle integrity checks); retrain to publish a verifiable bundle."
+        )
+    data = path.read_bytes()
+    actual = sha256_hex(data)
+    if actual != expected_sha256:
+        raise ArtifactIntegrityError(
+            f"{path} does not match the SHA-256 recorded in metadata.json "
+            f"(expected {expected_sha256}, got {actual}); refusing to unpickle it."
+        )
+    return data
 
 
 class ModelRegistry:
@@ -178,6 +207,17 @@ class ModelRegistry:
         if update_latest and model_version != "latest":
             targets.append(sport_dir / "latest")
 
+        stage1_bytes = pickle.dumps(stage1_model)
+        stage2_bytes = pickle.dumps(stage2_model) if stage2_model is not None else None
+        metadata = metadata.model_copy(
+            update={
+                "stage1_model_sha256": sha256_hex(stage1_bytes),
+                "stage2_model_sha256": (
+                    sha256_hex(stage2_bytes) if stage2_bytes is not None else None
+                ),
+            }
+        )
+
         sport_dir.mkdir(parents=True, exist_ok=True)
         # Staging lives beside the targets so the final renames stay on one filesystem.
         staging_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=sport_dir))
@@ -187,11 +227,9 @@ class ModelRegistry:
             (staged / "metadata.json").write_text(
                 metadata.model_dump_json(indent=2), encoding="utf-8"
             )
-            with (staged / "stage1_model.pkl").open("wb") as f1:
-                pickle.dump(stage1_model, f1)
-            if stage2_model is not None:
-                with (staged / "stage2_model.pkl").open("wb") as f2:
-                    pickle.dump(stage2_model, f2)
+            (staged / "stage1_model.pkl").write_bytes(stage1_bytes)
+            if stage2_bytes is not None:
+                (staged / "stage2_model.pkl").write_bytes(stage2_bytes)
 
             loaded = self.load_bundle(staged)
             if require_stage2 and (
@@ -237,7 +275,12 @@ class ModelRegistry:
 
     @staticmethod
     def load_bundle(bundle_dir: str | Path) -> LoadedModelBundle:
-        """Load a saved model bundle and its `metadata.json` from `bundle_dir`."""
+        """Load a saved model bundle, verifying each pickle's SHA-256 before unpickling it.
+
+        Pickles execute code on load, so a bundle is only trusted when its `metadata.json` records
+        a SHA-256 for every pickle present and the file bytes match. Bundles without recorded
+        hashes (saved by older versions) are refused; retrain to publish a new one.
+        """
         path = Path(bundle_dir)
         meta_path = path / "metadata.json"
         s1_path = path / "stage1_model.pkl"
@@ -247,13 +290,15 @@ class ModelRegistry:
             )
 
         metadata = ModelMetadata.model_validate_json(meta_path.read_text(encoding="utf-8"))
-        with s1_path.open("rb") as f1:
-            stage1_model = pickle.load(f1)
+        stage1_model = pickle.loads(_read_verified(s1_path, metadata.stage1_model_sha256))
 
         s2_path = path / "stage2_model.pkl"
         if s2_path.exists():
-            with s2_path.open("rb") as f2:
-                stage2_model = pickle.load(f2)
+            stage2_model = pickle.loads(_read_verified(s2_path, metadata.stage2_model_sha256))
+        elif metadata.stage2_model_sha256 is not None:
+            raise ArtifactIntegrityError(
+                f"'{path}' records a Stage 2 model hash but stage2_model.pkl is missing."
+            )
         else:
             stage2_model = None
 

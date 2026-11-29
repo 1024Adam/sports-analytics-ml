@@ -17,8 +17,8 @@ from sports_ml.sports.football.ingestion import (
     NflverseClient,
     NflverseIngestor,
 )
-from tests.sports.football.ingestion.test_football_ingestion import _routes, _transport
-from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
+from tests.fixtures.football.nflverse import nflverse_routes, nflverse_transport
+from tests.fixtures.football.synthetic import build_synthetic_silver, write_synthetic_silver
 
 runner = CliRunner()
 
@@ -110,7 +110,7 @@ def test_football_cli_offline_ingest_uses_cache_only(
     settings.paths.ensure_dirs(sport="football")
     raw = settings.paths.raw_dir / "football" / "nflverse"
     NflverseIngestor(
-        NflverseClient(raw, transport=_transport(_routes())),
+        NflverseClient(raw, transport=nflverse_transport(nflverse_routes())),
         FootballSilverReconciler(tmp_path / "scratch_silver"),
         active_season=2026,
     ).ingest(from_year=2023, to_year=2023)

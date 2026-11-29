@@ -12,8 +12,8 @@ from sports_ml.sports.hockey.features.team import (
     build_stage1_game_features,
     build_team_rolling_features,
 )
+from tests.fixtures.hockey import sample_hockey_datasets
 from tests.golden.digest import digest
-from tests.sports.hockey.features.test_hockey_features import _sample_hockey_datasets
 
 Datasets = tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]
 
@@ -63,12 +63,12 @@ def _with_future_game(games_df: pl.DataFrame) -> pl.DataFrame:
 
 
 def test_team_rolling_default_golden() -> None:
-    _, team_logs, _, _ = _sample_hockey_datasets()
+    _, team_logs, _, _ = sample_hockey_datasets()
     assert digest(build_team_rolling_features(team_logs)) == "d87f70907c4de221"
 
 
 def test_team_rolling_micro_custom_windows_golden() -> None:
-    _, team_logs, _, _ = _sample_hockey_datasets()
+    _, team_logs, _, _ = sample_hockey_datasets()
     out = build_team_rolling_features(
         team_logs,
         team_pbp_micro_logs=_team_micro_logs(team_logs),
@@ -80,7 +80,7 @@ def test_team_rolling_micro_custom_windows_golden() -> None:
 
 
 def test_team_rolling_minimal_columns_golden() -> None:
-    _, team_logs, _, _ = _sample_hockey_datasets()
+    _, team_logs, _, _ = sample_hockey_datasets()
     minimal = team_logs.select(
         "game_id",
         "game_date",
@@ -98,18 +98,18 @@ def test_team_rolling_minimal_columns_golden() -> None:
 
 
 def test_stage1_full_golden() -> None:
-    games, teams, skaters, goalies = _sample_hockey_datasets()
+    games, teams, skaters, goalies = sample_hockey_datasets()
     out = build_stage1_game_features(_with_future_game(games), teams, skaters, goalies)
     assert digest(out) == "ea03f930c519b81f"
 
 
 def test_stage1_teams_only_golden() -> None:
-    games, teams, _, _ = _sample_hockey_datasets()
+    games, teams, _, _ = sample_hockey_datasets()
     assert digest(build_stage1_game_features(games, teams)) == "163d1d4f5c3841fb"
 
 
 def test_stage1_micro_golden() -> None:
-    games, teams, skaters, _ = _sample_hockey_datasets()
+    games, teams, skaters, _ = sample_hockey_datasets()
     out = build_stage1_game_features(
         _with_future_game(games), teams, skaters, None, team_pbp_micro_logs=_team_micro_logs(teams)
     )
@@ -117,7 +117,7 @@ def test_stage1_micro_golden() -> None:
 
 
 def test_stage2_default_golden() -> None:
-    _, teams, skaters, goalies = _sample_hockey_datasets()
+    _, teams, skaters, goalies = sample_hockey_datasets()
     team_feat = build_team_rolling_features(teams)
     goalie_feat = build_goalie_rolling_features(goalies)
     assert digest(build_stage2_player_features(skaters, team_feat, goalie_feat)) == (
@@ -126,7 +126,7 @@ def test_stage2_default_golden() -> None:
 
 
 def test_stage2_micro_stage1_custom_golden() -> None:
-    games, teams, skaters, goalies = _sample_hockey_datasets()
+    games, teams, skaters, goalies = sample_hockey_datasets()
     team_feat = build_team_rolling_features(teams)
     goalie_feat = build_goalie_rolling_features(goalies)
     s1 = pl.DataFrame(
@@ -152,7 +152,7 @@ def test_stage2_micro_stage1_custom_golden() -> None:
 
 
 def test_stage2_empty_team_and_goalie_features_golden() -> None:
-    _, teams, skaters, goalies = _sample_hockey_datasets()
+    _, teams, skaters, goalies = sample_hockey_datasets()
     team_feat = build_team_rolling_features(teams)
     goalie_feat = build_goalie_rolling_features(goalies)
     out = build_stage2_player_features(skaters, team_feat.clear(), goalie_feat.clear())
@@ -160,7 +160,7 @@ def test_stage2_empty_team_and_goalie_features_golden() -> None:
 
 
 def test_stage2_schedule_fallback_golden() -> None:
-    _, teams, skaters, goalies = _sample_hockey_datasets()
+    _, teams, skaters, goalies = sample_hockey_datasets()
     team_feat = build_team_rolling_features(teams).drop("rest_days", "is_b2b", strict=False)
     goalie_feat = build_goalie_rolling_features(goalies)
     assert digest(build_stage2_player_features(skaters, team_feat, goalie_feat)) == (

@@ -22,7 +22,7 @@ from sports_ml.sports.football.features import (
     qb_prior_rates,
 )
 from sports_ml.sports.football.ingestion.pbp_aggregates import aggregate_filtered_offense
-from tests.sports.football.synthetic import (
+from tests.fixtures.football.synthetic import (
     BYE_WEEK,
     TEAMS,
     SyntheticSilver,

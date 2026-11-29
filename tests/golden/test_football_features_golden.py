@@ -22,22 +22,22 @@ from sports_ml.sports.football.ingestion import (
     build_player_pbp_micro_logs,
     build_team_pbp_micro_logs,
 )
-from tests.golden.digest import digest
-from tests.sports.football.features.test_football_weather_availability import (
+from tests.fixtures.football.availability import (
     avail_frame,
     avail_row,
     pid,
     snap_logs,
     team_games,
 )
-from tests.sports.football.synthetic import (
+from tests.fixtures.football.synthetic import (
     SyntheticSilver,
     build_synthetic_player_logs,
     build_synthetic_silver,
     player_ids,
     qb_ids,
 )
-from tests.sports.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
+from tests.fixtures.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
+from tests.golden.digest import digest
 
 MICRO_SEASONS = (2014, 2015, 2016, 2017)
 

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import pickle
 from pathlib import Path
 
 import polars as pl
 import pytest
 
-from sports_ml.core.modeling.registry import ModelRegistry
+from sports_ml.core.modeling.registry import ArtifactIntegrityError, ModelRegistry
 
 TRAIN_DF = pl.DataFrame({"game_date": ["2024-10-10", "2024-10-12"], "f": [1.0, 2.0]})
 
@@ -131,3 +134,75 @@ def test_required_stage2_bundle_carries_fingerprint(tmp_path: Path) -> None:
     assert loaded.stage2_model is not None
     assert loaded.metadata.stage2_schema_sha256 is not None
     assert loaded.metadata.stage2_feature_columns == ["f"]
+
+
+def test_metadata_records_the_sha256_of_every_pickle(tmp_path: Path) -> None:
+    registry = ModelRegistry(tmp_path)
+    bundle = _save(registry, "new", stage2=_Model("s2"))
+    meta = ModelRegistry.load_bundle(bundle).metadata
+    assert (
+        meta.stage1_model_sha256
+        == hashlib.sha256((bundle / "stage1_model.pkl").read_bytes()).hexdigest()
+    )
+    assert (
+        meta.stage2_model_sha256
+        == hashlib.sha256((bundle / "stage2_model.pkl").read_bytes()).hexdigest()
+    )
+
+    stage1_only = ModelRegistry.load_bundle(_save(registry, "solo", version="solo")).metadata
+    assert stage1_only.stage1_model_sha256 is not None and stage1_only.stage2_model_sha256 is None
+
+
+_EXECUTED: list[str] = []
+
+
+def _mark_executed() -> None:
+    _EXECUTED.append("ran")
+
+
+class _RunsOnLoad:
+    """Unpickling calls `_mark_executed`, standing in for arbitrary code execution."""
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return (_mark_executed, ())
+
+
+@pytest.mark.parametrize("stage", ["stage1", "stage2"])
+def test_tampered_pickle_is_rejected_before_it_is_unpickled(tmp_path: Path, stage: str) -> None:
+    _EXECUTED.clear()
+    registry = ModelRegistry(tmp_path)
+    bundle = _save(registry, "good", stage2=_Model("s2"))
+    (bundle / f"{stage}_model.pkl").write_bytes(pickle.dumps(_RunsOnLoad()))
+
+    with pytest.raises(ArtifactIntegrityError, match="does not match the SHA-256"):
+        ModelRegistry.load_bundle(bundle)
+    assert _EXECUTED == []
+
+
+def test_bundle_without_recorded_hashes_is_refused(tmp_path: Path) -> None:
+    _EXECUTED.clear()
+    registry = ModelRegistry(tmp_path)
+    bundle = _save(registry, "good")
+    meta_path = bundle / "metadata.json"
+    legacy = json.loads(meta_path.read_text(encoding="utf-8"))
+    legacy.pop("stage1_model_sha256")
+    legacy.pop("stage2_model_sha256")
+    meta_path.write_text(json.dumps(legacy), encoding="utf-8")
+    (bundle / "stage1_model.pkl").write_bytes(pickle.dumps(_RunsOnLoad()))
+
+    with pytest.raises(ArtifactIntegrityError, match="no recorded SHA-256"):
+        ModelRegistry.load_bundle(bundle)
+    assert _EXECUTED == []
+
+
+def test_stage2_pickle_cannot_be_added_or_removed_after_publication(tmp_path: Path) -> None:
+    registry = ModelRegistry(tmp_path)
+    stage1_only = _save(registry, "solo", version="solo")
+    (stage1_only / "stage2_model.pkl").write_bytes(pickle.dumps(_Model("injected")))
+    with pytest.raises(ArtifactIntegrityError, match="no recorded SHA-256"):
+        ModelRegistry.load_bundle(stage1_only)
+
+    with_stage2 = _save(registry, "full", stage2=_Model("s2"), version="full")
+    (with_stage2 / "stage2_model.pkl").unlink()
+    with pytest.raises(ArtifactIntegrityError, match="stage2_model.pkl is missing"):
+        ModelRegistry.load_bundle(with_stage2)

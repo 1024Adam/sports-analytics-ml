@@ -38,7 +38,7 @@ from sports_ml.sports.football.models import (
     score_football_prediction_ledger,
     train_football_stage1_bundle,
 )
-from tests.sports.football.synthetic import (
+from tests.fixtures.football.synthetic import (
     SyntheticSilver,
     build_synthetic_silver,
     write_synthetic_silver,

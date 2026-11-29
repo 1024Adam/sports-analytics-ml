@@ -9,9 +9,9 @@ disable-model-invocation: false
 # NHL Data Integration Playbook
 
 ## When to Use
-- Implementing or updating `src/sports_ml/sports/hockey/ingestion/` (`nhl_api.py`, `moneypuck.py`, `lineups.py`, `health.py`, `reconciler.py`) or `constants.py`.
+- Implementing or updating `src/sports_ml/sports/hockey/ingestion/` (`nhl_api.py`, `nhl_boxscore.py`, `moneypuck.py`, `lineups.py`, `health.py`, `reconciler.py`) or `constants.py`; per-sport orchestration lives in `sports/hockey/service.py` / `ingestion_steps.py`.
 - Running or updating upstream data source health & schema probes (`sports-ml check-sources`).
-- Creating deterministic offline JSON/CSV fixtures in `tests/sports/hockey/test_ingestion.py`.
+- Creating deterministic offline JSON/CSV fixtures in `tests/sports/hockey/ingestion/test_ingestion.py`.
 - Debugging schema mismatches, missing advanced stats, or team/player ID mapping issues.
 
 ---

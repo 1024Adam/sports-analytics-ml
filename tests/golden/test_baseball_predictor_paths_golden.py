@@ -18,8 +18,8 @@ from sports_ml.sports.baseball.models import (
     build_and_persist_baseball_gold_features,
 )
 from sports_ml.sports.baseball.models.ledger_scoring import score_baseball_prediction_ledger
+from tests.fixtures.baseball import build_baseball_predictor
 from tests.golden.digest import digest
-from tests.golden.test_baseball_models_golden import _predictor
 
 _KW: dict[str, Any] = {"offline": True, "persist_ledger": False}
 
@@ -120,7 +120,12 @@ def _artifact_results(tmp_path: Path, predictor: BaseballMatchupPredictor) -> di
     assert implicit.stage2_model is not None
     kw: dict[str, Any] = {"include_players": True, **_KW}
     return {
-        "metadata": digest(explicit.metadata.model_dump(exclude={"git_commit_sha"})),
+        # The pickle hashes were added in Phase 7 and are not part of this digest.
+        "metadata": digest(
+            explicit.metadata.model_dump(
+                exclude={"git_commit_sha", "stage1_model_sha256", "stage2_model_sha256"}
+            )
+        ),
         "explicit": _dump([explicit.predict_matchup("LAD", "SDP", date(2025, 5, 2), **kw)]),
         "implicit": _dump([implicit.predict_matchup("LAD", "SDP", date(2025, 5, 2), **kw)]),
     }
@@ -189,7 +194,7 @@ EXPECTED_LEDGER: dict[str, str] = {
 
 def test_golden_predict_date_paths(tmp_path: Path) -> None:
     warnings.filterwarnings("ignore")
-    predictor = _predictor(tmp_path)
+    predictor = build_baseball_predictor(tmp_path)
     assert _slate_results(predictor) == EXPECTED_SLATE
 
     with pytest.raises(ValueError) as exc_info:
@@ -213,17 +218,17 @@ def test_golden_predict_date_paths(tmp_path: Path) -> None:
 
 def test_golden_predict_team_next_games_paths(tmp_path: Path) -> None:
     warnings.filterwarnings("ignore")
-    predictor = _predictor(tmp_path)
+    predictor = build_baseball_predictor(tmp_path)
     silver_games = predictor.settings.paths.silver_dir / "baseball" / "games.parquet"
     assert _team_results(predictor, silver_games) == EXPECTED_TEAM
 
 
 def test_golden_from_artifacts(tmp_path: Path) -> None:
     warnings.filterwarnings("ignore")
-    assert _artifact_results(tmp_path, _predictor(tmp_path)) == EXPECTED_ARTIFACTS
+    assert _artifact_results(tmp_path, build_baseball_predictor(tmp_path)) == EXPECTED_ARTIFACTS
 
 
 def test_golden_ledger_append_and_score(tmp_path: Path) -> None:
     warnings.filterwarnings("ignore")
-    predictor = _predictor(tmp_path)
+    predictor = build_baseball_predictor(tmp_path)
     assert _ledger_results(predictor) == EXPECTED_LEDGER

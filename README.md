@@ -201,5 +201,7 @@ next_games = predictor.predict_team_next_games("COL", n_games=3, include_players
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests
-uv run pytest --cov=sports_ml
+uv run pytest --cov=sports_ml --cov-fail-under=90
 ```
+
+New CLI options go in `src/sports_ml/cli/commands/`, per-sport behavior in `src/sports_ml/sports/<sport>/service.py` behind the `SportPlugin` protocol, and a new sport is a `sports/<sport>/` package plus one entry in `sports/registry.py` (see [Architecture §4.3](./docs/architecture.md)). Trained model bundles under `artifacts/` are pickles: only load bundles you trained yourself (see the [artifact trust model](./docs/architecture.md)).
