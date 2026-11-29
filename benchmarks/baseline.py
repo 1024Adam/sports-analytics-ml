@@ -10,8 +10,13 @@ environment and written as JSON with per-scenario medians.
     uv run python benchmarks/baseline.py --runs 3 --output /tmp/baseline.json
     uv run python benchmarks/baseline.py --scenarios watched_nhl_next --runs 5
 
-Offline scenarios are replayable from the copied snapshot. `refresh` (`--include-live`) contacts
-external services and is observational only. Page-cache coldness is not controlled.
+Offline scenarios are replayable from the copied snapshot. `*_replay` scenarios run online
+ingestion against `replay_hook.py`, which answers every provider request from the source raw
+cache (captured earlier live responses) with fixed latency (`--latency-ms`, default 150) and logs
+each request, giving cold-cache runs (`cold` removes the provider's cache from the run's copy),
+request counts per host, unmapped requests, peak in-flight requests and a Silver fingerprint for
+comparing sequential and parallel runs. `refresh` (`--include-live`) contacts external services
+and is observational only. Page-cache coldness is not controlled.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
+from replay_hook import summarize
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LAKE_DIRS = ("data/raw", "data/silver", "data/gold", "data/bronze", "artifacts")
@@ -45,6 +51,7 @@ MULTI_WATCH = (
     ("football", "BUF"),
 )
 CLI = "from sports_ml.cli import app; app()"
+REPLAY_CLI = "import replay_hook; replay_hook.install_from_env(); " + CLI
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,10 @@ class Scenario:
     args: tuple[str, ...]
     watch: tuple[tuple[str, str], ...] = ()
     live: bool = False
+    # Replay scenarios answer provider requests from the source raw cache (see replay_hook.py);
+    # `cold` lists raw-cache subdirectories removed from the run's copy first.
+    replay: bool = False
+    cold: tuple[str, ...] = ()
 
 
 def _next_hockey_game(silver: Path) -> tuple[str, str, str]:
@@ -77,6 +88,28 @@ def build_scenarios(silver: Path) -> list[Scenario]:
         Scenario("watched_multi_sport", watched, MULTI_WATCH),
         Scenario("ingest_hockey_offline", ("ingest", "--sport", "hockey", "--offline")),
         Scenario("ingest_soccer_offline", ("ingest", "--sport", "soccer", "--offline")),
+        Scenario(
+            "ingest_hockey_cold_replay",
+            ("ingest", "--sport", "hockey", "--current-season"),
+            replay=True,
+            cold=("nhl_api",),
+        ),
+        Scenario(
+            "ingest_hockey_warm_replay",
+            ("ingest", "--sport", "hockey", "--current-season"),
+            replay=True,
+        ),
+        Scenario(
+            "ingest_soccer_cold_replay",
+            ("ingest", "--sport", "soccer", "--current-season"),
+            replay=True,
+            cold=("fpl_api", "football_data", "understat"),
+        ),
+        Scenario(
+            "ingest_soccer_warm_replay",
+            ("ingest", "--sport", "soccer", "--current-season"),
+            replay=True,
+        ),
         Scenario("refresh_all", ("refresh",), live=True),
     ]
 
@@ -91,6 +124,16 @@ def copy_lake(source: Path, target: Path) -> None:
 
 def _files(path: Path) -> list[Path]:
     return [p for p in path.rglob("*") if p.is_file()] if path.exists() else []
+
+
+def silver_fingerprint(silver: Path) -> dict[str, str]:
+    """Order-independent content fingerprint per Silver table, to compare runs for equivalence."""
+    out: dict[str, str] = {}
+    for path in sorted(silver.rglob("*.parquet")):
+        frame = pl.read_parquet(path)
+        total = int(frame.hash_rows().sum()) if frame.height else 0
+        out[str(path.relative_to(silver))] = f"{frame.height}x{frame.width}:{total:x}"
+    return out
 
 
 def _mtimes(path: Path) -> dict[str, int]:
@@ -127,15 +170,18 @@ def environment(source: Path) -> dict[str, Any]:
         "cpu_count": os.cpu_count(),
         "cgroup_cpu_max": _read_text("/sys/fs/cgroup/cpu.max"),
         "cgroup_memory_max": _read_text("/sys/fs/cgroup/memory.max"),
+        "replay_note": "replay scenarios serve captured raw-cache responses with fixed latency",
         "worker_settings": "sequential defaults (no worker options exist yet)",
         "snapshot": snapshot,
     }
 
 
-def run_once(scenario: Scenario, source: Path) -> dict[str, Any]:
+def run_once(scenario: Scenario, source: Path, latency_ms: float) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="sports-ml-bench-") as tmp:
         root = Path(tmp)
         copy_lake(source, root)
+        for sub in scenario.cold:
+            shutil.rmtree(root / "data" / "raw" / sub, ignore_errors=True)
         watchlist = root / "config" / "watchlist.toml"
         watchlist.parent.mkdir(parents=True, exist_ok=True)
         watchlist.write_text(
@@ -145,11 +191,19 @@ def run_once(scenario: Scenario, source: Path) -> dict[str, Any]:
         env["SPORTS_ML_ROOT_DIR"] = str(root)
         env["SPORTS_ML_WATCHLIST_FILE"] = str(watchlist)
         log_path = root / "run.log"
+        request_log = root / "requests.jsonl"
+        if scenario.replay:
+            env["SPORTS_ML_REPLAY_SOURCE"] = str(source / "data" / "raw")
+            env["SPORTS_ML_REPLAY_LATENCY_MS"] = str(latency_ms)
+            env["SPORTS_ML_REPLAY_LOG"] = str(request_log)
+            env["PYTHONPATH"] = os.pathsep.join(
+                [str(Path(__file__).parent), *filter(None, [env.get("PYTHONPATH")])]
+            )
         before = _mtimes(root / "data" / "raw")
         started = time.perf_counter()
         with log_path.open("w") as log:
             proc = subprocess.Popen(
-                [sys.executable, "-c", CLI, *scenario.args],
+                [sys.executable, "-c", REPLAY_CLI if scenario.replay else CLI, *scenario.args],
                 env=env,
                 cwd=REPO_ROOT,
                 stdout=log,
@@ -159,13 +213,17 @@ def run_once(scenario: Scenario, source: Path) -> dict[str, Any]:
             _, status, usage = os.wait4(proc.pid, 0)
         elapsed = time.perf_counter() - started
         after = _mtimes(root / "data" / "raw")
-        return {
+        result: dict[str, Any] = {
             "elapsed_s": round(elapsed, 2),
             "exit_code": os.waitstatus_to_exitcode(status),
             "peak_rss_kib": usage.ru_maxrss,
             "raw_cache_files_changed": sum(1 for k, v in after.items() if before.get(k) != v),
+            "silver_fingerprint": silver_fingerprint(root / "data" / "silver"),
             "output_tail": log_path.read_text().strip().splitlines()[-3:],
         }
+        if scenario.replay:
+            result["requests"] = summarize(request_log)
+        return result
 
 
 def main() -> int:
@@ -173,6 +231,9 @@ def main() -> int:
     parser.add_argument("--source-root", type=Path, default=REPO_ROOT)
     parser.add_argument("--scenarios", nargs="*", help="Scenario names (default: all offline)")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument(
+        "--latency-ms", type=float, default=150.0, help="Simulated per-request latency (replay)"
+    )
     parser.add_argument("--include-live", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -192,7 +253,7 @@ def main() -> int:
     report: dict[str, Any] = {"environment": environment(args.source_root), "scenarios": {}}
     failed = False
     for scenario in selected:
-        runs = [run_once(scenario, args.source_root) for _ in range(args.runs)]
+        runs = [run_once(scenario, args.source_root, args.latency_ms) for _ in range(args.runs)]
         elapsed = [r["elapsed_s"] for r in runs]
         failed = failed or any(r["exit_code"] != 0 for r in runs)
         report["scenarios"][scenario.name] = {
