@@ -49,4 +49,4 @@ jobs:
         run: uv run mypy src tests
 
       - name: Run Pytest unit & anti-leakage suite
-        run: uv run pytest --cov=sports_ml
+        run: uv run pytest --cov=sports_ml --cov-fail-under=85

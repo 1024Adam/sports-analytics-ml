@@ -1,8 +1,8 @@
 """Sport-agnostic orchestration for `sports-ml refresh` (ingest -> rebuild features -> retrain).
 
-The sport-specific ingestion and training callables live in `cli.py`; this module only owns the
-outcome contract: what counts as a required failure versus a warning, how a failure in one sport
-is isolated from the next, and how results are summarized.
+The sport-specific ingestion and training callables live in the `cli` package; this module only
+owns the outcome contract: what counts as a required failure versus a warning, how a failure in
+one sport is isolated from the next, and how results are summarized.
 """
 
 from __future__ import annotations
