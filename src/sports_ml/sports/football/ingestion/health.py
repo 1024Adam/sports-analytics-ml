@@ -12,12 +12,12 @@ from typing import Final, Literal
 
 import httpx
 
+from sports_ml.core.health import DataSourceHealthResult
 from sports_ml.sports.football.ingestion.nflverse_client import (
     NFLVERSE_ASSETS,
     NflverseClient,
     derive_active_nfl_season,
 )
-from sports_ml.sports.hockey.ingestion.health import DataSourceHealthResult
 
 # Each entry is a column name or a tuple of acceptable alternatives (schema drift tolerance).
 NFLVERSE_REQUIRED_COLUMNS: Final[dict[str, tuple[str | tuple[str, ...], ...]]] = {

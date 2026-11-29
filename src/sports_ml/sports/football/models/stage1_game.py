@@ -46,12 +46,12 @@ from sports_ml.core.evaluation import (
     evaluate_probabilities,
 )
 from sports_ml.core.temporal import sort_events_chronologically
+from sports_ml.core.validation import FoldBoundaryAudit
 from sports_ml.sports.football.constants import get_league_priors
 from sports_ml.sports.football.features.pipeline import (
     STAGE1_FEATURE_COLUMNS,
     is_forbidden_feature_column,
 )
-from sports_ml.sports.hockey.models.stage1_game import FoldBoundaryAudit
 
 PRIOR_SIGMA_MARGIN: Final[float] = 13.5
 SIGMA_PRIOR_STRENGTH: Final[float] = 200.0

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from sports_ml.sports.hockey.ingestion.health import DataSourceHealthResult
+from sports_ml.core.health import DataSourceHealthResult
 from sports_ml.sports.soccer.constants import SILVER_MATCHES_SCHEMA
 from sports_ml.sports.soccer.ingestion.football_data import (
     FOOTBALL_DATA_BASE_URL,

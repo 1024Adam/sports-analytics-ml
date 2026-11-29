@@ -20,7 +20,7 @@ from sports_ml.core.calibration import CalibrationMethod, ProbabilityCalibrator,
 from sports_ml.core.evaluation import BenchmarkComparisonReport, compare_against_baselines
 from sports_ml.core.market import is_forbidden_market_column
 from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import WalkForwardValidator
+from sports_ml.core.validation import FoldBoundaryAudit, WalkForwardValidator
 
 STAGE1_CANDIDATE_FEATURE_COLS: Final[tuple[str, ...]] = (
     "elo_diff_pre",
@@ -87,18 +87,6 @@ STAGE1_CANDIDATE_FEATURE_COLS: Final[tuple[str, ...]] = (
     "missing_regular_toi_home",
     "missing_regular_toi_away",
 )
-
-
-@dataclass(frozen=True)
-class FoldBoundaryAudit:
-    """Chronological boundary audit for a single walk-forward backtest fold."""
-
-    fold_index: int
-    gbdt_train_max_time: datetime
-    calibrator_min_time: datetime
-    calibrator_max_time: datetime
-    val_min_time: datetime
-    val_max_time: datetime
 
 
 @dataclass(frozen=True)

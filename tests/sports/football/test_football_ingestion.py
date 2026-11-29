@@ -961,7 +961,7 @@ def test_cli_football_check_sources_and_ingest(
     from typer.testing import CliRunner
 
     from sports_ml import cli
-    from sports_ml.sports.hockey.ingestion.health import DataSourceHealthResult
+    from sports_ml.core.health import DataSourceHealthResult
 
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     runner = CliRunner()

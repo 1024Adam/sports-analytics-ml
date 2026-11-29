@@ -80,10 +80,6 @@ def test_sports_never_import_cli_layer() -> None:
     assert _violations("sports", forbidden) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F3: soccer/football/baseball import hockey health/fold types; fixed in Phase 1",
-)
 def test_sport_plugins_never_import_other_sport_plugins() -> None:
     def forbidden(path: Path, name: str) -> bool:
         prefix = f"{PACKAGE}.sports."

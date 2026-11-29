@@ -7,10 +7,23 @@ zero same-timestamp leakage across splits.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 import polars as pl
 
 from sports_ml.core.temporal import sort_events_chronologically
+
+
+@dataclass(frozen=True)
+class FoldBoundaryAudit:
+    """Chronological boundary audit for a single walk-forward backtest fold."""
+
+    fold_index: int
+    gbdt_train_max_time: datetime
+    calibrator_min_time: datetime
+    calibrator_max_time: datetime
+    val_min_time: datetime
+    val_max_time: datetime
 
 
 @dataclass(frozen=True)

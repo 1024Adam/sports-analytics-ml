@@ -13,6 +13,7 @@ from typing import Literal
 
 import httpx
 
+from sports_ml.core.health import DataSourceHealthResult
 from sports_ml.sports.baseball.constants import SILVER_BASEBALL_GAMES_SCHEMA
 from sports_ml.sports.baseball.ingestion.mlb_api import (
     MLB_STATSAPI_BASE_URL,
@@ -29,7 +30,6 @@ from sports_ml.sports.baseball.ingestion.statcast import (
     STATCAST_BASE_URL,
     StatcastClient,
 )
-from sports_ml.sports.hockey.ingestion.health import DataSourceHealthResult
 
 
 def check_mlb_statsapi_source(

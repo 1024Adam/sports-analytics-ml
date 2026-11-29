@@ -36,8 +36,7 @@ from sports_ml.core.evaluation import (
 from sports_ml.core.market import is_forbidden_market_column
 from sports_ml.core.ratings import compute_elo_1x2_probabilities
 from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import WalkForwardValidator
-from sports_ml.sports.hockey.models.stage1_game import FoldBoundaryAudit
+from sports_ml.core.validation import FoldBoundaryAudit, WalkForwardValidator
 
 SOCCER_STAGE1_CANDIDATE_FEATURE_COLS: Final[tuple[str, ...]] = (
     "elo_diff_pre",

@@ -47,11 +47,10 @@ from sports_ml.core.ratings import (
     compute_elo_win_probability,
 )
 from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import WalkForwardValidator
+from sports_ml.core.validation import FoldBoundaryAudit, WalkForwardValidator
 from sports_ml.sports.baseball.features.pipeline import (
     BASEBALL_STAGE1_CANDIDATE_FEATURE_COLS,
 )
-from sports_ml.sports.hockey.models.stage1_game import FoldBoundaryAudit
 
 
 def _neg_binom_pmf(max_k: int, mean_lam: float, dispersion_r: float) -> list[float]:
