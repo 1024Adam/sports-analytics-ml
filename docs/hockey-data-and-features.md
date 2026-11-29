@@ -1,6 +1,6 @@
 # Data Contracts & Feature Engineering Specification
 
-> **Related Documents**: [System Architecture Blueprint](./architecture.md) | [Implementation Roadmap](./roadmap.md)
+> **Related Documents**: [System Architecture Blueprint](./architecture.md)
 
 ## 1. Hybrid NHL Data Source Strategy
 

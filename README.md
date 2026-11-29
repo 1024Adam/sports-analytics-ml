@@ -24,12 +24,12 @@ Every sport plugin executes a unified **Two-Stage Prediction Pipeline** built on
 
 ## Documentation
 
+- [Agent Guidance](./AGENTS.md)
 - [System Architecture Blueprint](./docs/architecture.md)
 - [NHL Data Contracts & Feature Specification](./docs/hockey-data-and-features.md)
 - [EPL Soccer Data Contracts & Feature Specification](./docs/soccer-data-and-features.md)
 - [MLB & NPB Baseball Data Contracts & Feature Specification](./docs/baseball-data-and-features.md)
 - [NFL Football Data Contracts & Feature Specification](./docs/football-data-and-features.md)
-- [Phased Implementation Roadmap](./docs/roadmap.md)
 - [Contributing & Anti-Leakage Guidelines](./CONTRIBUTING.md)
 - [Security Policy](./SECURITY.md)
 - [MIT License](./LICENSE)

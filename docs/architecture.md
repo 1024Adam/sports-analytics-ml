@@ -1,10 +1,10 @@
 # System Architecture Blueprint
 
-> **Related Documents**: [NHL Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md) | [MLB & NPB Baseball Data & Feature Specification](./baseball-data-and-features.md) | [NFL Football Data & Feature Specification](./football-data-and-features.md) | [Implementation Roadmap](./roadmap.md)
+> **Related Documents**: [NHL Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md) | [MLB & NPB Baseball Data & Feature Specification](./baseball-data-and-features.md) | [NFL Football Data & Feature Specification](./football-data-and-features.md)
 
 ## 1. Executive Summary & Design Goals
 
-`sports-analytics-ml` is a modular, leak-free machine learning platform built in **Python 3.11+** using **Polars** and **PyArrow**. Supporting **NHL Hockey (`--sport hockey`)**, **EPL Soccer (`--sport soccer`)**, **MLB & NPB Baseball (`--sport baseball --league mlb|npb|all`, Phase 5 Roadmap)**, and **NFL Football (`--sport football --league nfl`, Phase 6 Roadmap)**, the system ingests historical and daily schedule, roster, play-by-play/shot-quality/pitch-tracking, and specialist (goaltending/goalkeeping/starting pitching) data, engineers strictly pre-game temporal features, and executes a **Two-Stage Prediction Pipeline**:
+`sports-analytics-ml` is a modular, leak-free machine learning platform built in **Python 3.11+** using **Polars** and **PyArrow**. It supports **NHL Hockey (`--sport hockey`)**, **EPL Soccer (`--sport soccer`)**, **MLB & NPB Baseball (`--sport baseball --league mlb|npb|all`)**, and **NFL Football (`--sport football --league nfl`)**. The system ingests historical and daily schedule, roster, play-by-play/shot-quality/pitch-tracking, and specialist (goaltending/goalkeeping/starting pitching) data, engineers strictly pre-game temporal features, and executes a **Two-Stage Prediction Pipeline**:
 
 1. **Stage 1 — Game Outcome Model (Mandatory)**: Produces calibrated win probabilities $P(\text{Home Win})$ and $P(\text{Away Win}) = 1 - P(\text{Home Win})$, alongside expected team scoring pace context, evaluated via walk-forward time-series backtesting (**Log Loss**, **Brier Score**, and Expected Calibration Error).
 2. **Stage 2 — Player Matchup Stat Projections (Optional)**: On-demand per-player predictions for both teams' active rosters in a matchup (Skaters: expected goals, assists, points, shots on goal, TOI, and point/goal probabilities; Goalies: expected shots against, saves, goals against, save %), conditioned on Stage 1 game environment and opponent strength.
@@ -176,6 +176,10 @@ Every sport is reached through one `SportPlugin` (a `runtime_checkable` `Protoco
 
 ## 5. Repository Directory Structure
 
+This is a representative map of the current repository, not a complete file inventory.
+There is no maintained `docs/roadmap.md`; milestone work needs a current roadmap or a
+self-contained user-provided specification.
+
 ```text
 sports-analytics-ml/
 ├── .github/
@@ -199,21 +203,21 @@ sports-analytics-ml/
 │   │   │   └── SKILL.md             # Playbook for adding MLB Baseball & PGA Golf plugins
 │   │   ├── predict-matchup/
 │   │   │   └── SKILL.md             # /predict-matchup Stage 1 & Stage 2 CLI workflow
-│   │   └── train-models/
-│   │       └── SKILL.md             # /train-models Gold feature build & model bundle fit
+│   │   ├── train-models/
+│   │   │   └── SKILL.md             # /train-models Gold feature build & model bundle fit
+│   │   └── update-documentation/
+│   │       └── SKILL.md             # Review and synchronize directly affected documentation
 │   └── workflows/
 │       ├── ci.yml                   # Fast offline CI gate (ruff, mypy, pytest)
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
 ├── docs/
 │   ├── architecture.md              # This system architecture blueprint
-│   ├── roadmap.md                   # Phased implementation milestones & test gates
 │   ├── hockey-data-and-features.md  # NHL schemas, data sources & feature specs
 │   ├── soccer-data-and-features.md  # EPL schemas, data sources & feature specs
 │   ├── baseball-data-and-features.md # MLB/NPB schemas, data sources & feature specs
 │   ├── football-data-and-features.md # NFL schemas, data sources & feature specs
 │   ├── stage1-model-training.md     # Hockey Stage 1 training notes & feature importance
 │   ├── stage2-model-training.md     # Hockey Stage 2 training notes & feature importance
-│   └── refactor-plan.md             # Structure & modularity remediation plan (phases 0-7)
 ├── data/                            # Git-ignored local data lakehouse (Parquet + Gzip raw cache)
 │   ├── raw/                         # Gzip-compressed (.csv.gz, .json.gz) HTTP caches + .meta.json sidecars
 │   ├── bronze/                      # Normalized typed Parquet tables
@@ -223,6 +227,7 @@ sports-analytics-ml/
 ├── artifacts/                       # Git-ignored trained model bundles + metadata.json fingerprints
 ├── .gitignore                       # Blocks data/, artifacts/, .venv/, and caches from git
 ├── .python-version                  # Pins local uv/Python environment to 3.11 (matching CI)
+├── AGENTS.md                        # Shared agent guidance and links to detailed repository rules
 ├── README.md                        # Quickstart guide, CLI examples & skill catalog
 ├── pyproject.toml                   # Dependencies, ruff, mypy, and pytest configuration
 ├── uv.lock                          # Reproducible transitive dependency lockfile
