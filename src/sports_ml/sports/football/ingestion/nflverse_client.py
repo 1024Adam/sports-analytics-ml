@@ -81,7 +81,7 @@ NFLVERSE_ASSETS: Final[dict[str, NflverseAsset]] = {
         ),
         _asset(
             "player_stats",
-            _release("player_stats", "player_stats_{season}.parquet"),
+            _release("stats_player", "stats_player_week_{season}.parquet"),
             per_season=True,
             first_season=1999,
         ),

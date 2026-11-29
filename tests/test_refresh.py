@@ -846,3 +846,33 @@ def test_npb_scrape_reports_failed_calendar_pages_but_not_unpublished_ones(tmp_p
 
     assert len(client.scrape_errors) == 1
     assert "index_05.html" in client.scrape_errors[0] and "500" in client.scrape_errors[0]
+
+
+def test_mlb_boxscore_download_fetches_only_missing_final_games_of_target_seasons(
+    tmp_path: Path,
+) -> None:
+    games = pl.DataFrame(
+        {
+            "game_id": [1, 2, 3, 4, 5],
+            "season": [2026, 2026, 2026, 2026, 2025],
+            "game_state": ["FINAL", "FINAL", "FINAL", "FUT", "FINAL"],
+        }
+    )
+    box_dir = tmp_path / "boxscores"
+    write_cached_json(box_dir / "1.json.gz", {"cached": True})
+    fetched: list[int] = []
+
+    class _Client:
+        def fetch_boxscore(self, game_id: int, *, is_final: bool = True) -> dict[str, Any]:
+            assert is_final
+            fetched.append(game_id)
+            if game_id == 3:
+                raise httpx.ReadTimeout("slow")
+            return {}
+
+    report = IngestionReport("baseball")
+    cli._download_mlb_boxscores(_Client(), games, box_dir, seasons={2026}, report=report)  # type: ignore[arg-type]
+
+    assert sorted(fetched) == [2, 3]  # not cached game 1, not FUT 4, not season 2025
+    assert report.complete  # player logs are optional for Stage 1, so failures only warn
+    assert any("1 of 2 MLB boxscore" in w for w in report.warnings)

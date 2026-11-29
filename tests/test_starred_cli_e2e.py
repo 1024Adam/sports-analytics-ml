@@ -255,19 +255,17 @@ def test_starred_predictions_are_chronological_and_identical_to_single_team_runs
     out = _invoke("predict", "--starred", "--offline")
 
     # one chronological overview: football 2023 < hockey 2024-01 < soccer 2024-10 < baseball 2025
-    order = [out.index(f"{s} / {lg}") for s, lg in (
-        ("football", "nfl"), ("hockey", "nhl"), ("soccer", "epl"), ("baseball", "mlb"),
-    )]  # fmt: skip
+    order = [out.index(f"│ {s} ") for s in ("football", "hockey", "soccer", "baseball")]
     assert order == sorted(order)
+    assert [c in out for c in ("NFL", "NHL", "EPL", "MLB")] == [True] * 4
     assert "Starred Teams — Upcoming Games" in out and "SKIPPED" not in out
     assert "KC @ BUF" in out
-    # each sport keeps its own renderer (2-way vs 3-way tables stay separate)
-    assert "Stage 1 — Calibrated Game Win Probabilities" in out
-    assert "Stage 1 — Calibrated EPL 3-Way (1X2)" in out
+    # one unified table (no per-sport tables); P(Draw) appears because soccer has draws
+    assert out.count("┏") == 1 and "Stage 1 — Calibrated" not in out
+    for column in ("Date", "Sport", "League", "Matchup", "Prediction", "P(Away)", "P(Home)"):
+        assert column in out
     assert "P(Draw)" in out and "P(Home DNB)" not in out
     assert "stub hockey warning" not in out
-    for header in ("HOCKEY", "SOCCER", "BASEBALL", "FOOTBALL"):
-        assert header in out
 
     starred_rows = {
         s: _ledger(world, s).tail(1).row(0, named=True) for s in ("baseball", "soccer", "football")
@@ -275,9 +273,8 @@ def test_starred_predictions_are_chronological_and_identical_to_single_team_runs
     assert _StubHockeyPredictor.calls == [("COL", 1, True)]
 
     verbose = _invoke("predict", "--starred", "--offline", "--verbose")
-    assert "Expected Goals (A-H)" in verbose
-    assert "Expected Runs (A-H)" in verbose
-    assert "Projected Score" in verbose
+    assert "Expected score (A-H)" in verbose and verbose.count("┏") == 1
+    assert "2.70 - 3.10" in verbose  # hockey stub (away - home)
     with_warnings = _invoke("predict", "--starred", "--offline", "--show-warnings")
     assert "stub hockey warning" in with_warnings
 
@@ -374,8 +371,8 @@ def test_games_option_and_alias_and_exclusive_options(world: Path, starred_file:
     assert flag == alias
 
     two = _invoke("predict", "--starred", "--games", "2", "--offline")
-    assert two.count("baseball / mlb") == 2  # LAD has two scheduled games (days 13 and 14)
-    assert flag.count("baseball / mlb") == 1
+    assert two.count("MLB") == 2  # LAD has two scheduled games (days 13 and 14)
+    assert flag.count("MLB") == 1
 
     for extra in (
         ["--sport", "hockey"],
@@ -506,8 +503,9 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
 
     _freeze(monkeypatch, kickoff - timedelta(hours=2))
     before = _invoke("predict", "--starred", "--today", "--offline")
-    assert "Starred Teams — Today" in before and "UPCOMING" in before
-    assert f"{event.away_team} @ {event.home_team}" in before and "generated now" in before
+    assert "Starred Teams — Today" in before and "(saved)" not in before
+    assert before.count("┏") == 1  # one unified table
+    assert f"{event.away_team} @ {event.home_team}" in before
     # Exactly one write (soccer's ledger de-duplicates per match, so it replaces its row).
     written = _ledger_len(world, sport) - ledger_before
     assert written == (0 if sport == "soccer" else 1)
@@ -518,7 +516,7 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     # above carries today's wall-clock stamp (after this synthetic kickoff), so it is rejected.
     _freeze(monkeypatch, kickoff + timedelta(hours=1))
     during = _invoke("predict", "--starred", "--today", "--offline")
-    assert "STARTED" in during and "generated now" not in during
+    assert "STARTED" in during and "(saved)" not in during
     assert "no verified pregame prediction" in during
     assert _ledger_len(world, sport) == ledger_before + written
     assert _ledger_stamp(world, sport) == stamp_after_prediction
@@ -527,9 +525,10 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     _inject_pregame_row(world, sport, kickoff - timedelta(hours=5))
     _inject_pregame_row(world, sport, kickoff - timedelta(hours=1))
     reused = _plain(_invoke("predict", "--starred", "--today", "--offline"))
-    assert "(historical)" in reused and "no verified pregame prediction" not in reused
+    assert "historical" in reused and "(saved)" in reused
+    assert "no verified pregame prediction" not in reused
     expected_stamp = (kickoff - timedelta(hours=1)).astimezone().strftime("%Y-%m-%d %H:%M")
-    assert f"saved {expected_stamp}" in reused
+    assert f"saved pregame prediction from {expected_stamp}" in reused
     assert _ledger_len(world, sport) == ledger_before + written + 2
 
 
@@ -543,8 +542,7 @@ def test_today_both_starred_opponents_make_one_matchup_with_both_labels(
 
     out = _invoke("predict", "--starred", "--today", "--offline")
 
-    assert out.count("SDP @ LAD") == 2  # overview row + the baseball renderer's own table
-    assert "LAD / SDP" in out
+    assert out.count("SDP @ LAD") == 1  # both sides starred -> a single row
     assert _ledger_len(world, "baseball") == before + 1
 
 

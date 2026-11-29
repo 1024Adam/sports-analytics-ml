@@ -8,6 +8,7 @@ identical to the single-team command.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
@@ -429,27 +430,144 @@ def build_starred_adapters(
     }
 
 
+@dataclass(frozen=True)
+class _Row:
+    """One line of the unified starred table (any sport, generated or saved)."""
+
+    when: datetime | None
+    sport: str
+    league: str
+    matchup: str
+    predicted: str
+    away: float | None
+    home: float | None
+    draw: float | None = None
+    detail: str = ""
+
+
+def _predicted_label(
+    away: str, home: str, p_away: float, p_draw: float | None, p_home: float
+) -> str:
+    options = [(p_away, away), (p_draw or 0.0, "Draw") if p_draw else None, (p_home, home)]
+    return max((o for o in options if o is not None), key=lambda o: o[0])[1]
+
+
+def _expected_score(pred: Any) -> str:
+    """Compact expected score for `--verbose` (each sport names the attributes differently)."""
+    for away_attr, home_attr in (
+        ("expected_away_goals", "expected_home_goals"),
+        ("expected_away_runs", "expected_home_runs"),
+        ("expected_away_score", "expected_home_score"),
+    ):
+        if hasattr(pred, away_attr):
+            return f"{getattr(pred, away_attr):.2f} - {getattr(pred, home_attr):.2f}"
+    return ""
+
+
+def _matchup(away: str, home: str, event_seq: int) -> str:
+    return f"{away} @ {home}" + (f" (G{event_seq})" if event_seq > 1 else "")
+
+
+def _row_from_prediction(
+    pred: Any, sport: str, league: str, when: datetime | None, *, saved: bool = False
+) -> _Row:
+    draw = getattr(pred, "draw_prob", None) or None
+    label = _predicted_label(
+        pred.away_team, pred.home_team, pred.away_win_prob, draw, pred.home_win_prob
+    )
+    return _Row(
+        when,
+        sport,
+        league,
+        _matchup(pred.away_team, pred.home_team, getattr(pred, "event_seq", 1) or 1),
+        label + (" (saved)" if saved else ""),
+        pred.away_win_prob,
+        pred.home_win_prob,
+        draw,
+        _expected_score(pred),
+    )
+
+
+def _row_from_ledger(game: StarredGame) -> _Row | None:
+    row = game.saved.row if game.saved is not None else None
+    event = game.event
+    base = (
+        game.kickoff_utc,
+        event.sport,
+        event.league,
+        _matchup(event.away_team, event.home_team, event.event_seq),
+    )
+    if row is None or row.get("home_win_prob") is None or row.get("away_win_prob") is None:
+        return _Row(*base, "—", None, None)
+    away, home = float(row["away_win_prob"]), float(row["home_win_prob"])
+    draw = float(row["draw_prob"]) if row.get("draw_prob") else None
+    return _Row(
+        *base,
+        _predicted_label(event.away_team, event.home_team, away, draw, home) + " (saved)",
+        away,
+        home,
+        draw,
+    )
+
+
+def render_starred_table(
+    console: Console, rows: list[_Row], *, title: str, verbose: bool = False
+) -> None:
+    """Single chronological table: date, sport, league, matchup, prediction and probabilities."""
+    has_draw = any(r.draw for r in rows)
+    table = Table(title=title)
+    table.add_column("Date", style="cyan", no_wrap=True)
+    table.add_column("Sport", no_wrap=True)
+    table.add_column("League", no_wrap=True)
+    table.add_column("Matchup", style="bold", no_wrap=True)
+    table.add_column("Prediction", justify="center", style="bold", min_width=10)
+    table.add_column("P(Away)", justify="right", min_width=7)
+    if has_draw:
+        table.add_column("P(Draw)", justify="right", min_width=7)
+    table.add_column("P(Home)", justify="right", min_width=7)
+    if verbose:
+        table.add_column("Expected score (A-H)", justify="right")
+    for r in rows:
+        if r.away is None or r.home is None:
+            cells = ["—"] * (3 if has_draw else 2)
+        else:
+            probs = [r.away, *([r.draw or 0.0] if has_draw else []), r.home]
+            cells = list(format_outcome_probabilities(probs))
+            if has_draw and not r.draw:
+                cells[1] = "—"
+        values = [
+            r.when.astimezone().strftime("%Y-%m-%d") if r.when else "?",
+            r.sport,
+            r.league.upper(),
+            r.matchup,
+            r.predicted,
+            *cells,
+        ]
+        if verbose:
+            values.append(r.detail)
+        table.add_row(*values)
+    console.print(table)
+
+
 def render_starred_overview(
-    console: Console, result: StarredRunResult, *, show_warnings: bool = False
+    console: Console,
+    result: StarredRunResult,
+    *,
+    show_warnings: bool = False,
+    verbose: bool = False,
 ) -> None:
     """One chronological table of upcoming starred games (kickoff shown in local time)."""
     if show_warnings:
         for warning in result.warnings:
             console.print(f"[yellow]Warning: {warning}[/yellow]")
     if result.predictions:
-        table = Table(title="Starred Teams — Upcoming Games (chronological, local time)")
-        for col in ("Kickoff", "Sport / League", "Team", "Matchup"):
-            table.add_column(col, no_wrap=True)
-        for p in result.predictions:
-            local = p.kickoff_utc.astimezone()
-            label = p.entry.label or p.entry.team
-            table.add_row(
-                local.strftime("%Y-%m-%d %H:%M %Z"),
-                f"{p.entry.sport} / {p.entry.league}",
-                label,
-                f"{p.prediction.away_team} @ {p.prediction.home_team}",
-            )
-        console.print(table)
+        rows = [
+            _row_from_prediction(p.prediction, p.entry.sport, p.entry.league, p.kickoff_utc)
+            for p in result.predictions
+        ]
+        render_starred_table(
+            console, rows, title="Starred Teams — Upcoming Games (local time)", verbose=verbose
+        )
     for skip in result.skips:
         detail = f" — {skip.detail}" if skip.detail else ""
         console.print(
@@ -470,6 +588,7 @@ def run_starred_command(
     renderers: Renderers,
     show_warnings: bool = False,
     debug: bool = False,
+    verbose: bool = False,
 ) -> int:
     """Run `predict --starred`; returns the process exit code (non-zero only if all failed).
 
@@ -487,41 +606,11 @@ def run_starred_command(
         n_games=n_games,
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
     )
-    render_starred_overview(console, result, show_warnings=show_warnings)
-    for sport, group in result.by_sport().items():
-        console.print(f"\n[bold]{sport.upper()}[/bold]")
-        renderers[sport]([p.prediction for p in group])
+    render_starred_overview(console, result, show_warnings=show_warnings, verbose=verbose)
+    # Per-sport extras only (warnings, Stage 2 players, QB cards): the table is unified above.
+    for _sport, group in result.by_sport().items():
+        renderers[_sport]([p.prediction for p in group])
     return 0 if result.succeeded else 1
-
-
-def _outcome_cell(game: StarredGame) -> str:
-    """Compact `AWAY p · [DRAW p ·] HOME p` text from a generated prediction or a ledger row."""
-    source: Any = game.prediction if game.prediction is not None else None
-    if source is not None:
-        home_p, away_p = source.home_win_prob, source.away_win_prob
-        draw_p = getattr(source, "draw_prob", 0.0) or 0.0
-    elif game.saved is not None and game.saved.row is not None:
-        row = game.saved.row
-        home_p, away_p = row.get("home_win_prob"), row.get("away_win_prob")
-        draw_p = row.get("draw_prob") or 0.0
-        if home_p is None or away_p is None:
-            return "-"
-    else:
-        return "-"
-    probs = [away_p, *([draw_p] if draw_p else []), home_p]
-    cells = format_outcome_probabilities(probs)
-    names = [game.event.away_team, *(["DRAW"] if draw_p else []), game.event.home_team]
-    return " · ".join(f"{n} {c}" for n, c in zip(names, cells, strict=True))
-
-
-def _source_cell(game: StarredGame) -> str:
-    if game.prediction is not None:
-        return "generated now"
-    if game.saved is not None and game.saved.row is not None:
-        stamp = game.saved.row.get("predicted_at_utc")
-        when = stamp.astimezone().strftime("%Y-%m-%d %H:%M %Z") if stamp is not None else "?"
-        return f"[cyan]saved {when} (historical)[/cyan]"
-    return "[yellow]no verified pregame prediction[/yellow]"
 
 
 def render_today_overview(
@@ -529,44 +618,47 @@ def render_today_overview(
     result: StarredTodayResult,
     *,
     include_players: bool,
-    show_warnings: bool = False,
+    verbose: bool = False,
 ) -> None:
-    """Chronological local-time table of every starred game today, plus issues and caveats."""
+    """Single chronological table of every starred game today, plus status notes and issues."""
     for warning in result.warnings:
         console.print(f"[yellow]Warning: {escape(warning)}[/yellow]")
     day = result.day.strftime("%a %Y-%m-%d")
     if not result.games:
         console.print(f"No starred-team games scheduled today ({day}, local time).")
     else:
-        table = Table(title=f"Starred Teams — Today ({day}, local time)")
-        for col in (
-            "Kickoff",
-            "Sport / League",
-            "Team",
-            "Matchup",
-            "Status",
-            "Prediction",
-            "Source",
-        ):
-            table.add_column(col, no_wrap=True)
+        rows: list[_Row] = []
         for g in result.games:
-            kickoff = g.kickoff_utc
-            table.add_row(
-                kickoff.astimezone().strftime("%H:%M %Z") if kickoff else "?",
-                f"{g.event.sport} / {g.event.league.lower()}",
-                g.labels,
-                f"{g.event.away_team} @ {g.event.home_team}",
-                g.status.value,
-                _outcome_cell(g),
-                _source_cell(g),
-            )
-        console.print(table)
+            if g.prediction is not None:
+                rows.append(
+                    _row_from_prediction(g.prediction, g.event.sport, g.event.league, g.kickoff_utc)
+                )
+            else:
+                row = _row_from_ledger(g)
+                assert row is not None
+                rows.append(row)
+        render_starred_table(
+            console, rows, title=f"Starred Teams — Today ({day}, local time)", verbose=verbose
+        )
         for g in result.games:
             matchup = f"{g.event.away_team} @ {g.event.home_team}"
+            if g.prediction is None:
+                saved = g.saved
+                if saved is not None and saved.row is not None:
+                    stamp = saved.row.get("predicted_at_utc")
+                    when = stamp.astimezone().strftime("%Y-%m-%d %H:%M %Z") if stamp else "?"
+                    console.print(
+                        f"  {matchup}: {g.status.value} — saved pregame prediction from {when} "
+                        "(historical, not freshly generated)."
+                    )
+                else:
+                    reason = saved.reason if saved is not None else "no saved prediction"
+                    console.print(
+                        f"  {matchup}: {g.status.value} — no verified pregame prediction "
+                        f"({reason})."
+                    )
             if g.note:
                 console.print(f"  {matchup}: {escape(g.note)}")
-            if g.prediction is None and g.saved is not None and g.saved.row is None:
-                console.print(f"  {matchup}: no verified pregame prediction — {g.saved.reason}.")
             if include_players and g.prediction is None and g.status is not EventStatus.UPCOMING:
                 players = g.saved_players
                 if players is not None and not players.is_empty():
@@ -582,7 +674,6 @@ def render_today_overview(
             f"[red]SKIPPED[/red] {issue.sport}/{issue.league.lower()} {issue.subject}: "
             f"[bold]{issue.reason.value}[/bold]{detail}"
         )
-    _ = show_warnings
 
 
 def _render_saved_players(console: Console, game: StarredGame, players: pl.DataFrame) -> None:
@@ -610,6 +701,7 @@ def run_starred_today_command(
     renderers: Renderers,
     show_warnings: bool = False,
     debug: bool = False,
+    verbose: bool = False,
 ) -> int:
     """Run `predict --starred --today`; returns the process exit code."""
     if not config.teams:
@@ -626,9 +718,8 @@ def run_starred_today_command(
     )
     if offline:
         result.warnings.append("offline mode: schedules come from cached data and may be stale.")
-    render_today_overview(console, result, include_players=include_players)
+    render_today_overview(console, result, include_players=include_players, verbose=verbose)
     for sport, games in result.generated_by_sport().items():
-        console.print(f"\n[bold]{sport.upper()}[/bold]")
         renderers[sport]([g.prediction for g in games])
     return result.exit_code
 

@@ -66,6 +66,7 @@ def render_football_predictions(
     *,
     verbose: bool = False,
     show_warnings: bool = False,
+    show_table: bool = True,
 ) -> None:
     """Print the probability table and optional verbose/player details."""
     if not predictions:
@@ -107,7 +108,8 @@ def render_football_predictions(
                 ]
             )
         table.add_row(*row)
-    console.print(table)
+    if show_table:
+        console.print(table)
 
     for p in predictions:
         if show_warnings:

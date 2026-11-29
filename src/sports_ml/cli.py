@@ -1391,6 +1391,15 @@ def _run_baseball_ingestion(
                     int(r["season"]),
                 )
 
+        if refresh is not None and not offline:
+            _download_mlb_boxscores(
+                mlb_client,
+                all_mlb_games,
+                mlb_box_dir,
+                seasons=target_years,
+                report=refresh,
+            )
+
         if mlb_box_dir.exists():
             for bf in list_cached_files(mlb_box_dir, "*.json"):
                 stem = cache_stem(bf)
@@ -1580,11 +1589,68 @@ def _report_baseball_coverage(
         )
         without_box = [gid for gid in completed["game_id"].to_list() if str(int(gid)) not in cached]
         if without_box:
+            source_note = (
+                "the NPB source used here provides no boxscore feed"
+                if league == "NPB"
+                else "the boxscore download did not complete for them"
+            )
             report.warn(
                 f"{len(without_box)} completed {league} {active_season} game(s) have no cached "
-                "boxscore; ingestion does not download baseball boxscores, so player-level "
-                "logs are unavailable for them."
+                f"boxscore ({source_note}), so player-level logs are unavailable for them."
             )
+
+
+def _download_mlb_boxscores(
+    client: MLBStatsAPIClient,
+    games: pl.DataFrame,
+    box_dir: Path,
+    *,
+    seasons: set[int],
+    report: IngestionReport,
+    max_workers: int = 8,
+) -> None:
+    """Download every missing completed-game MLB boxscore for `seasons` (cached permanently).
+
+    Boxscores feed Stage 2 player logs only, so failures warn rather than fail the sport.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    if games.is_empty():
+        return
+    have = (
+        {cache_stem(p) for p in list_cached_files(box_dir, "*.json")} if box_dir.exists() else set()
+    )
+    missing = sorted(
+        {
+            int(r["game_id"])
+            for r in games.filter(
+                (pl.col("game_state") == "FINAL") & pl.col("season").is_in(sorted(seasons))
+            ).iter_rows(named=True)
+            if str(int(r["game_id"])) not in have
+        }
+    )
+    if not missing:
+        return
+    console.print(f"[dim]Downloading {len(missing)} MLB boxscore(s) (cached permanently)...[/dim]")
+
+    def fetch(game_id: int) -> Exception | None:
+        try:
+            client.fetch_boxscore(game_id, is_final=True)
+        except Exception as exc:
+            return exc
+        return None
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        outcomes = list(pool.map(fetch, missing))
+    errors = [e for e in outcomes if e is not None]
+    if errors:
+        report.warn(
+            f"{len(errors)} of {len(missing)} MLB boxscore download(s) failed; "
+            "player logs for those games are missing until the next refresh",
+            errors[0],
+        )
+    else:
+        report.note(f"Downloaded {len(missing)} new MLB boxscore(s).")
 
 
 @app.command("ingest")
@@ -2614,6 +2680,7 @@ def _render_predictions(
     *,
     verbose: bool = False,
     show_warnings: bool = False,
+    show_table: bool = True,
 ) -> None:
     """Render Stage 1 and optional Stage 2 predictions as Rich terminal tables."""
     game_table = Table(title="Stage 1 — Calibrated Game Win Probabilities")
@@ -2648,7 +2715,8 @@ def _render_predictions(
                 ]
             )
         game_table.add_row(*row)
-    console.print(game_table)
+    if show_table:
+        console.print(game_table)
 
     for pred in predictions:
         if show_warnings:
@@ -2734,6 +2802,7 @@ def _render_soccer_predictions(
     *,
     verbose: bool = False,
     show_warnings: bool = False,
+    show_table: bool = True,
 ) -> None:
     """Render EPL Stage 1 `1X2` and optional Stage 2 projections as Rich terminal tables."""
     match_table = Table(title="Stage 1 — Calibrated EPL 3-Way (1X2) Match Probabilities")
@@ -2775,7 +2844,8 @@ def _render_soccer_predictions(
                 ]
             )
         match_table.add_row(*row)
-    console.print(match_table)
+    if show_table:
+        console.print(match_table)
 
     for pred in predictions:
         if show_warnings:
@@ -2869,6 +2939,7 @@ def _render_baseball_predictions(
     *,
     verbose: bool = False,
     show_warnings: bool = False,
+    show_table: bool = True,
 ) -> None:
     """Render MLB (2-Way) & NPB (3-Way + DNB) Stage 1 & Stage 2 projections as Rich tables."""
     game_table = Table(
@@ -2920,7 +2991,8 @@ def _render_baseball_predictions(
                 ]
             )
         game_table.add_row(*row)
-    console.print(game_table)
+    if show_table:
+        console.print(game_table)
 
     for pred in predictions:
         if show_warnings:
@@ -3120,16 +3192,16 @@ def _run_starred_predict(
 
     renderers: dict[str, Callable[[list[Any]], None]] = {
         "hockey": lambda preds: _render_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings
+            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
         "soccer": lambda preds: _render_soccer_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings
+            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
         "baseball": lambda preds: _render_baseball_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings
+            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
         "football": lambda preds: render_football_predictions(
-            console, preds, verbose=verbose, show_warnings=show_warnings
+            console, preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
     }
     if today:
@@ -3143,6 +3215,7 @@ def _run_starred_predict(
             renderers=renderers,
             show_warnings=show_warnings,
             debug=debug,
+            verbose=verbose,
         )
     else:
         code = run_starred_command(
@@ -3156,6 +3229,7 @@ def _run_starred_predict(
             renderers=renderers,
             show_warnings=show_warnings,
             debug=debug,
+            verbose=verbose,
         )
     if code != 0:
         raise typer.Exit(code=code)

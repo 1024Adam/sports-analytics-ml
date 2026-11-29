@@ -21,6 +21,12 @@ BACKFILL_HINT = (
 
 def backfill_hint(sport: str) -> str:
     """Actionable guidance for a sport that lacks enough history to train both stages."""
+    if sport == "baseball":
+        return (
+            "Baseball Stage 2 needs MLB boxscores, which `refresh` downloads for the active "
+            "season; check the ingestion warnings above, re-run refresh, or run "
+            "`uv run sports-ml ingest --sport baseball --from-year <YYYY>` for earlier seasons."
+        )
     return BACKFILL_HINT.format(sport=sport)
 
 
