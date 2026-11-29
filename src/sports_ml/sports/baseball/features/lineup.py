@@ -14,8 +14,8 @@ from typing import Any
 
 import polars as pl
 
-from sports_ml.core.shrinkage import bayesian_shrinkage, shrink_scalar
-from sports_ml.core.temporal import (
+from sports_ml.core.features.shrinkage import bayesian_shrinkage, shrink_scalar
+from sports_ml.core.features.temporal import (
     pregame_exposure_rate,
     pregame_rolling_mean,
     pregame_rolling_sum,
@@ -29,6 +29,7 @@ from sports_ml.sports.baseball.constants import (
     SHRINKAGE_K_BATTER_PA,
     SHRINKAGE_K_PLATOON_LHB_PA,
     SHRINKAGE_K_PLATOON_RHB_PA,
+    LeagueSabermetricPriors,
     get_league_sabermetric_priors,
     normalize_baseball_team,
     resolve_team_league,
@@ -233,17 +234,11 @@ def build_batter_rolling_features(
     return out.drop([c for c in drop_temp if c in out.columns])
 
 
-def build_platoon_lineup_strength_features(
+def _prepare_batter_history(
     games_df: pl.DataFrame,
     batter_logs_df: pl.DataFrame,
-    *,
-    cross_league_priors: Mapping[int, TranslatedBatterPrior] | None = None,
-    custom_lineups_by_game_team: Mapping[tuple[int, int, str], Sequence[int]] | None = None,
-) -> pl.DataFrame:
-    """Compute PA-weighted, handedness platoon-adjusted 1-9 lineup features for `games_df`."""
-    if games_df.is_empty():
-        return games_df
-
+) -> tuple[dict[str, list[dict[str, Any]]], dict[tuple[int, int, str], list[int]]]:
+    """Chronological batter logs per club plus each game's actual starting nine."""
     b_work = (
         _ensure_batter_log_columns(batter_logs_df)
         if not batter_logs_df.is_empty()
@@ -291,6 +286,217 @@ def build_platoon_lineup_strength_features(
             if bool(r.get("is_starter", False)) and 1 <= int(r.get("batting_order_slot") or 0) <= 9:
                 g_key = (int(r["game_id"]), int(r.get("event_seq") or 1), c)
                 actual_starters_by_game_team.setdefault(g_key, []).append(int(r["player_id"]))
+    return hist_by_club, actual_starters_by_game_team
+
+
+def _single_batter_pregame_stats(
+    p_logs: list[dict[str, Any]],
+    base_p: TranslatedBatterPrior,
+    opp_sp_hand: str,
+) -> dict[str, float | str]:
+    """Shrunk and platoon-adjusted pre-game rates for one batter's prior logs."""
+    recent = p_logs[-45:]
+    tot_pa = sum(int(x.get("pa") or 0) for x in recent)
+    tot_ab = sum(int(x.get("ab") or 0) for x in recent)
+    tot_woba_num = sum(float(x.get("woba_num") or 0.0) for x in recent)
+    tot_iso_num = sum(
+        max(0, int(x.get("total_bases") or 0) - int(x.get("hits") or 0)) for x in recent
+    )
+    tot_k = sum(int(x.get("k") or 0) for x in recent)
+    tot_ubb = sum(max(0, int(x.get("bb") or 0) - int(x.get("ibb") or 0)) for x in recent)
+
+    raw_w = tot_woba_num / max(tot_pa, 1) if tot_pa > 0 else None
+    raw_iso = tot_iso_num / max(tot_ab, 1) if tot_ab > 0 else None
+    raw_k = tot_k / max(tot_pa, 1) if tot_pa > 0 else None
+    raw_bb = tot_ubb / max(tot_pa, 1) if tot_pa > 0 else None
+
+    woba_s = shrink_scalar(raw_w, tot_pa, base_p.woba_prior, SHRINKAGE_K_BATTER_PA)
+    iso_s = shrink_scalar(raw_iso, tot_ab, base_p.iso_prior, SHRINKAGE_K_BATTER_PA)
+    k_s = shrink_scalar(raw_k, tot_pa, base_p.k_pct_prior, SHRINKAGE_K_BATTER_PA)
+    bb_s = shrink_scalar(raw_bb, tot_pa, base_p.bb_pct_prior, SHRINKAGE_K_BATTER_PA)
+
+    split_logs = [x for x in recent if str(x.get("_faced_sp_hand") or "R").upper() == opp_sp_hand]
+    split_pa = sum(int(x.get("pa") or 0) for x in split_logs)
+    split_woba = (
+        sum(float(x.get("woba_num") or 0.0) for x in split_logs) / split_pa
+        if split_pa > 0
+        else None
+    )
+    b_side = str(recent[-1].get("bat_side") or "R").upper()
+    platoon_woba = compute_platoon_adjusted_woba(
+        woba_s,
+        bat_side=b_side,
+        opposing_sp_hand=opp_sp_hand,
+        split_woba=split_woba,
+        split_pa=split_pa,
+    )
+    # Adjust ISO and K% modestly for platoon handedness advantage
+    is_opp_hand = b_side == "S" or (b_side in {"L", "R"} and b_side != opp_sp_hand)
+    platoon_iso = iso_s + (0.010 if is_opp_hand else -0.008)
+    platoon_k = max(0.04, k_s + (-0.012 if is_opp_hand else 0.012))
+
+    xwoba_vals = [float(x["xwoba"]) for x in recent if x.get("xwoba") is not None]
+    xwoba_s = shrink_scalar(
+        sum(xwoba_vals) / len(xwoba_vals) if xwoba_vals else None,
+        len(xwoba_vals),
+        woba_s,
+        12.0,
+    )
+
+    return {
+        "bat_side": b_side,
+        "tot_pa": float(tot_pa),
+        "woba_shrunk": woba_s,
+        "xwoba_shrunk": xwoba_s,
+        "woba_minus_xwoba_luck": woba_s - xwoba_s,
+        "platoon_woba": platoon_woba,
+        "platoon_iso": platoon_iso,
+        "platoon_k_pct": platoon_k,
+        "bb_pct_shrunk": bb_s,
+        "same_hand": 1.0 if (b_side in {"L", "R"} and b_side == opp_sp_hand) else 0.0,
+    }
+
+
+def _team_batter_pregame_stats(
+    prior_logs: list[dict[str, Any]],
+    opp_sp_hand: str,
+    rookie_b: TranslatedBatterPrior,
+    cross_league_priors: Mapping[int, TranslatedBatterPrior] | None,
+) -> dict[int, dict[str, float | str]]:
+    by_pid: dict[int, list[dict[str, Any]]] = {}
+    for bl in prior_logs:
+        by_pid.setdefault(int(bl["player_id"]), []).append(bl)
+
+    batter_stats: dict[int, dict[str, float | str]] = {}
+    for pid, p_logs in by_pid.items():
+        custom_p = cross_league_priors.get(pid) if cross_league_priors else None
+        base_p = custom_p if custom_p is not None else rookie_b
+        batter_stats[pid] = _single_batter_pregame_stats(p_logs, base_p, opp_sp_hand)
+    return batter_stats
+
+
+def _resolve_lineup_pids(
+    g_team_key: tuple[int, int, str],
+    batter_stats: dict[int, dict[str, float | str]],
+    custom_lineups_by_game_team: Mapping[tuple[int, int, str], Sequence[int]] | None,
+    actual_starters_by_game_team: dict[tuple[int, int, str], list[int]],
+) -> list[int]:
+    """Active 1-9 lineup: 1) custom override, 2) known starting 9, 3) platoon-projected top 9."""
+    if custom_lineups_by_game_team and g_team_key in custom_lineups_by_game_team:
+        return list(custom_lineups_by_game_team[g_team_key])[:9]
+    if (
+        g_team_key in actual_starters_by_game_team
+        and len(actual_starters_by_game_team[g_team_key]) >= 9
+    ):
+        return actual_starters_by_game_team[g_team_key][:9]
+    # Platoon-projected 9 starters: rank available batters by PA + opposite-hand bonus
+    return sorted(
+        batter_stats.keys(),
+        key=lambda pid: (
+            float(batter_stats[pid]["tot_pa"])
+            + (40.0 if float(batter_stats[pid]["same_hand"]) == 0.0 else 0.0)
+        ),
+        reverse=True,
+    )[:9]
+
+
+def _write_cold_start_lineup_features(
+    row_out: dict[str, Any],
+    side: str,
+    lg_priors: LeagueSabermetricPriors,
+    opp_sp_hand: str,
+) -> None:
+    """Opening Day cold-start fallback."""
+    is_lhp_opp = opp_sp_hand == "L"
+    row_out[f"{side}_lineup_platoon_woba"] = lg_priors.lg_woba + (0.004 if is_lhp_opp else 0.002)
+    row_out[f"{side}_lineup_platoon_iso"] = lg_priors.lg_iso
+    row_out[f"{side}_lineup_platoon_k_pct"] = lg_priors.lg_batter_k_pct
+    row_out[f"{side}_lineup_platoon_bb_pct"] = lg_priors.lg_batter_bb_pct
+    row_out[f"{side}_lineup_same_hand_share"] = 0.25 if is_lhp_opp else 0.55
+    row_out[f"{side}_missing_regular_pa_woba"] = 0.0
+    row_out[f"{side}_lineup_xwoba"] = lg_priors.lg_woba
+    row_out[f"{side}_woba_minus_xwoba_luck"] = 0.0
+
+
+def _write_slot_weighted_lineup_features(
+    row_out: dict[str, Any],
+    side: str,
+    lineup_pids: list[int],
+    batter_stats: dict[int, dict[str, float | str]],
+    top_regular_pids: list[int],
+    rookie_b: TranslatedBatterPrior,
+    cross_league_priors: Mapping[int, TranslatedBatterPrior] | None,
+) -> None:
+    """Compute slot-weighted 1..9 lineup metrics."""
+    w_sum = 0.0
+    woba_acc = 0.0
+    xwoba_acc = 0.0
+    luck_acc = 0.0
+    iso_acc = 0.0
+    k_acc = 0.0
+    bb_acc = 0.0
+    same_hand_acc = 0.0
+
+    for slot_idx, pid in enumerate(lineup_pids[:9], start=1):
+        w_slot = BATTING_ORDER_SLOT_PA_WEIGHTS.get(slot_idx, 1.0 / 9.0)
+        st = batter_stats.get(pid)
+        if st is None:
+            custom_p = cross_league_priors.get(pid) if cross_league_priors else None
+            base_p = custom_p if custom_p is not None else rookie_b
+            p_woba = base_p.woba_prior
+            p_xwoba = base_p.woba_prior
+            p_luck = 0.0
+            p_iso = base_p.iso_prior
+            p_k = base_p.k_pct_prior
+            p_bb = base_p.bb_pct_prior
+            s_hand = 0.5
+        else:
+            p_woba = float(st["platoon_woba"])
+            p_xwoba = float(st["xwoba_shrunk"])
+            p_luck = float(st["woba_minus_xwoba_luck"])
+            p_iso = float(st["platoon_iso"])
+            p_k = float(st["platoon_k_pct"])
+            p_bb = float(st["bb_pct_shrunk"])
+            s_hand = float(st["same_hand"])
+
+        w_sum += w_slot
+        woba_acc += w_slot * p_woba
+        xwoba_acc += w_slot * p_xwoba
+        luck_acc += w_slot * p_luck
+        iso_acc += w_slot * p_iso
+        k_acc += w_slot * p_k
+        bb_acc += w_slot * p_bb
+        same_hand_acc += w_slot * s_hand
+
+    active_set = set(lineup_pids[:9])
+    missing_reg_woba = sum(
+        float(batter_stats[r_pid]["woba_shrunk"]) * (1.0 / 9.0)
+        for r_pid in top_regular_pids
+        if r_pid not in active_set
+    )
+
+    row_out[f"{side}_lineup_platoon_woba"] = woba_acc / max(w_sum, 1e-9)
+    row_out[f"{side}_lineup_platoon_iso"] = iso_acc / max(w_sum, 1e-9)
+    row_out[f"{side}_lineup_platoon_k_pct"] = k_acc / max(w_sum, 1e-9)
+    row_out[f"{side}_lineup_platoon_bb_pct"] = bb_acc / max(w_sum, 1e-9)
+    row_out[f"{side}_lineup_same_hand_share"] = same_hand_acc / max(w_sum, 1e-9)
+    row_out[f"{side}_missing_regular_pa_woba"] = float(missing_reg_woba)
+    row_out[f"{side}_lineup_xwoba"] = xwoba_acc / max(w_sum, 1e-9)
+    row_out[f"{side}_woba_minus_xwoba_luck"] = luck_acc / max(w_sum, 1e-9)
+
+
+def build_platoon_lineup_strength_features(
+    games_df: pl.DataFrame,
+    batter_logs_df: pl.DataFrame,
+    *,
+    cross_league_priors: Mapping[int, TranslatedBatterPrior] | None = None,
+    custom_lineups_by_game_team: Mapping[tuple[int, int, str], Sequence[int]] | None = None,
+) -> pl.DataFrame:
+    """Compute PA-weighted, handedness platoon-adjusted 1-9 lineup features for `games_df`."""
+    if games_df.is_empty():
+        return games_df
+
+    hist_by_club, actual_starters_by_game_team = _prepare_batter_history(games_df, batter_logs_df)
 
     out_rows: list[dict[str, Any]] = []
     for g in games_df.iter_rows(named=True):
@@ -316,81 +522,9 @@ def build_platoon_lineup_strength_features(
                 for bl in hist_by_club.get(team_code, [])
                 if (bl["start_time_utc"], int(bl.get("event_seq") or 1)) < (g_utc, g_seq)
             ]
-
-            # Build per-batter pre-game shrunk stats
-            by_pid: dict[int, list[dict[str, Any]]] = {}
-            for bl in prior_logs:
-                by_pid.setdefault(int(bl["player_id"]), []).append(bl)
-
-            batter_stats: dict[int, dict[str, float | str]] = {}
-            for pid, p_logs in by_pid.items():
-                recent = p_logs[-45:]
-                tot_pa = sum(int(x.get("pa") or 0) for x in recent)
-                tot_ab = sum(int(x.get("ab") or 0) for x in recent)
-                tot_woba_num = sum(float(x.get("woba_num") or 0.0) for x in recent)
-                tot_iso_num = sum(
-                    max(0, int(x.get("total_bases") or 0) - int(x.get("hits") or 0)) for x in recent
-                )
-                tot_k = sum(int(x.get("k") or 0) for x in recent)
-                tot_ubb = sum(
-                    max(0, int(x.get("bb") or 0) - int(x.get("ibb") or 0)) for x in recent
-                )
-
-                custom_p = cross_league_priors.get(pid) if cross_league_priors else None
-                base_p = custom_p if custom_p is not None else rookie_b
-
-                raw_w = tot_woba_num / max(tot_pa, 1) if tot_pa > 0 else None
-                raw_iso = tot_iso_num / max(tot_ab, 1) if tot_ab > 0 else None
-                raw_k = tot_k / max(tot_pa, 1) if tot_pa > 0 else None
-                raw_bb = tot_ubb / max(tot_pa, 1) if tot_pa > 0 else None
-
-                woba_s = shrink_scalar(raw_w, tot_pa, base_p.woba_prior, SHRINKAGE_K_BATTER_PA)
-                iso_s = shrink_scalar(raw_iso, tot_ab, base_p.iso_prior, SHRINKAGE_K_BATTER_PA)
-                k_s = shrink_scalar(raw_k, tot_pa, base_p.k_pct_prior, SHRINKAGE_K_BATTER_PA)
-                bb_s = shrink_scalar(raw_bb, tot_pa, base_p.bb_pct_prior, SHRINKAGE_K_BATTER_PA)
-
-                split_logs = [
-                    x for x in recent if str(x.get("_faced_sp_hand") or "R").upper() == opp_sp_hand
-                ]
-                split_pa = sum(int(x.get("pa") or 0) for x in split_logs)
-                split_woba = (
-                    sum(float(x.get("woba_num") or 0.0) for x in split_logs) / split_pa
-                    if split_pa > 0
-                    else None
-                )
-                b_side = str(recent[-1].get("bat_side") or "R").upper()
-                platoon_woba = compute_platoon_adjusted_woba(
-                    woba_s,
-                    bat_side=b_side,
-                    opposing_sp_hand=opp_sp_hand,
-                    split_woba=split_woba,
-                    split_pa=split_pa,
-                )
-                # Adjust ISO and K% modestly for platoon handedness advantage
-                is_opp_hand = b_side == "S" or (b_side in {"L", "R"} and b_side != opp_sp_hand)
-                platoon_iso = iso_s + (0.010 if is_opp_hand else -0.008)
-                platoon_k = max(0.04, k_s + (-0.012 if is_opp_hand else 0.012))
-
-                xwoba_vals = [float(x["xwoba"]) for x in recent if x.get("xwoba") is not None]
-                xwoba_s = shrink_scalar(
-                    sum(xwoba_vals) / len(xwoba_vals) if xwoba_vals else None,
-                    len(xwoba_vals),
-                    woba_s,
-                    12.0,
-                )
-
-                batter_stats[pid] = {
-                    "bat_side": b_side,
-                    "tot_pa": float(tot_pa),
-                    "woba_shrunk": woba_s,
-                    "xwoba_shrunk": xwoba_s,
-                    "woba_minus_xwoba_luck": woba_s - xwoba_s,
-                    "platoon_woba": platoon_woba,
-                    "platoon_iso": platoon_iso,
-                    "platoon_k_pct": platoon_k,
-                    "bb_pct_shrunk": bb_s,
-                    "same_hand": 1.0 if (b_side in {"L", "R"} and b_side == opp_sp_hand) else 0.0,
-                }
+            batter_stats = _team_batter_pregame_stats(
+                prior_logs, opp_sp_hand, rookie_b, cross_league_priors
+            )
 
             # Top-9 regular batters by prior Plate Appearances (for missing_regular_pa_woba)
             top_regular_pids = sorted(
@@ -399,98 +533,26 @@ def build_platoon_lineup_strength_features(
                 reverse=True,
             )[:9]
 
-            # Determine active 1-9 lineup for this game:
-            # 1) Custom override, 2) Known starting 9, or 3) Platoon-projected top 9
-            g_team_key = (gid, g_seq, team_code)
-            if custom_lineups_by_game_team and g_team_key in custom_lineups_by_game_team:
-                lineup_pids = list(custom_lineups_by_game_team[g_team_key])[:9]
-            elif (
-                g_team_key in actual_starters_by_game_team
-                and len(actual_starters_by_game_team[g_team_key]) >= 9
-            ):
-                lineup_pids = actual_starters_by_game_team[g_team_key][:9]
-            else:
-                # Platoon-projected 9 starters: rank available batters by PA + opposite-hand bonus
-                lineup_pids = sorted(
-                    batter_stats.keys(),
-                    key=lambda pid: (
-                        float(batter_stats[pid]["tot_pa"])
-                        + (40.0 if float(batter_stats[pid]["same_hand"]) == 0.0 else 0.0)
-                    ),
-                    reverse=True,
-                )[:9]
-
-            if not lineup_pids:
-                # Opening Day cold-start fallback
-                is_lhp_opp = opp_sp_hand == "L"
-                row_out[f"{side}_lineup_platoon_woba"] = lg_priors.lg_woba + (
-                    0.004 if is_lhp_opp else 0.002
-                )
-                row_out[f"{side}_lineup_platoon_iso"] = lg_priors.lg_iso
-                row_out[f"{side}_lineup_platoon_k_pct"] = lg_priors.lg_batter_k_pct
-                row_out[f"{side}_lineup_platoon_bb_pct"] = lg_priors.lg_batter_bb_pct
-                row_out[f"{side}_lineup_same_hand_share"] = 0.25 if is_lhp_opp else 0.55
-                row_out[f"{side}_missing_regular_pa_woba"] = 0.0
-                row_out[f"{side}_lineup_xwoba"] = lg_priors.lg_woba
-                row_out[f"{side}_woba_minus_xwoba_luck"] = 0.0
-                continue
-
-            # Compute slot-weighted 1..9 lineup metrics
-            w_sum = 0.0
-            woba_acc = 0.0
-            xwoba_acc = 0.0
-            luck_acc = 0.0
-            iso_acc = 0.0
-            k_acc = 0.0
-            bb_acc = 0.0
-            same_hand_acc = 0.0
-
-            for slot_idx, pid in enumerate(lineup_pids[:9], start=1):
-                w_slot = BATTING_ORDER_SLOT_PA_WEIGHTS.get(slot_idx, 1.0 / 9.0)
-                st = batter_stats.get(pid)
-                if st is None:
-                    custom_p = cross_league_priors.get(pid) if cross_league_priors else None
-                    base_p = custom_p if custom_p is not None else rookie_b
-                    p_woba = base_p.woba_prior
-                    p_xwoba = base_p.woba_prior
-                    p_luck = 0.0
-                    p_iso = base_p.iso_prior
-                    p_k = base_p.k_pct_prior
-                    p_bb = base_p.bb_pct_prior
-                    s_hand = 0.5
-                else:
-                    p_woba = float(st["platoon_woba"])
-                    p_xwoba = float(st["xwoba_shrunk"])
-                    p_luck = float(st["woba_minus_xwoba_luck"])
-                    p_iso = float(st["platoon_iso"])
-                    p_k = float(st["platoon_k_pct"])
-                    p_bb = float(st["bb_pct_shrunk"])
-                    s_hand = float(st["same_hand"])
-
-                w_sum += w_slot
-                woba_acc += w_slot * p_woba
-                xwoba_acc += w_slot * p_xwoba
-                luck_acc += w_slot * p_luck
-                iso_acc += w_slot * p_iso
-                k_acc += w_slot * p_k
-                bb_acc += w_slot * p_bb
-                same_hand_acc += w_slot * s_hand
-
-            active_set = set(lineup_pids[:9])
-            missing_reg_woba = sum(
-                float(batter_stats[r_pid]["woba_shrunk"]) * (1.0 / 9.0)
-                for r_pid in top_regular_pids
-                if r_pid not in active_set
+            lineup_pids = _resolve_lineup_pids(
+                (gid, g_seq, team_code),
+                batter_stats,
+                custom_lineups_by_game_team,
+                actual_starters_by_game_team,
             )
 
-            row_out[f"{side}_lineup_platoon_woba"] = woba_acc / max(w_sum, 1e-9)
-            row_out[f"{side}_lineup_platoon_iso"] = iso_acc / max(w_sum, 1e-9)
-            row_out[f"{side}_lineup_platoon_k_pct"] = k_acc / max(w_sum, 1e-9)
-            row_out[f"{side}_lineup_platoon_bb_pct"] = bb_acc / max(w_sum, 1e-9)
-            row_out[f"{side}_lineup_same_hand_share"] = same_hand_acc / max(w_sum, 1e-9)
-            row_out[f"{side}_missing_regular_pa_woba"] = float(missing_reg_woba)
-            row_out[f"{side}_lineup_xwoba"] = xwoba_acc / max(w_sum, 1e-9)
-            row_out[f"{side}_woba_minus_xwoba_luck"] = luck_acc / max(w_sum, 1e-9)
+            if not lineup_pids:
+                _write_cold_start_lineup_features(row_out, side, lg_priors, opp_sp_hand)
+                continue
+
+            _write_slot_weighted_lineup_features(
+                row_out,
+                side,
+                lineup_pids,
+                batter_stats,
+                top_regular_pids,
+                rookie_b,
+                cross_league_priors,
+            )
 
         out_rows.append(row_out)
 

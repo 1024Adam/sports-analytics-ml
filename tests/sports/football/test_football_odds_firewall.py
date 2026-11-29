@@ -38,7 +38,7 @@ from sports_ml.sports.football.models import (
     score_football_prediction_ledger,
     train_football_stage1_bundle,
 )
-from tests.sports.football.synthetic import (
+from tests.fixtures.football.synthetic import (
     SyntheticSilver,
     build_synthetic_silver,
     write_synthetic_silver,
@@ -488,6 +488,7 @@ def test_football_cli_shows_market_benchmark_when_odds_present(
     from typer.testing import CliRunner
 
     from sports_ml import cli
+    from sports_ml.cli import context as cli_context
 
     s = build_synthetic_silver(future_weeks=1)
     games = _market_games(s)
@@ -495,7 +496,7 @@ def test_football_cli_shows_market_benchmark_when_odds_present(
         tmp_path, SyntheticSilver(games, s.team_logs, s.qb_logs, s.player_logs, s.availability)
     )
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     runner = CliRunner()
 
     def run(*args: str) -> str:

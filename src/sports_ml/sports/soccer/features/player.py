@@ -15,8 +15,8 @@ from typing import Final
 
 import polars as pl
 
-from sports_ml.core.shrinkage import bayesian_shrinkage
-from sports_ml.core.temporal import (
+from sports_ml.core.features.shrinkage import bayesian_shrinkage
+from sports_ml.core.features.temporal import (
     pregame_ewma,
     pregame_exposure_rate,
     pregame_rolling_mean,
@@ -82,27 +82,31 @@ PRIOR_CONVERSION_FWD: Final[float] = 0.145
 PRIOR_CONVERSION_MID: Final[float] = 0.105
 PRIOR_CONVERSION_DEF: Final[float] = 0.085
 
+_PLAYER_INTERNAL_COLUMNS = [
+    "_starter_num",
+    "open_play_npxg",
+    "set_piece_xg",
+    "_p_min",
+    "_p_npxg_90",
+    "_p_xa_90",
+    "_p_xgchain_90",
+    "_p_xgbuildup_90",
+    "_p_shots_90",
+    "_p_sot_90",
+    "_p_kp_90",
+    "_p_g_90",
+    "_p_a_90",
+    "_p_conv",
+    "missing_regular_minutes_fwd",
+    "missing_regular_minutes_mid",
+    "missing_regular_minutes_def",
+]
 
-def build_soccer_stage2_player_features(
-    outfield_match_logs: pl.DataFrame,
-    team_features: pl.DataFrame,
-    gk_features: pl.DataFrame,
-    *,
-    player_shot_micro_logs: pl.DataFrame | None = None,
-    squad_metadata_df: pl.DataFrame | None = None,
-    stage1_predictions: pl.DataFrame | None = None,
-    excluded_ids_by_match_team: Mapping[tuple[int, str], Sequence[int]] | None = None,
-    windows: Sequence[int] = DEFAULT_SOCCER_PLAYER_WINDOWS,
-    ewma_alpha: float = DEFAULT_SOCCER_EWMA_ALPHA,
-    shrinkage_k: float = OUTFIELD_SHRINKAGE_K,
+
+def _merge_player_shot_micro(
+    prepared: pl.DataFrame, player_shot_micro_logs: pl.DataFrame | None, event_col: str
 ) -> pl.DataFrame:
-    """Construct leak-free pre-match player-matchup features for Stage 2 EPL projections."""
-    prepared = _ensure_outfield_log_columns(outfield_match_logs).with_columns(
-        pl.col("team").map_elements(normalize_soccer_club, return_dtype=pl.Utf8),
-        pl.col("opponent").map_elements(normalize_soccer_club, return_dtype=pl.Utf8),
-    )
-    event_col = "match_id" if "match_id" in prepared.columns else "event_id"
-
+    """Left-join Understat player shot-micro columns, then fall back to npxG-share defaults."""
     if player_shot_micro_logs is not None and not player_shot_micro_logs.is_empty():
         pm_ev_col = "match_id" if "match_id" in player_shot_micro_logs.columns else "event_id"
         pm_cols = ["open_play_npxg", "set_piece_xg"]
@@ -133,13 +137,15 @@ def build_soccer_stage2_player_features(
             )
         else:
             prepared = prepared.with_columns(fallback_expr.alias(col_name))
+    return prepared
 
-    sorted_df = sort_events_chronologically(prepared, extra_tiebreakers=["player_id"])
 
+def _add_position_priors(sorted_df: pl.DataFrame) -> pl.DataFrame:
+    """Attach positional priors and the pre-game appearance count per player."""
     is_fwd = pl.col("position_group") == "FWD"
     is_def = pl.col("position_group") == "DEF"
 
-    with_priors = sorted_df.with_columns(
+    return sorted_df.with_columns(
         pl.col("is_starter").cast(pl.Float64).alias("_starter_num"),
         pl.when(is_fwd)
         .then(PRIOR_MINUTES_FWD)
@@ -210,114 +216,126 @@ def build_soccer_stage2_player_features(
         pregame_sample_count("minutes", group_by="player_id").alias("player_prior_matches_n"),
     )
 
-    exprs: list[pl.Expr] = []
-    for w in windows:
-        n_w = pregame_sample_count("minutes", group_by="player_id", window=w)
-        r_min = pregame_rolling_mean("minutes", window=w, group_by="player_id")
-        r_start_rate = pregame_rolling_mean("_starter_num", window=w, group_by="player_id")
-        r_npxg_90 = pregame_exposure_rate(
-            "npxg", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_xg_90 = pregame_exposure_rate(
-            "xg", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_xa_90 = pregame_exposure_rate(
-            "xa", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_xgchain_90 = pregame_exposure_rate(
-            "xg_chain", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_xgbuildup_90 = pregame_exposure_rate(
-            "xg_buildup", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_shots_90 = pregame_exposure_rate(
-            "shots", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_sot_90 = pregame_exposure_rate(
-            "sot", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_kp_90 = pregame_exposure_rate(
-            "key_passes", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_g_90 = pregame_exposure_rate(
-            "goals", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_a_90 = pregame_exposure_rate(
-            "assists", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_op_npxg_90 = pregame_exposure_rate(
-            "open_play_npxg", "minutes", window=w, group_by="player_id", scale_factor=90.0
-        )
-        r_sp_xg_share = pregame_exposure_rate(
-            "set_piece_xg", "xg", window=w, group_by="player_id", scale_factor=1.0
-        )
 
-        exprs.extend(
-            [
-                bayesian_shrinkage(r_min, n_w, pl.col("_p_min"), shrinkage_k)
-                .clip(0.0, 90.0)
-                .alias(f"rolling_minutes_w{w}"),
-                bayesian_shrinkage(r_start_rate, n_w, 0.65, shrinkage_k)
-                .clip(0.0, 1.0)
-                .alias(f"rolling_start_rate_w{w}"),
-                bayesian_shrinkage(r_npxg_90, n_w, pl.col("_p_npxg_90"), shrinkage_k).alias(
-                    f"rolling_npxg_per_90_w{w}"
-                ),
-                bayesian_shrinkage(
-                    r_op_npxg_90, n_w, 0.78 * pl.col("_p_npxg_90"), shrinkage_k
-                ).alias(f"rolling_open_play_npxg_per_90_w{w}"),
-                bayesian_shrinkage(r_sp_xg_share, n_w, 0.22, shrinkage_k)
-                .clip(0.0, 1.0)
-                .alias(f"rolling_set_piece_xg_share_w{w}"),
-                bayesian_shrinkage(r_xg_90, n_w, pl.col("_p_npxg_90"), shrinkage_k).alias(
-                    f"rolling_xg_per_90_w{w}"
-                ),
-                bayesian_shrinkage(r_xa_90, n_w, pl.col("_p_xa_90"), shrinkage_k).alias(
-                    f"rolling_xa_per_90_w{w}"
-                ),
-                bayesian_shrinkage(r_xgchain_90, n_w, pl.col("_p_xgchain_90"), shrinkage_k).alias(
-                    f"rolling_xg_chain_per_90_w{w}"
-                ),
-                bayesian_shrinkage(
-                    r_xgbuildup_90, n_w, pl.col("_p_xgbuildup_90"), shrinkage_k
-                ).alias(f"rolling_xg_buildup_per_90_w{w}"),
-                bayesian_shrinkage(r_shots_90, n_w, pl.col("_p_shots_90"), shrinkage_k).alias(
-                    f"rolling_shots_per_90_w{w}"
-                ),
-                bayesian_shrinkage(r_sot_90, n_w, pl.col("_p_sot_90"), shrinkage_k).alias(
-                    f"rolling_sot_per_90_w{w}"
-                ),
-                bayesian_shrinkage(r_kp_90, n_w, pl.col("_p_kp_90"), shrinkage_k).alias(
-                    f"rolling_key_passes_per_90_w{w}"
-                ),
-                bayesian_shrinkage(r_g_90, n_w, pl.col("_p_g_90"), shrinkage_k).alias(
-                    f"rolling_goals_per_90_w{w}"
-                ),
-                bayesian_shrinkage(r_a_90, n_w, pl.col("_p_a_90"), shrinkage_k).alias(
-                    f"rolling_assists_per_90_w{w}"
-                ),
-            ]
-        )
+def _window_feature_exprs(w: int, shrinkage_k: float) -> list[pl.Expr]:
+    """Shrunk pre-game rolling expressions for one window length."""
+    n_w = pregame_sample_count("minutes", group_by="player_id", window=w)
+    r_min = pregame_rolling_mean("minutes", window=w, group_by="player_id")
+    r_start_rate = pregame_rolling_mean("_starter_num", window=w, group_by="player_id")
+    r_npxg_90 = pregame_exposure_rate(
+        "npxg", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_xg_90 = pregame_exposure_rate(
+        "xg", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_xa_90 = pregame_exposure_rate(
+        "xa", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_xgchain_90 = pregame_exposure_rate(
+        "xg_chain", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_xgbuildup_90 = pregame_exposure_rate(
+        "xg_buildup", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_shots_90 = pregame_exposure_rate(
+        "shots", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_sot_90 = pregame_exposure_rate(
+        "sot", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_kp_90 = pregame_exposure_rate(
+        "key_passes", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_g_90 = pregame_exposure_rate(
+        "goals", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_a_90 = pregame_exposure_rate(
+        "assists", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_op_npxg_90 = pregame_exposure_rate(
+        "open_play_npxg", "minutes", window=w, group_by="player_id", scale_factor=90.0
+    )
+    r_sp_xg_share = pregame_exposure_rate(
+        "set_piece_xg", "xg", window=w, group_by="player_id", scale_factor=1.0
+    )
 
+    return [
+        bayesian_shrinkage(r_min, n_w, pl.col("_p_min"), shrinkage_k)
+        .clip(0.0, 90.0)
+        .alias(f"rolling_minutes_w{w}"),
+        bayesian_shrinkage(r_start_rate, n_w, 0.65, shrinkage_k)
+        .clip(0.0, 1.0)
+        .alias(f"rolling_start_rate_w{w}"),
+        bayesian_shrinkage(r_npxg_90, n_w, pl.col("_p_npxg_90"), shrinkage_k).alias(
+            f"rolling_npxg_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_op_npxg_90, n_w, 0.78 * pl.col("_p_npxg_90"), shrinkage_k).alias(
+            f"rolling_open_play_npxg_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_sp_xg_share, n_w, 0.22, shrinkage_k)
+        .clip(0.0, 1.0)
+        .alias(f"rolling_set_piece_xg_share_w{w}"),
+        bayesian_shrinkage(r_xg_90, n_w, pl.col("_p_npxg_90"), shrinkage_k).alias(
+            f"rolling_xg_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_xa_90, n_w, pl.col("_p_xa_90"), shrinkage_k).alias(
+            f"rolling_xa_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_xgchain_90, n_w, pl.col("_p_xgchain_90"), shrinkage_k).alias(
+            f"rolling_xg_chain_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_xgbuildup_90, n_w, pl.col("_p_xgbuildup_90"), shrinkage_k).alias(
+            f"rolling_xg_buildup_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_shots_90, n_w, pl.col("_p_shots_90"), shrinkage_k).alias(
+            f"rolling_shots_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_sot_90, n_w, pl.col("_p_sot_90"), shrinkage_k).alias(
+            f"rolling_sot_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_kp_90, n_w, pl.col("_p_kp_90"), shrinkage_k).alias(
+            f"rolling_key_passes_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_g_90, n_w, pl.col("_p_g_90"), shrinkage_k).alias(
+            f"rolling_goals_per_90_w{w}"
+        ),
+        bayesian_shrinkage(r_a_90, n_w, pl.col("_p_a_90"), shrinkage_k).alias(
+            f"rolling_assists_per_90_w{w}"
+        ),
+    ]
+
+
+def _ewma_and_career_exprs(ewma_alpha: float, shrinkage_k: float) -> list[pl.Expr]:
     n_total = pl.col("player_prior_matches_n")
     raw_ewma_min = pregame_ewma("minutes", alpha=ewma_alpha, group_by="player_id")
     raw_career_conv = pregame_exposure_rate(
         "goals", "shots", window=200, group_by="player_id", scale_factor=1.0
     )
 
-    exprs.extend(
-        [
-            bayesian_shrinkage(raw_ewma_min, n_total, pl.col("_p_min"), shrinkage_k)
-            .clip(0.0, 90.0)
-            .alias("rolling_minutes_ewma"),
-            bayesian_shrinkage(
-                raw_career_conv, n_total, pl.col("_p_conv"), CAREER_FINISHING_SHRINKAGE_K
-            ).alias("career_shot_conversion_shrunk"),
-        ]
-    )
+    return [
+        bayesian_shrinkage(raw_ewma_min, n_total, pl.col("_p_min"), shrinkage_k)
+        .clip(0.0, 90.0)
+        .alias("rolling_minutes_ewma"),
+        bayesian_shrinkage(
+            raw_career_conv, n_total, pl.col("_p_conv"), CAREER_FINISHING_SHRINKAGE_K
+        ).alias("career_shot_conversion_shrunk"),
+    ]
 
-    ref_w = 10 if 10 in windows else windows[0]
-    base_df = with_priors.with_columns(exprs).with_columns(
+
+def _add_rolling_features(
+    with_priors: pl.DataFrame,
+    windows: Sequence[int],
+    ewma_alpha: float,
+    shrinkage_k: float,
+    ref_w: int,
+) -> pl.DataFrame:
+    """Compute windowed + EWMA features and alias the reference window to unsuffixed names."""
+    exprs: list[pl.Expr] = []
+    for w in windows:
+        exprs.extend(_window_feature_exprs(w, shrinkage_k))
+    exprs.extend(_ewma_and_career_exprs(ewma_alpha, shrinkage_k))
+
+    return with_priors.with_columns(exprs).with_columns(
         pl.col(f"rolling_minutes_w{ref_w}").alias("rolling_minutes"),
         pl.col(f"rolling_start_rate_w{ref_w}").alias("rolling_start_rate"),
         pl.col(f"rolling_npxg_per_90_w{ref_w}").alias("rolling_npxg_per_90"),
@@ -335,7 +353,11 @@ def build_soccer_stage2_player_features(
         (pl.col("player_prior_matches_n") < shrinkage_k).alias("is_low_sample_player"),
     )
 
-    # Join squad availability & set-piece order (with dynamic redistribution when taker is out)
+
+def _join_squad_availability(
+    base_df: pl.DataFrame, squad_metadata_df: pl.DataFrame | None
+) -> pl.DataFrame:
+    """Join squad availability & set-piece order (priors when no metadata is supplied)."""
     if squad_metadata_df is not None and not squad_metadata_df.is_empty():
         sq_norm = squad_metadata_df.with_columns(
             pl.col("team").map_elements(normalize_soccer_club, return_dtype=pl.Utf8),
@@ -361,13 +383,20 @@ def build_soccer_stage2_player_features(
             pl.lit(99, dtype=pl.Int16).alias("corners_order"),
         )
 
-    base_df = base_df.with_columns(
+    return base_df.with_columns(
         pl.col("availability_weight").fill_null(1.0),
         pl.col("penalties_order").fill_null(99),
         pl.col("direct_freekicks_order").fill_null(99),
         pl.col("corners_order").fill_null(99),
     )
 
+
+def _apply_excluded_players(
+    base_df: pl.DataFrame,
+    excluded_ids_by_match_team: Mapping[tuple[int, str], Sequence[int]] | None,
+    event_col: str,
+) -> pl.DataFrame:
+    """Zero the availability weight of players excluded by pre-match injury/suspension."""
     if excluded_ids_by_match_team:
         excl_pairs = [
             {event_col: int(ev), "team": normalize_soccer_club(t), "player_id": int(pid)}
@@ -386,8 +415,11 @@ def build_soccer_stage2_player_features(
                 )
                 .drop("_is_excl")
             )
+    return base_df
 
-    # Identify active primary penalty/set-piece takers among available players
+
+def _flag_set_piece_takers(base_df: pl.DataFrame, event_col: str) -> pl.DataFrame:
+    """Identify active primary penalty/set-piece takers among available players."""
     eff_pen_order = (
         pl.when(pl.col("availability_weight") > 0.0).then(pl.col("penalties_order")).otherwise(999)
     )
@@ -399,12 +431,20 @@ def build_soccer_stage2_player_features(
     min_team_pen = eff_pen_order.min().over([event_col, "team"])
     min_team_sp = eff_sp_order.min().over([event_col, "team"])
 
-    base_df = base_df.with_columns(
+    return base_df.with_columns(
         ((eff_pen_order == min_team_pen) & (eff_pen_order < 99)).alias("is_penalty_taker"),
         ((eff_sp_order == min_team_sp) & (eff_sp_order < 99)).alias("is_set_piece_taker"),
     )
 
-    # Join vacated injury/suspension positional minutes from roster strength builder
+
+def _join_vacated_minutes(
+    base_df: pl.DataFrame,
+    outfield_match_logs: pl.DataFrame,
+    ref_w: int,
+    excluded_ids_by_match_team: Mapping[tuple[int, str], Sequence[int]] | None,
+    event_col: str,
+) -> pl.DataFrame:
+    """Join vacated injury/suspension positional minutes from the roster strength builder."""
     roster_df = build_soccer_roster_strength_features(
         outfield_match_logs,
         window=ref_w,
@@ -420,7 +460,7 @@ def build_soccer_stage2_player_features(
             "missing_regular_minutes_def",
         ]
     )
-    joined = base_df.join(vacated_lookup, on=[event_col, "team"], how="left").with_columns(
+    return base_df.join(vacated_lookup, on=[event_col, "team"], how="left").with_columns(
         pl.when(pl.col("position_group") == "FWD")
         .then(pl.col("missing_regular_minutes_fwd").fill_null(0.0))
         .when(pl.col("position_group") == "DEF")
@@ -429,7 +469,14 @@ def build_soccer_stage2_player_features(
         .alias("team_injury_vacated_minutes_pos")
     )
 
-    # Join opponent defensive suppression features & team rest/congestion
+
+def _join_opponent_context(
+    joined: pl.DataFrame,
+    team_features: pl.DataFrame,
+    gk_features: pl.DataFrame,
+    event_col: str,
+) -> pl.DataFrame:
+    """Join opponent defensive suppression, team rest/congestion, and opponent starting GK."""
     if not team_features.is_empty():
         t_ev_col = "match_id" if "match_id" in team_features.columns else "event_id"
         opp_lookup = team_features.select(
@@ -485,13 +532,17 @@ def build_soccer_stage2_player_features(
         ).unique(subset=[event_col, "opponent"], keep="last")
         joined = joined.join(g_lookup, on=[event_col, "opponent"], how="left")
 
-    joined = joined.with_columns(
+    return joined.with_columns(
         pl.col("opp_gk_gsaa_per_90_shrunk").fill_null(PRIOR_GK_GSAA_PER_90)
         if "opp_gk_gsaa_per_90_shrunk" in joined.columns
         else pl.lit(PRIOR_GK_GSAA_PER_90).alias("opp_gk_gsaa_per_90_shrunk")
     )
 
-    # Join Stage 1 macro match conditioning signals (P(Win), P(Draw), Expected Team Goals)
+
+def _join_stage1_conditioning(
+    joined: pl.DataFrame, stage1_predictions: pl.DataFrame | None, event_col: str
+) -> pl.DataFrame:
+    """Join Stage 1 macro match conditioning signals (P(Win), P(Draw), Expected Team Goals)."""
     if stage1_predictions is not None and not stage1_predictions.is_empty():
         s1_ev_col = "match_id" if "match_id" in stage1_predictions.columns else "event_id"
         s1_lookup = stage1_predictions.select(
@@ -504,7 +555,7 @@ def build_soccer_stage2_player_features(
                 pl.col("expected_away_goals").alias("_s1_away_goals"),
             ]
         ).unique(subset=[event_col], keep="last")
-        joined = (
+        return (
             joined.join(s1_lookup, on=[event_col], how="left")
             .with_columns(
                 pl.when(pl.col("is_home"))
@@ -529,31 +580,48 @@ def build_soccer_stage2_player_features(
                 ]
             )
         )
-    else:
-        joined = joined.with_columns(
-            pl.lit(0.38, dtype=pl.Float64).alias("stage1_team_win_prob"),
-            pl.lit(0.24, dtype=pl.Float64).alias("stage1_draw_prob"),
-            pl.lit(1.45, dtype=pl.Float64).alias("stage1_expected_team_goals"),
-        )
+    return joined.with_columns(
+        pl.lit(0.38, dtype=pl.Float64).alias("stage1_team_win_prob"),
+        pl.lit(0.24, dtype=pl.Float64).alias("stage1_draw_prob"),
+        pl.lit(1.45, dtype=pl.Float64).alias("stage1_expected_team_goals"),
+    )
 
-    drop_internal = [
-        "_starter_num",
-        "open_play_npxg",
-        "set_piece_xg",
-        "_p_min",
-        "_p_npxg_90",
-        "_p_xa_90",
-        "_p_xgchain_90",
-        "_p_xgbuildup_90",
-        "_p_shots_90",
-        "_p_sot_90",
-        "_p_kp_90",
-        "_p_g_90",
-        "_p_a_90",
-        "_p_conv",
-        "missing_regular_minutes_fwd",
-        "missing_regular_minutes_mid",
-        "missing_regular_minutes_def",
-    ]
-    cleaned = joined.drop([c for c in drop_internal if c in joined.columns])
+
+def build_soccer_stage2_player_features(
+    outfield_match_logs: pl.DataFrame,
+    team_features: pl.DataFrame,
+    gk_features: pl.DataFrame,
+    *,
+    player_shot_micro_logs: pl.DataFrame | None = None,
+    squad_metadata_df: pl.DataFrame | None = None,
+    stage1_predictions: pl.DataFrame | None = None,
+    excluded_ids_by_match_team: Mapping[tuple[int, str], Sequence[int]] | None = None,
+    windows: Sequence[int] = DEFAULT_SOCCER_PLAYER_WINDOWS,
+    ewma_alpha: float = DEFAULT_SOCCER_EWMA_ALPHA,
+    shrinkage_k: float = OUTFIELD_SHRINKAGE_K,
+) -> pl.DataFrame:
+    """Construct leak-free pre-match player-matchup features for Stage 2 EPL projections."""
+    prepared = _ensure_outfield_log_columns(outfield_match_logs).with_columns(
+        pl.col("team").map_elements(normalize_soccer_club, return_dtype=pl.Utf8),
+        pl.col("opponent").map_elements(normalize_soccer_club, return_dtype=pl.Utf8),
+    )
+    event_col = "match_id" if "match_id" in prepared.columns else "event_id"
+
+    prepared = _merge_player_shot_micro(prepared, player_shot_micro_logs, event_col)
+    sorted_df = sort_events_chronologically(prepared, extra_tiebreakers=["player_id"])
+    with_priors = _add_position_priors(sorted_df)
+
+    ref_w = 10 if 10 in windows else windows[0]
+    base_df = _add_rolling_features(with_priors, windows, ewma_alpha, shrinkage_k, ref_w)
+
+    base_df = _join_squad_availability(base_df, squad_metadata_df)
+    base_df = _apply_excluded_players(base_df, excluded_ids_by_match_team, event_col)
+    base_df = _flag_set_piece_takers(base_df, event_col)
+    joined = _join_vacated_minutes(
+        base_df, outfield_match_logs, ref_w, excluded_ids_by_match_team, event_col
+    )
+    joined = _join_opponent_context(joined, team_features, gk_features, event_col)
+    joined = _join_stage1_conditioning(joined, stage1_predictions, event_col)
+
+    cleaned = joined.drop([c for c in _PLAYER_INTERNAL_COLUMNS if c in joined.columns])
     return sort_events_chronologically(cleaned, extra_tiebreakers=["player_id"])

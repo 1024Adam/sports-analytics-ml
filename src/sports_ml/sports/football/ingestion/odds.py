@@ -15,7 +15,8 @@ Silver `games.parquet`:
    bookmakers). It only fills not-yet-final games and is skipped silently without a key, when
    offline, or on any API failure.
 
-Two-way moneyline probabilities are power de-vigged through `core.market.devig_probabilities`.
+Two-way moneyline probabilities are power de-vigged through
+`core.market.market.devig_probabilities`.
 Everything produced here is strictly evaluation-only; `market_*` columns are stripped from every
 feature builder by the Milestone 24 firewall.
 """
@@ -25,7 +26,7 @@ from __future__ import annotations
 import csv
 import io
 import os
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from statistics import mean
 from typing import Any, Final
@@ -33,8 +34,9 @@ from typing import Any, Final
 import httpx
 import polars as pl
 
-from sports_ml.core.cache import read_cached_bytes, resolve_cache_read_path, write_cached_json
-from sports_ml.core.market import american_to_decimal, devig_probabilities
+from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_cached_json
+from sports_ml.core.market.market import american_to_decimal, devig_probabilities
+from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 from sports_ml.sports.football.constants import (
     normalize_football_team,
 )
@@ -168,31 +170,23 @@ def parse_the_odds_api_payload(payload: list[dict[str, Any]]) -> pl.DataFrame:
     rows: list[dict[str, Any]] = []
     for event in payload:
         home, away = _team(event.get("home_team")), _team(event.get("away_team"))
-        kickoff = str(event.get("commence_time") or "")
-        try:
-            game_date = (
-                datetime.fromisoformat(kickoff.replace("Z", "+00:00")).astimezone(UTC).date()
-            )
-        except ValueError:
-            continue
-        if home is None or away is None:
+        game_date = parse_commence_date(event)
+        if game_date is None or home is None or away is None:
             continue
         h2h_home: list[float] = []
         h2h_away: list[float] = []
         spreads: list[float] = []
         totals: list[float] = []
-        for book in event.get("bookmakers") or []:
-            for market in book.get("markets") or []:
-                key = market.get("key")
-                for out in market.get("outcomes") or []:
-                    name = str(out.get("name") or "")
-                    price, point = _float(out.get("price")), _float(out.get("point"))
-                    if key == "h2h" and price is not None:
-                        (h2h_home if _team(name) == home else h2h_away).append(price)
-                    elif key == "spreads" and point is not None and _team(name) == home:
-                        spreads.append(point)
-                    elif key == "totals" and point is not None and name.lower() == "over":
-                        totals.append(point)
+        for key, outcomes in iter_event_markets(event):
+            for out in outcomes:
+                name = str(out.get("name") or "")
+                price, point = _float(out.get("price")), _float(out.get("point"))
+                if key == "h2h" and price is not None:
+                    (h2h_home if _team(name) == home else h2h_away).append(price)
+                elif key == "spreads" and point is not None and _team(name) == home:
+                    spreads.append(point)
+                elif key == "totals" and point is not None and name.lower() == "over":
+                    totals.append(point)
         quote = odds_row(
             home_decimal=mean(h2h_home) if h2h_home else None,
             away_decimal=mean(h2h_away) if h2h_away else None,

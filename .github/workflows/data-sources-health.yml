@@ -31,7 +31,9 @@ jobs:
         run: uv sync --locked
 
       - name: Probe NHL Hockey upstream data sources (NHL API, MoneyPuck & DailyFaceoff)
+        id: hockey
         run: uv run sports-ml check-sources --sport hockey
 
       - name: Probe EPL Soccer upstream data sources (FPL API, Understat & Football-Data)
+        if: ${{ (success() || failure()) && (steps.hockey.outcome == 'success' || steps.hockey.outcome == 'failure') }}
         run: uv run sports-ml check-sources --sport soccer

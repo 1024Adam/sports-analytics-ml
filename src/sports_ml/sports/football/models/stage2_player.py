@@ -29,8 +29,10 @@ from scipy.stats import poisson
 from sklearn.linear_model import Ridge
 
 from sports_ml.config import RANDOM_SEED
+from sports_ml.core.data.frames import float_column
+from sports_ml.core.data.frames import safe_div as _safe_div
 from sports_ml.sports.football.constants import POSITION_PRIORS, YPRR_PRIORS
-from sports_ml.sports.football.features.player_columns import (
+from sports_ml.sports.football.features.player import (
     STAGE2_PLAYER_FEATURE_COLUMNS,
     STAGE2_TARGET_COLUMNS,
 )
@@ -106,10 +108,6 @@ _ACTUAL_TO_PROJ: Final[dict[str, str]] = {
 }
 
 
-def _f64(df: pl.DataFrame, col: str, fill: float = 0.0) -> NDArray[np.float64]:
-    return np.asarray(df[col].cast(pl.Float64).fill_null(fill).to_numpy(), dtype=np.float64)
-
-
 def team_context_from_stage1(stage1_preds: pl.DataFrame) -> pl.DataFrame:
     """Return `(game_id, team, team_mu, opp_mu, margin_own, total)` from Stage 1 predictions."""
     home = stage1_preds.select(
@@ -143,20 +141,16 @@ def _zero_inflated(p: NDArray[np.float64], full: NDArray[np.float64]) -> NDArray
     return np.asarray(np.clip(p * full, 0.0, 1.0), dtype=np.float64)
 
 
-def _safe_div(num: NDArray[np.float64], den: NDArray[np.float64]) -> NDArray[np.float64]:
-    return np.divide(num, den, out=np.zeros_like(num), where=den > 1e-12)
-
-
 def add_threshold_probabilities(
     proj: pl.DataFrame, cv: dict[str, float] | None = None
 ) -> pl.DataFrame:
     """Append zero-inflated threshold probabilities and `prob_anytime_td` to projections."""
     cvs = {**DEFAULT_CV, **(cv or {})}
-    p = np.clip(_f64(proj, "p_active", 1.0), 0.0, 1.0)
+    p = np.clip(float_column(proj, "p_active", 1.0), 0.0, 1.0)
     active = p > 1e-12
 
     def full(col: str) -> NDArray[np.float64]:
-        return _safe_div(_f64(proj, col), p) * active
+        return _safe_div(float_column(proj, col, 0.0), p) * active
 
     pass_yds, rush_yds, rec_yds = full("proj_pass_yds"), full("proj_rush_yds"), full("proj_rec_yds")
     pass_td, rec = full("proj_pass_td"), full("proj_rec")
@@ -380,10 +374,10 @@ class Stage2FootballPlayerModel:
 
     @staticmethod
     def _opp_features(ctx: pl.DataFrame) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        margin = _f64(ctx, "margin_own")
-        total = _f64(ctx, "total")
-        pace = _f64(ctx, "team_pace_plays_pg", 63.0)
-        pass_rate = _f64(ctx, "team_pass_rate", 0.58)
+        margin = float_column(ctx, "margin_own", 0.0)
+        total = float_column(ctx, "total", 0.0)
+        pace = float_column(ctx, "team_pace_plays_pg", 63.0)
+        pass_rate = float_column(ctx, "team_pass_rate", 0.58)
         x_pass = np.column_stack([-margin, total, pace * pass_rate])
         x_rush = np.column_stack([margin, total, pace * (1.0 - pass_rate)])
         return x_pass, x_rush
@@ -421,10 +415,10 @@ class Stage2FootballPlayerModel:
         # Game-script prior: each point of expected margin shifts >= 0.10 attempts to the run
         # (or away from the pass); the ridge learns the residual with non-negative coefficients.
         self._pass_model = Ridge(alpha=self.ridge_alpha, positive=True, solver="lbfgs").fit(
-            x_pass, _f64(team, "y_pass") - SCRIPT_FLOOR_PASS * x_pass[:, 0]
+            x_pass, float_column(team, "y_pass", 0.0) - SCRIPT_FLOOR_PASS * x_pass[:, 0]
         )
         self._rush_model = Ridge(alpha=self.ridge_alpha, positive=True, solver="lbfgs").fit(
-            x_rush, _f64(team, "y_rush") - SCRIPT_FLOOR_RUSH * x_rush[:, 0]
+            x_rush, float_column(team, "y_rush", 0.0) - SCRIPT_FLOOR_RUSH * x_rush[:, 0]
         )
         self._is_fitted = True
 
@@ -442,7 +436,7 @@ class Stage2FootballPlayerModel:
             sub = merged.filter(pl.col("position").is_in(pos) & (pl.col(proj_col) > 1.0))
             if sub.height >= 30:
                 mean = float(sub[proj_col].mean())  # type: ignore[arg-type]
-                resid = _f64(sub, actual_col) - _f64(sub, proj_col)
+                resid = float_column(sub, actual_col, 0.0) - float_column(sub, proj_col, 0.0)
                 self.cv[key] = float(np.clip(np.std(resid) / max(mean, 1e-9), *CV_BOUNDS))
         return self
 
@@ -476,12 +470,14 @@ class Stage2FootballPlayerModel:
             on=["game_id", "team"],
             how="left",
         )
-        mu_scale = (_f64(df, "team_mu", self.league_mu) / self.league_mu) ** TD_EXPOSURE_POWER
+        mu_scale = (
+            float_column(df, "team_mu", self.league_mu) / self.league_mu
+        ) ** TD_EXPOSURE_POWER
         pos = df["position"].to_list()
         is_qb = np.array([p == "QB" for p in pos])
-        pass_idx = 1.0 + DEFENSE_SENSITIVITY * (_f64(df, "opp_def_pass_yds_idx", 1.0) - 1.0)
-        rush_idx = 1.0 + DEFENSE_SENSITIVITY * (_f64(df, "opp_def_rush_yds_idx", 1.0) - 1.0)
-        rec_idx = 1.0 + DEFENSE_SENSITIVITY * (_f64(df, "opp_def_rec_yds_idx", 1.0) - 1.0)
+        pass_idx = 1.0 + DEFENSE_SENSITIVITY * (float_column(df, "opp_def_pass_yds_idx", 1.0) - 1.0)
+        rush_idx = 1.0 + DEFENSE_SENSITIVITY * (float_column(df, "opp_def_rush_yds_idx", 1.0) - 1.0)
+        rec_idx = 1.0 + DEFENSE_SENSITIVITY * (float_column(df, "opp_def_rec_yds_idx", 1.0) - 1.0)
         rz_prior = np.array(
             [
                 POSITION_PRIORS.get(p, POSITION_PRIORS["WR"])["rz_target_share"]
@@ -491,34 +487,43 @@ class Stage2FootballPlayerModel:
             ]
         )
         rz_mult = np.clip(
-            np.sqrt(np.maximum(_f64(df, "rz_target_share", 0.0), 1e-3) / rz_prior), 0.6, 1.8
+            np.sqrt(np.maximum(float_column(df, "rz_target_share", 0.0), 1e-3) / rz_prior),
+            0.6,
+            1.8,
         )
         gl_prior = np.array(
             [POSITION_PRIORS["RB"]["gl_carry_share"] if p == "RB" else 0.02 for p in pos]
         )
         gl_mult = np.clip(
-            np.sqrt(np.maximum(_f64(df, "gl_carry_share", 0.0), 1e-3) / gl_prior), 0.6, 1.8
+            np.sqrt(np.maximum(float_column(df, "gl_carry_share", 0.0), 1e-3) / gl_prior),
+            0.6,
+            1.8,
         )
         # Wind/cold/rain lower yards per attempt and per target (never raise them)
         env_mult = np.clip(
-            1.0 - ENV_PASSING_YARDS_SENSITIVITY * _f64(df, "env_passing_penalty"),
+            1.0 - ENV_PASSING_YARDS_SENSITIVITY * float_column(df, "env_passing_penalty", 0.0),
             ENV_PASSING_YARDS_FLOOR,
             1.0,
         )
-        p_act = np.clip(_f64(df, "p_active", 1.0), 0.0, 1.0)
-        pass_share = _f64(df, "pass_att_share", 0.0)
+        p_act = np.clip(float_column(df, "p_active", 1.0), 0.0, 1.0)
+        pass_share = float_column(df, "pass_att_share", 0.0)
         qb_w = np.where(is_qb, pass_share * p_act, 0.0)
-        team_pass = _f64(df, "team_pass_att", 0.0)
-        team_rush = _f64(df, "team_rush_att", 0.0)
+        team_pass = float_column(df, "team_pass_att", 0.0)
+        team_rush = float_column(df, "team_rush_att", 0.0)
         qb_sum = (
             df.with_columns(pl.Series("_w", qb_w))
             .group_by("game_id", "team")
             .agg(pl.col("_w").sum().alias("_s"))
         )
-        qb_norm = _f64(df.join(qb_sum, on=["game_id", "team"], how="left"), "_s", 0.0)
-        ryoe = _f64(df, "rush_yards_over_expected_per_att")
+        qb_norm = float_column(df.join(qb_sum, on=["game_id", "team"], how="left"), "_s", 0.0)
+        ryoe = float_column(df, "rush_yards_over_expected_per_att", 0.0)
         carry_rate = (
-            np.where(is_qb, _f64(df, "qb_rush_ypc"), _f64(df, "rush_ypc")) + RYOE_BLEND * ryoe
+            np.where(
+                is_qb,
+                float_column(df, "qb_rush_ypc", 0.0),
+                float_column(df, "rush_ypc", 0.0),
+            )
+            + RYOE_BLEND * ryoe
         )
         yprr_prior = np.array([YPRR_PRIORS.get(p, np.nan) for p in pos])
         yprr_mult = np.where(
@@ -527,30 +532,47 @@ class Stage2FootballPlayerModel:
             np.clip(
                 1.0
                 + YPRR_BLEND
-                * (_f64(df, "yprr") / np.where(np.isnan(yprr_prior), 1.0, yprr_prior) - 1.0),
+                * (
+                    float_column(df, "yprr", 0.0) / np.where(np.isnan(yprr_prior), 1.0, yprr_prior)
+                    - 1.0
+                ),
                 *YPRR_MULT_BOUNDS,
             ),
         )
-        carry_td = np.where(is_qb, _f64(df, "qb_rush_td_per_carry"), _f64(df, "rush_td_per_carry"))
+        carry_td = np.where(
+            is_qb,
+            float_column(df, "qb_rush_td_per_carry", 0.0),
+            float_column(df, "rush_td_per_carry", 0.0),
+        )
         return df.with_columns(
             pl.Series("proj_pass_att", np.where(is_qb, team_pass * _safe_div(qb_w, qb_norm), 0.0)),
-            pl.Series("proj_carries", team_rush * _f64(df, "carry_share") * p_act),
+            pl.Series("proj_carries", team_rush * float_column(df, "carry_share", 0.0) * p_act),
             pl.Series(
                 "proj_targets",
-                np.where(is_qb, 0.0, team_pass * _f64(df, "target_share") * p_act),
+                np.where(is_qb, 0.0, team_pass * float_column(df, "target_share", 0.0) * p_act),
             ),
-            pl.Series("r_comp", np.where(is_qb, _f64(df, "qb_comp_rate"), 0.0)),
+            pl.Series("r_comp", np.where(is_qb, float_column(df, "qb_comp_rate", 0.0), 0.0)),
             pl.Series(
-                "r_ypa", np.where(is_qb, _f64(df, "qb_yds_per_att") * pass_idx * env_mult, 0.0)
+                "r_ypa",
+                np.where(is_qb, float_column(df, "qb_yds_per_att", 0.0) * pass_idx * env_mult, 0.0),
             ),
-            pl.Series("r_td_att", np.where(is_qb, _f64(df, "qb_td_per_att") * mu_scale, 0.0)),
-            pl.Series("r_int_att", np.where(is_qb, _f64(df, "qb_int_per_att"), 0.0)),
+            pl.Series(
+                "r_td_att",
+                np.where(is_qb, float_column(df, "qb_td_per_att", 0.0) * mu_scale, 0.0),
+            ),
+            pl.Series("r_int_att", np.where(is_qb, float_column(df, "qb_int_per_att", 0.0), 0.0)),
             pl.Series("r_ypc", carry_rate * rush_idx),
             pl.Series("r_td_carry", carry_td * mu_scale * np.where(is_qb, 1.0, gl_mult)),
-            pl.Series("r_catch", _f64(df, "catch_rate")),
-            pl.Series("r_ypt", _f64(df, "rec_yds_per_target") * rec_idx * env_mult * yprr_mult),
+            pl.Series("r_catch", float_column(df, "catch_rate", 0.0)),
             pl.Series(
-                "r_td_tgt", _f64(df, "rec_td_per_target") * mu_scale * np.where(is_qb, 0.0, rz_mult)
+                "r_ypt",
+                float_column(df, "rec_yds_per_target", 0.0) * rec_idx * env_mult * yprr_mult,
+            ),
+            pl.Series(
+                "r_td_tgt",
+                float_column(df, "rec_td_per_target", 0.0)
+                * mu_scale
+                * np.where(is_qb, 0.0, rz_mult),
             ),
         )
 
@@ -614,7 +636,7 @@ class Stage2FootballPlayerModel:
             sub = proj.filter(pl.col("position") == pos)
             if sub.is_empty():
                 continue
-            a, p = _f64(sub, actual), _f64(sub, projected)
+            a, p = float_column(sub, actual, 0.0), float_column(sub, projected, 0.0)
             metrics[f"mae_{pos.lower()}_{projected}"] = float(np.mean(np.abs(a - p)))
             metrics[f"baseline_mae_{pos.lower()}_{projected}"] = float(
                 np.mean(np.abs(a - np.mean(a)))

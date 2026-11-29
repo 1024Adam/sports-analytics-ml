@@ -14,7 +14,7 @@ from sports_ml.sports.baseball.ingestion.lineups import (
     BaseballStarterStatus,
     ResolvedBaseballTeamLineup,
 )
-from sports_ml.sports.baseball.ingestion.mlb_api import (
+from sports_ml.sports.baseball.ingestion.mlb import (
     MLB_STATSAPI_BASE_URL,
     MLBStatsAPIClient,
     derive_active_baseball_season,
@@ -23,11 +23,13 @@ from sports_ml.sports.baseball.ingestion.mlb_api import (
     parse_mlb_schedule_payload,
     parse_mlb_schedule_team_logs,
 )
-from sports_ml.sports.baseball.ingestion.npb_client import (
+from sports_ml.sports.baseball.ingestion.npb import (
     NPB_BIS_BASE_URL,
     NPB_GAME_ID_OFFSET,
     NPBClient,
     build_npb_team_logs_from_games,
+    compute_npb_dips_and_tactical_micro_features,
+    compute_npb_venue_park_interaction,
     namespace_npb_game_id,
     parse_npb_boxscore_payload,
     parse_npb_calendar_html,
@@ -35,10 +37,6 @@ from sports_ml.sports.baseball.ingestion.npb_client import (
     parse_npb_schedule_payload,
     resolve_npb_sub_league_and_dh,
     resolve_npb_venue,
-)
-from sports_ml.sports.baseball.ingestion.npb_micro import (
-    compute_npb_dips_and_tactical_micro_features,
-    compute_npb_venue_park_interaction,
 )
 from sports_ml.sports.baseball.ingestion.odds import (
     BASEBALL_ODDS_SCHEMA,

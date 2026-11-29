@@ -1,7 +1,6 @@
 """NHL data ingestion and Silver lakehouse reconciliation (`sports/hockey/ingestion/`)."""
 
 from sports_ml.sports.hockey.ingestion.health import (
-    DataSourceHealthResult,
     check_dailyfaceoff_source,
     check_hockey_data_sources,
     check_moneypuck_source,
@@ -52,7 +51,6 @@ from sports_ml.sports.hockey.ingestion.shifts import (
 )
 
 __all__ = [
-    "DataSourceHealthResult",
     "GoalieConfirmationStatus",
     "HockeySilverReconciler",
     "MoneyPuckClient",

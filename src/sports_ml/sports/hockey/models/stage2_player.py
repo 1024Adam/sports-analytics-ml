@@ -18,7 +18,7 @@ from lightgbm import LGBMRegressor
 from numpy.typing import NDArray
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.market.market import is_forbidden_market_column
 
 STAGE2_SKATER_FEATURE_COLS: Final[tuple[str, ...]] = (
     "rolling_toi_ev_min",
@@ -312,13 +312,20 @@ class Stage2PlayerProjectionModel:
                 pl.lit(None, dtype=pl.Float64).alias("prob_1plus_point"),
             )
 
+        x_mat = self._extract_matrix(player_features_df)
+        proj_ev, proj_pp, proj_tot_toi = self._project_toi(player_features_df, x_mat)
+        proj_sog, raw_goals, raw_assists = self._project_counts(
+            player_features_df, x_mat, proj_tot_toi
+        )
+        return self._assemble_projections(
+            player_features_df, proj_ev, proj_pp, proj_tot_toi, proj_sog, raw_goals, raw_assists
+        )
+
+    def _project_toi(
+        self, player_features_df: pl.DataFrame, x_mat: NDArray[np.float64]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
         assert self._toi_ev_model is not None
         assert self._toi_pp_model is not None
-        assert self._sog_model is not None
-        assert self._goals_model is not None
-        assert self._assists_model is not None
-
-        x_mat = self._extract_matrix(player_features_df)
         w_gbdt = self.gbdt_blend_weight
 
         # 1. Skater TOI Projector (blends GBDT with rolling usage + vacated injury TOI bump)
@@ -346,6 +353,19 @@ class Stage2PlayerProjectionModel:
         proj_ev = np.clip(w_gbdt * gbdt_ev + (1.0 - w_gbdt) * prior_ev, 1.0, 30.0)
         proj_pp = np.clip(w_gbdt * gbdt_pp + (1.0 - w_gbdt) * prior_pp, 0.0, 12.0)
         proj_tot_toi = np.clip(proj_ev + proj_pp, 1.0, 35.0)
+
+        return proj_ev, proj_pp, proj_tot_toi
+
+    def _project_counts(
+        self,
+        player_features_df: pl.DataFrame,
+        x_mat: NDArray[np.float64],
+        proj_tot_toi: NDArray[np.float64],
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        assert self._sog_model is not None
+        assert self._goals_model is not None
+        assert self._assists_model is not None
+        w_gbdt = self.gbdt_blend_weight
 
         # 2. Structural rate*exposure priors conditioned on opponent defense, goalie GSAx & Stage 1
         sog_60 = np.asarray(
@@ -414,6 +434,18 @@ class Stage2PlayerProjectionModel:
         raw_goals = np.clip(w_gbdt * gbdt_goals + (1.0 - w_gbdt) * struct_goals, 1e-4, 6.0)
         raw_assists = np.clip(w_gbdt * gbdt_assists + (1.0 - w_gbdt) * struct_assists, 1e-4, 6.0)
 
+        return proj_sog, raw_goals, raw_assists
+
+    def _assemble_projections(
+        self,
+        player_features_df: pl.DataFrame,
+        proj_ev: NDArray[np.float64],
+        proj_pp: NDArray[np.float64],
+        proj_tot_toi: NDArray[np.float64],
+        proj_sog: NDArray[np.float64],
+        raw_goals: NDArray[np.float64],
+        raw_assists: NDArray[np.float64],
+    ) -> pl.DataFrame:
         with_raw = player_features_df.with_columns(
             pl.Series("proj_toi_ev_min", proj_ev, dtype=pl.Float64),
             pl.Series("proj_toi_pp_min", proj_pp, dtype=pl.Float64),

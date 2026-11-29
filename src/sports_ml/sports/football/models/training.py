@@ -14,10 +14,10 @@ import numpy as np
 import polars as pl
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.evaluation import evaluate_probabilities
-from sports_ml.core.registry import LoadedModelBundle, ModelRegistry
-from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.sports.football.models.stage1_game import (
+from sports_ml.core.features.temporal import sort_events_chronologically
+from sports_ml.core.modeling.evaluation import evaluate_probabilities
+from sports_ml.core.modeling.registry import LoadedModelBundle, ModelRegistry
+from sports_ml.sports.football.models.stage1 import (
     Stage1FootballGameModel,
     run_football_stage1_walk_forward_backtest,
 )

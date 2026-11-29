@@ -15,7 +15,7 @@ import httpx
 import polars as pl
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from sports_ml.core.cache import (
+from sports_ml.core.data.cache import (
     read_cached_bytes,
     resolve_cache_read_path,
     write_gzip_bytes,

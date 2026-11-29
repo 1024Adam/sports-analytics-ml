@@ -13,8 +13,8 @@ from sports_ml.core.contracts import (
     StarterModifierHook,
     VenueModifierHook,
 )
-from sports_ml.core.ratings import PairwiseEloEngine
-from sports_ml.core.temporal import pregame_exposure_rate
+from sports_ml.core.features.ratings import PairwiseEloEngine
+from sports_ml.core.features.temporal import pregame_exposure_rate
 from sports_ml.sports.baseball import (
     ALL_BASEBALL_CLUBS,
     BASEBALL_BALLPARKS,
@@ -24,8 +24,6 @@ from sports_ml.sports.baseball import (
     get_ballpark_metadata,
     get_baseball_club_metadata,
     normalize_baseball_team,
-    outs_to_true_innings,
-    parse_baseball_ip_to_outs,
     resolve_team_league,
 )
 from sports_ml.sports.baseball.constants import (
@@ -37,6 +35,10 @@ from sports_ml.sports.baseball.constants import (
 from sports_ml.sports.baseball.features import (
     BaseballStarterEloHook,
     BaseballVenueEloHook,
+)
+from sports_ml.sports.baseball.innings import (
+    outs_to_true_innings,
+    parse_baseball_ip_to_outs,
 )
 
 

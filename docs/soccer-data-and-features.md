@@ -104,7 +104,7 @@ All Silver tables are stored under `data/silver/soccer/` and strictly sorted by 
 ## 3. Temporal Firewall, Exposure Basis & Shrinkage Priors
 
 ### 3.1 Per-90 Exposure Rates (`scale_factor = 90.0`)
-All rate features for EPL teams and players are normalized per 90 minutes using `pregame_exposure_rate(..., scale_factor=90.0)` from `src/sports_ml/core/temporal.py` with a strict `.shift(1)` over `(start_time_utc, event_seq, match_id)`:
+All rate features for EPL teams and players are normalized per 90 minutes using `pregame_exposure_rate(..., scale_factor=90.0)` from `src/sports_ml/core/features/temporal.py` with a strict `.shift(1)` over `(start_time_utc, event_seq, match_id)`:
 
 $$\text{Rate}_{90}(x) = 90.0 \cdot \frac{\sum_{t-W}^{t-1} x}{\sum_{t-W}^{t-1} \text{minutes}}$$
 

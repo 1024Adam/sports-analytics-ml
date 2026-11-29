@@ -13,14 +13,15 @@ from typing import Literal
 
 import httpx
 
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.sports.baseball.constants import SILVER_BASEBALL_GAMES_SCHEMA
-from sports_ml.sports.baseball.ingestion.mlb_api import (
+from sports_ml.sports.baseball.ingestion.mlb import (
     MLB_STATSAPI_BASE_URL,
     MLBStatsAPIClient,
     derive_active_baseball_season,
     parse_mlb_schedule_payload,
 )
-from sports_ml.sports.baseball.ingestion.npb_client import (
+from sports_ml.sports.baseball.ingestion.npb import (
     NPB_BIS_BASE_URL,
     NPBClient,
     parse_npb_schedule_payload,
@@ -29,7 +30,6 @@ from sports_ml.sports.baseball.ingestion.statcast import (
     STATCAST_BASE_URL,
     StatcastClient,
 )
-from sports_ml.sports.hockey.ingestion.health import DataSourceHealthResult
 
 
 def check_mlb_statsapi_source(

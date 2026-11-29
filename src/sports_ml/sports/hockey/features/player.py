@@ -14,9 +14,9 @@ from typing import Final
 
 import polars as pl
 
-from sports_ml.core.schedule import compute_schedule_features
-from sports_ml.core.shrinkage import bayesian_shrinkage
-from sports_ml.core.temporal import (
+from sports_ml.core.features.schedule import compute_schedule_features
+from sports_ml.core.features.shrinkage import bayesian_shrinkage
+from sports_ml.core.features.temporal import (
     pregame_ewma,
     pregame_exposure_rate,
     pregame_rolling_mean,
@@ -65,21 +65,10 @@ PRIOR_SH_PCT_F: Final[float] = 0.105
 PRIOR_SH_PCT_D: Final[float] = 0.052
 
 
-def build_stage2_player_features(
-    skater_game_logs: pl.DataFrame,
-    team_features: pl.DataFrame,
-    goalie_features: pl.DataFrame,
-    *,
-    skater_pbp_micro_logs: pl.DataFrame | None = None,
-    stage1_predictions: pl.DataFrame | None = None,
-    windows: Sequence[int] = DEFAULT_PLAYER_WINDOWS,
-    ewma_alpha: float = DEFAULT_EWMA_ALPHA,
-    shrinkage_k: float = SKATER_SHRINKAGE_K,
+def _merge_skater_micro_logs(
+    prepared: pl.DataFrame, skater_pbp_micro_logs: pl.DataFrame | None, event_col: str
 ) -> pl.DataFrame:
-    """Construct leak-free pre-game player-matchup features for Stage 2 stat projections."""
-    prepared = _ensure_skater_log_columns(skater_game_logs)
-    event_col = "game_id" if "game_id" in prepared.columns else "event_id"
-
+    """Left-join explicit skater PBP micro logs, preferring them over existing columns."""
     if skater_pbp_micro_logs is not None and not skater_pbp_micro_logs.is_empty():
         sm_ev_col = "game_id" if "game_id" in skater_pbp_micro_logs.columns else "event_id"
         sm_cols = [
@@ -106,7 +95,10 @@ def build_stage2_player_features(
             else:
                 prepared = prepared.with_columns(pl.col(f"_sm_{c}").alias(c))
         prepared = prepared.drop([f"_sm_{c}" for c in avail_sm])
+    return prepared
 
+
+def _prepare_skater_micro_columns(prepared: pl.DataFrame) -> pl.DataFrame:
     skater_micro_defaults: list[tuple[str, pl.Expr]] = [
         ("rush_ixg_5v5", 0.14 * pl.col("ixg_5v5").cast(pl.Float64)),
         ("rebound_ixg_5v5", 0.14 * pl.col("ixg_5v5").cast(pl.Float64)),
@@ -131,9 +123,10 @@ def build_stage2_player_features(
         prepared = prepared.with_columns(
             (pl.col("toi_total_min").cast(pl.Float64) * 1.25).alias("shifts")
         )
+    return prepared
 
-    sorted_df = sort_events_chronologically(prepared, extra_tiebreakers=["player_id"])
 
+def _with_player_priors(sorted_df: pl.DataFrame) -> pl.DataFrame:
     is_d = pl.col("position_group") == "D"
     with_priors = sorted_df.with_columns(
         pl.when(is_d).then(PRIOR_TOI_TOTAL_D).otherwise(PRIOR_TOI_TOTAL_F).alias("_p_toi_tot"),
@@ -154,7 +147,10 @@ def build_stage2_player_features(
         pl.when(is_d).then(PRIOR_SH_PCT_D).otherwise(PRIOR_SH_PCT_F).alias("_p_sh_pct"),
         pregame_sample_count("toi_total_min", group_by="player_id").alias("player_prior_games_n"),
     )
+    return with_priors
 
+
+def _rolling_window_exprs(windows: Sequence[int], shrinkage_k: float) -> list[pl.Expr]:
     exprs: list[pl.Expr] = []
     for w in windows:
         n_w = pregame_sample_count("toi_total_min", group_by="player_id", window=w)
@@ -233,6 +229,10 @@ def build_stage2_player_features(
             ]
         )
 
+    return exprs
+
+
+def _ewma_career_exprs(ewma_alpha: float, shrinkage_k: float) -> list[pl.Expr]:
     # EWMA usage & career shrunk shooting percentage
     n_total = pl.col("player_prior_games_n")
     raw_ewma_ev = pregame_ewma("toi_ev_min", alpha=ewma_alpha, group_by="player_id")
@@ -241,22 +241,23 @@ def build_stage2_player_features(
         "goals", "sog", window=250, group_by="player_id", scale_factor=1.0
     )
 
-    exprs.extend(
-        [
-            bayesian_shrinkage(raw_ewma_ev, n_total, pl.col("_p_toi_ev"), shrinkage_k).alias(
-                "rolling_toi_ev_min_ewma"
-            ),
-            bayesian_shrinkage(raw_ewma_pp, n_total, pl.col("_p_toi_pp"), shrinkage_k).alias(
-                "rolling_toi_pp_min_ewma"
-            ),
-            bayesian_shrinkage(
-                raw_career_sh, n_total, pl.col("_p_sh_pct"), CAREER_SH_PCT_SHRINKAGE_K
-            ).alias("career_shooting_pct_shrunk"),
-        ]
-    )
+    return [
+        bayesian_shrinkage(raw_ewma_ev, n_total, pl.col("_p_toi_ev"), shrinkage_k).alias(
+            "rolling_toi_ev_min_ewma"
+        ),
+        bayesian_shrinkage(raw_ewma_pp, n_total, pl.col("_p_toi_pp"), shrinkage_k).alias(
+            "rolling_toi_pp_min_ewma"
+        ),
+        bayesian_shrinkage(
+            raw_career_sh, n_total, pl.col("_p_sh_pct"), CAREER_SH_PCT_SHRINKAGE_K
+        ).alias("career_shooting_pct_shrunk"),
+    ]
 
-    ref_w = 10 if 10 in windows else windows[0]
-    base_player_df = with_priors.with_columns(exprs).with_columns(
+
+def _build_base_player_df(
+    with_priors: pl.DataFrame, exprs: list[pl.Expr], ref_w: int, shrinkage_k: float
+) -> pl.DataFrame:
+    return with_priors.with_columns(exprs).with_columns(
         pl.col(f"rolling_toi_ev_min_w{ref_w}").alias("rolling_toi_ev_min"),
         pl.col(f"rolling_toi_pp_min_w{ref_w}").alias("rolling_toi_pp_min"),
         pl.col(f"rolling_toi_total_min_w{ref_w}").alias("rolling_toi_total_min"),
@@ -277,18 +278,26 @@ def build_stage2_player_features(
         (pl.col("player_prior_games_n") < shrinkage_k).alias("is_low_sample_skater"),
     )
 
+
+def _join_vacated_toi(
+    base_player_df: pl.DataFrame, skater_game_logs: pl.DataFrame, ref_w: int, event_col: str
+) -> pl.DataFrame:
     # Join vacated injury TOI from active roster strength builder
     roster_df = build_roster_strength_features(skater_game_logs, window=ref_w)
     vacated_lookup = roster_df.select(
         [event_col, "team", "missing_regular_toi_f", "missing_regular_toi_d"]
     )
-    joined = base_player_df.join(vacated_lookup, on=[event_col, "team"], how="left").with_columns(
+    return base_player_df.join(vacated_lookup, on=[event_col, "team"], how="left").with_columns(
         pl.when(pl.col("position_group") == "D")
         .then(pl.col("missing_regular_toi_d").fill_null(0.0))
         .otherwise(pl.col("missing_regular_toi_f").fill_null(0.0))
         .alias("team_injury_vacated_toi_f_or_d")
     )
 
+
+def _join_opponent_context(
+    joined: pl.DataFrame, team_features: pl.DataFrame, event_col: str
+) -> pl.DataFrame:
     # Join opponent defensive suppression features & team rest/B2B schedule context
     if not team_features.is_empty():
         t_ev_col = "game_id" if "game_id" in team_features.columns else "event_id"
@@ -324,8 +333,11 @@ def build_stage2_player_features(
                 ]
             ).unique(subset=[event_col, "team"], keep="last")
         joined = joined.join(sched_lookup, on=[event_col, "team"], how="left")
+    return joined
 
-    joined = joined.with_columns(
+
+def _fill_opponent_defaults(joined: pl.DataFrame) -> pl.DataFrame:
+    return joined.with_columns(
         pl.col("opp_xga_per_60_5v5").fill_null(PRIOR_XGA_PER_60)
         if "opp_xga_per_60_5v5" in joined.columns
         else pl.lit(PRIOR_XGA_PER_60).alias("opp_xga_per_60_5v5"),
@@ -346,6 +358,10 @@ def build_stage2_player_features(
         else pl.lit(False).alias("is_b2b"),
     )
 
+
+def _join_opponent_goalie(
+    joined: pl.DataFrame, goalie_features: pl.DataFrame, event_col: str
+) -> pl.DataFrame:
     # Join opponent starting goalie shrunk GSAx/60
     if not goalie_features.is_empty():
         g_starters = resolve_team_starting_goalie_features(goalie_features)
@@ -359,12 +375,16 @@ def build_stage2_player_features(
         ).unique(subset=[event_col, "opponent"], keep="last")
         joined = joined.join(g_lookup, on=[event_col, "opponent"], how="left")
 
-    joined = joined.with_columns(
+    return joined.with_columns(
         pl.col("opp_goalie_gsax_per_60_shrunk").fill_null(PRIOR_GOALIE_GSAx_PER_60)
         if "opp_goalie_gsax_per_60_shrunk" in joined.columns
         else pl.lit(PRIOR_GOALIE_GSAx_PER_60).alias("opp_goalie_gsax_per_60_shrunk")
     )
 
+
+def _join_stage1_signals(
+    joined: pl.DataFrame, stage1_predictions: pl.DataFrame | None, event_col: str
+) -> pl.DataFrame:
     # Join Stage 1 macro game conditioning signals (P(Win) and Expected Team Goals)
     if stage1_predictions is not None and not stage1_predictions.is_empty():
         s1_ev_col = "game_id" if "game_id" in stage1_predictions.columns else "event_id"
@@ -398,7 +418,10 @@ def build_stage2_player_features(
             pl.lit(0.50, dtype=pl.Float64).alias("stage1_team_win_prob"),
             pl.lit(3.05, dtype=pl.Float64).alias("stage1_expected_team_goals"),
         )
+    return joined
 
+
+def _finalize_player_features(joined: pl.DataFrame, event_col: str) -> pl.DataFrame:
     drop_temp = [
         "_game_rush_rebound_ixg",
         "rush_ixg_5v5",
@@ -422,3 +445,37 @@ def build_stage2_player_features(
     return joined.drop([c for c in drop_temp if c in joined.columns]).sort(
         ["start_time_utc", "event_seq", event_col, "player_id"]
     )
+
+
+def build_stage2_player_features(
+    skater_game_logs: pl.DataFrame,
+    team_features: pl.DataFrame,
+    goalie_features: pl.DataFrame,
+    *,
+    skater_pbp_micro_logs: pl.DataFrame | None = None,
+    stage1_predictions: pl.DataFrame | None = None,
+    windows: Sequence[int] = DEFAULT_PLAYER_WINDOWS,
+    ewma_alpha: float = DEFAULT_EWMA_ALPHA,
+    shrinkage_k: float = SKATER_SHRINKAGE_K,
+) -> pl.DataFrame:
+    """Construct leak-free pre-game player-matchup features for Stage 2 stat projections."""
+    prepared = _ensure_skater_log_columns(skater_game_logs)
+    event_col = "game_id" if "game_id" in prepared.columns else "event_id"
+
+    prepared = _merge_skater_micro_logs(prepared, skater_pbp_micro_logs, event_col)
+    prepared = _prepare_skater_micro_columns(prepared)
+    sorted_df = sort_events_chronologically(prepared, extra_tiebreakers=["player_id"])
+    with_priors = _with_player_priors(sorted_df)
+
+    exprs = _rolling_window_exprs(windows, shrinkage_k)
+    exprs.extend(_ewma_career_exprs(ewma_alpha, shrinkage_k))
+
+    ref_w = 10 if 10 in windows else windows[0]
+    base_player_df = _build_base_player_df(with_priors, exprs, ref_w, shrinkage_k)
+
+    joined = _join_vacated_toi(base_player_df, skater_game_logs, ref_w, event_col)
+    joined = _join_opponent_context(joined, team_features, event_col)
+    joined = _fill_opponent_defaults(joined)
+    joined = _join_opponent_goalie(joined, goalie_features, event_col)
+    joined = _join_stage1_signals(joined, stage1_predictions, event_col)
+    return _finalize_player_features(joined, event_col)

@@ -16,8 +16,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import httpx
-from pydantic import BaseModel, ConfigDict
 
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.sports.hockey.constants import SILVER_GAMES_SCHEMA
 from sports_ml.sports.hockey.ingestion.lineups import DAILYFACEOFF_STARTING_GOALIES_URL
 from sports_ml.sports.hockey.ingestion.moneypuck import (
@@ -31,18 +31,6 @@ from sports_ml.sports.hockey.ingestion.nhl_api import (
     parse_roster_payload,
     parse_schedule_payload,
 )
-
-
-class DataSourceHealthResult(BaseModel):
-    """Health check result for a single upstream data source."""
-
-    model_config = ConfigDict(frozen=True)
-
-    source: str
-    endpoint: str
-    healthy: bool
-    latency_ms: float
-    details: str
 
 
 def check_nhl_schedule_source(

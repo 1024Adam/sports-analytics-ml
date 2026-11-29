@@ -10,8 +10,8 @@ import polars as pl
 import pytest
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.market import is_forbidden_market_column
-from sports_ml.core.ratings import compute_elo_1x2_probabilities
+from sports_ml.core.features.ratings import compute_elo_1x2_probabilities
+from sports_ml.core.market.market import is_forbidden_market_column
 from sports_ml.sports.soccer.features.pipeline import (
     STAGE1_FEATURE_COLUMNS,
     STAGE2_FEATURE_COLUMNS,
@@ -22,7 +22,7 @@ from sports_ml.sports.soccer.ingestion.football_data import parse_football_data_
 from sports_ml.sports.soccer.ingestion.fpl_api import parse_fixtures_payload
 from sports_ml.sports.soccer.ingestion.odds import parse_espn_epl_1x2_odds_items
 from sports_ml.sports.soccer.ingestion.reconciler import SoccerSilverReconciler
-from sports_ml.sports.soccer.models.stage1_match import (
+from sports_ml.sports.soccer.models.stage1 import (
     Stage1SoccerMatchModel,
     run_soccer_stage1_walk_forward_backtest,
 )

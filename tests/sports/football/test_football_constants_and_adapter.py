@@ -21,7 +21,6 @@ from sports_ml.sports.football import (
     get_football_team_metadata,
     get_league_priors,
     get_stadium_metadata,
-    gsis_id_to_int,
     is_neutral_game,
     normalize_football_team,
 )
@@ -29,6 +28,7 @@ from sports_ml.sports.football.constants import (
     ROOF_TYPES,
     SURFACE_TYPES,
 )
+from sports_ml.sports.football.ids import gsis_id_to_int
 
 
 def _games(rows: list[dict[str, object]] | None = None) -> pl.DataFrame:

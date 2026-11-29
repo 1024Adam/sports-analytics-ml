@@ -1,0 +1,190 @@
+"""`sports-ml predict` (including the cross-sport `--watched` mode)."""
+
+from __future__ import annotations
+
+import typer
+
+from sports_ml.cli import context
+from sports_ml.cli.commands.watchlist import run_watchlist_predict
+from sports_ml.cli.options import (
+    DateOption,
+    DebugOption,
+    GameSeqOption,
+    GamesOption,
+    IncludePlayersOption,
+    LeagueOption,
+    MatchupOption,
+    OfflineOption,
+    SeasonOption,
+    ShowWarningsOption,
+    SportOption,
+    TargetArgument,
+    TeamOption,
+    TodayOption,
+    VerboseOption,
+    WatchedOption,
+    WeekOption,
+)
+from sports_ml.config import get_settings
+from sports_ml.core.errors import UserInputError
+from sports_ml.core.features.seasons import parse_iso_date
+from sports_ml.sports.plugin import PredictRequest
+from sports_ml.sports.registry import get_plugin
+
+
+def _validate_watched_options(
+    *,
+    today: bool,
+    n_games: int | None,
+    conflicts: list[str],
+) -> None:
+    if today and n_games is not None:
+        raise typer.BadParameter(
+            "--games cannot be combined with --today: --today lists every watched game "
+            "today (including both games of a doubleheader) and never truncates."
+        )
+    if conflicts:
+        raise typer.BadParameter(
+            f"--watched cannot be combined with {', '.join(conflicts)}; "
+            "it predicts every watched team's next game across all sports."
+        )
+
+
+def _watched_conflicts(
+    *,
+    sport: str | None,
+    team: str | None,
+    matchup: str | None,
+    game_date: str | None,
+) -> list[str]:
+    return [
+        flag
+        for flag, value in (
+            ("--sport", sport),
+            ("--team", team),
+            ("--matchup", matchup),
+            ("--date", game_date),
+        )
+        if value is not None
+    ]
+
+
+def _predict_watched(
+    *,
+    conflicts: list[str],
+    today: bool,
+    n_games: int | None,
+    include_players: bool,
+    offline: bool,
+    verbose: bool,
+    show_warnings: bool,
+    debug: bool,
+) -> None:
+    _validate_watched_options(today=today, n_games=n_games, conflicts=conflicts)
+    run_watchlist_predict(
+        n_games=n_games if n_games is not None else 1,
+        include_players=include_players,
+        offline=offline,
+        verbose=verbose,
+        show_warnings=show_warnings,
+        debug=debug,
+        today=today,
+    )
+
+
+def _predict_with_plugin(
+    *,
+    sport: str | None,
+    league: str,
+    game_date: str | None,
+    matchup: str | None,
+    game_seq: int | None,
+    team: str | None,
+    n_games: int | None,
+    include_players: bool,
+    verbose: bool,
+    show_warnings: bool,
+    offline: bool,
+    season: int | None,
+    week: int | None,
+    debug: bool,
+) -> None:
+    with context.usage_errors(UserInputError):
+        plugin = get_plugin(sport or "hockey")
+        request = PredictRequest(
+            league=plugin.normalize_league(league),
+            game_date=parse_iso_date(game_date, "--date"),
+            matchup=matchup,
+            game_seq=game_seq,
+            team=team,
+            n_games=n_games,
+            include_players=include_players,
+            verbose=verbose,
+            show_warnings=show_warnings,
+            offline=offline,
+            season=season,
+            week=week,
+            debug=debug,
+        )
+        plugin.predict(get_settings(), request, context.console)
+
+
+def predict_command(
+    target: TargetArgument = None,
+    sport: SportOption = None,
+    league: LeagueOption = "all",
+    game_date: DateOption = None,
+    matchup: MatchupOption = None,
+    game_seq: GameSeqOption = None,
+    team: TeamOption = None,
+    n_games: GamesOption = None,
+    include_players: IncludePlayersOption = False,
+    verbose: VerboseOption = False,
+    show_warnings: ShowWarningsOption = False,
+    offline: OfflineOption = False,
+    season: SeasonOption = None,
+    week: WeekOption = None,
+    watched: WatchedOption = False,
+    today: TodayOption = False,
+    debug: DebugOption = False,
+) -> None:
+    """Generate Stage 1 game win probabilities and optional Stage 2 player projections."""
+    if target is not None and target.strip().lower() != "watched":
+        raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watched'?")
+    if today and not (watched or target is not None):
+        raise typer.BadParameter("--today is only valid with --watched (or `predict watched`).")
+    if watched or target is not None:
+        _predict_watched(
+            conflicts=_watched_conflicts(
+                sport=sport, team=team, matchup=matchup, game_date=game_date
+            ),
+            today=today,
+            n_games=n_games,
+            include_players=include_players,
+            offline=offline,
+            verbose=verbose,
+            show_warnings=show_warnings,
+            debug=debug,
+        )
+        return
+
+    if team and matchup:
+        raise typer.BadParameter("Specify either --team or --matchup, not both.")
+    if n_games is not None and not team:
+        raise typer.BadParameter("--games requires --team to be specified.")
+    _predict_with_plugin(
+        sport=sport,
+        league=league,
+        game_date=game_date,
+        matchup=matchup,
+        game_seq=game_seq,
+        team=team,
+        n_games=n_games,
+        include_players=include_players,
+        verbose=verbose,
+        show_warnings=show_warnings,
+        offline=offline,
+        season=season,
+        week=week,
+        debug=debug,
+    )

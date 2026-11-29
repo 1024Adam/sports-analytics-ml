@@ -1,0 +1,108 @@
+"""EPL soccer `SportPlugin`: thin delegation to `service` and `reporting`."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from rich.console import Console
+
+from sports_ml.config import Settings
+from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.watchlist.watchlist import WatchlistSportAdapter
+from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
+from sports_ml.sports.plugin import IngestRequest, PredictRequest
+from sports_ml.sports.soccer import reporting, service, watchlist
+
+
+class SoccerPlugin:
+    """EPL soccer: a single league, so `--league` is accepted but not validated."""
+
+    slug = "soccer"
+    leagues: tuple[str, ...] = ()
+    team_resolver = watchlist.SoccerTeamResolver()
+
+    def build_watchlist_adapter(
+        self,
+        settings: Settings,
+        *,
+        include_players: bool,
+        offline: bool,
+        sync: Callable[[], None],
+    ) -> WatchlistSportAdapter:
+        return watchlist.build_watchlist_adapter(
+            settings, include_players=include_players, offline=offline, sync=sync
+        )
+
+    def normalize_league(self, league: str) -> str:
+        return "all"
+
+    def ingest(self, settings: Settings, request: IngestRequest, console: Console) -> None:
+        service.ingest_soccer(settings, request, console)
+
+    def refresh_ingest(
+        self, settings: Settings, *, league: str, report: IngestionReport, console: Console
+    ) -> None:
+        service.run_soccer_ingestion(settings, current_season=True, refresh=report, console=console)
+
+    def sync_current_season(self, settings: Settings, console: Console, *, debug: bool) -> None:
+        service.sync_soccer_current_season(settings, console, debug=debug)
+
+    def build_features(self, settings: Settings, *, league: str, console: Console) -> None:
+        service.build_soccer_features(settings, console)
+
+    def backtest(
+        self, settings: Settings, *, league: str, stage: str, n_splits: int, console: Console
+    ) -> None:
+        service.backtest_soccer(settings, stage=stage, n_splits=n_splits, console=console)
+
+    def train(
+        self,
+        settings: Settings,
+        *,
+        version: str,
+        include_stage2: bool,
+        league: str,
+        console: Console,
+        require_stage2: bool = False,
+        auto_ingest: bool = True,
+    ) -> TrainingSummary:
+        return service.train_soccer(
+            settings,
+            version=version,
+            include_stage2=include_stage2,
+            console=console,
+            require_stage2=require_stage2,
+            auto_ingest=auto_ingest,
+        )
+
+    def predict(self, settings: Settings, request: PredictRequest, console: Console) -> None:
+        service.predict_soccer(settings, request, console)
+
+    def render_predictions(
+        self,
+        console: Console,
+        predictions: Sequence[Any],
+        *,
+        verbose: bool,
+        show_warnings: bool,
+        show_table: bool = True,
+    ) -> None:
+        reporting.render_soccer_predictions(
+            console,
+            predictions,
+            verbose=verbose,
+            show_warnings=show_warnings,
+            show_table=show_table,
+        )
+
+    def score(self, settings: Settings, console: Console) -> None:
+        service.score_soccer(settings, console)
+
+    def check_sources(
+        self, settings: Settings, *, league: str, team: str
+    ) -> Sequence[DataSourceHealthResult]:
+        return service.check_soccer_sources(settings)
+
+
+PLUGIN = SoccerPlugin()

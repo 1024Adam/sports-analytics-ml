@@ -21,7 +21,7 @@ disable-model-invocation: false
 3. Register the milestone's deliverables and test tasks in `#tool:todo`.
 
 ### Step 2: Implement Deliverables Incrementally
-1. Respect the strict boundary between `src/sports_ml/core/` (sport-agnostic primitives supporting NHL, MLB, and PGA) and `src/sports_ml/sports/hockey/` (NHL-specific logic).
+1. Respect the strict boundary between `src/sports_ml/core/` (sport-agnostic primitives supporting NHL, MLB, and PGA) and `src/sports_ml/sports/<sport>/` (sport-specific logic). Sport-agnostic code lives in the matching `core/` subpackage (`features/`, `modeling/`, `market/`, `data/`, `watchlist/`). Any CLI change goes in `cli/commands/*.py` (parse options, dispatch via `get_plugin(sport)`), with per-sport behavior in `sports/<sport>/service.py` behind the `SportPlugin` protocol (`sports/plugin.py`); new sports register in `sports/registry.py`.
 2. Add complete Python 3.11+ type annotations to all functions, methods, and classes.
 3. Ensure all random seeds reference `RANDOM_SEED = 42` from `src/sports_ml/config.py`.
 4. Never commit or generate untracked data files outside git-ignored paths or temporary `pytest` `tmp_path` fixtures.
@@ -37,7 +37,7 @@ Run all four verification commands and fix any errors before proceeding:
 ruff check .
 ruff format --check .
 mypy src tests
-pytest --cov=sports_ml
+pytest --cov=sports_ml --cov-fail-under=90
 ```
 
 ### Step 5: Update `docs/roadmap.md` & Summarize

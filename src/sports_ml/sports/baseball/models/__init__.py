@@ -9,13 +9,13 @@ from sports_ml.sports.baseball.models.predictor import (
     build_and_persist_baseball_gold_features,
     score_baseball_prediction_ledger,
 )
-from sports_ml.sports.baseball.models.stage1_game import (
+from sports_ml.sports.baseball.models.stage1 import (
     BaseballStage1BacktestResult,
     Stage1BaseballGameModel,
     compute_negative_binomial_game_probabilities,
     run_baseball_stage1_walk_forward_backtest,
 )
-from sports_ml.sports.baseball.models.stage2_player import (
+from sports_ml.sports.baseball.models.stage2 import (
     Stage2BaseballPlayerModel,
     reconcile_baseball_stage2_projections,
 )

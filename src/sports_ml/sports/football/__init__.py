@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sports_ml.sports.football.adapter import FootballAdapter, gsis_id_to_int
+from sports_ml.sports.football.adapter import FootballAdapter
 from sports_ml.sports.football.constants import (
     ALL_FOOTBALL_TEAMS,
     FOOTBALL_ELO_CONFIG,
@@ -19,6 +19,7 @@ from sports_ml.sports.football.constants import (
     normalize_football_team,
     resolve_team_league,
 )
+from sports_ml.sports.football.ids import gsis_id_to_int
 
 __all__ = [
     "ALL_FOOTBALL_TEAMS",

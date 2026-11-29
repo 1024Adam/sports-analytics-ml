@@ -10,14 +10,15 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from sports_ml import cli
+from sports_ml.cli import context as cli_context
 from sports_ml.config import get_settings
 from sports_ml.sports.football.ingestion import (
     FootballSilverReconciler,
     NflverseClient,
     NflverseIngestor,
 )
-from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
-from tests.sports.football.test_football_ingestion import _routes, _transport
+from tests.fixtures.football.nflverse import nflverse_routes, nflverse_transport
+from tests.fixtures.football.synthetic import build_synthetic_silver, write_synthetic_silver
 
 runner = CliRunner()
 
@@ -30,7 +31,7 @@ def _invoke(*args: str) -> str:
 
 @pytest.fixture
 def football_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     write_synthetic_silver(tmp_path, build_synthetic_silver(future_weeks=1))
     return tmp_path
@@ -103,13 +104,13 @@ def test_football_cli_validation_errors(football_root: Path) -> None:
 def test_football_cli_offline_ingest_uses_cache_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     settings = get_settings(root_dir=tmp_path)
     settings.paths.ensure_dirs(sport="football")
     raw = settings.paths.raw_dir / "football" / "nflverse"
     NflverseIngestor(
-        NflverseClient(raw, transport=_transport(_routes())),
+        NflverseClient(raw, transport=nflverse_transport(nflverse_routes())),
         FootballSilverReconciler(tmp_path / "scratch_silver"),
         active_season=2026,
     ).ingest(from_year=2023, to_year=2023)

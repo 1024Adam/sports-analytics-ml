@@ -104,33 +104,33 @@ uv run sports-ml refresh --sport baseball --league npb
 - **Summary & exit code**: a per-sport table (ingestion outcome, warnings, training date coverage and bundle path, or the failure) is printed, remaining sports still run after a failure, and the exit code is non-zero if any requested sport failed. A run with no new games still retrains.
 - **First run**: refresh never guesses a historical start year. With no usable history it syncs the active season and stops with guidance such as `uv run sports-ml ingest --sport hockey --from-year 2023`; run that backfill once, then `refresh`.
 
-### Starred Teams (cross-sport)
+### Watchlist (cross-sport)
 ```bash
-# Keep a personal watch list, keyed by (sport, league, team): PHI in hockey and PHI in baseball coexist
-uv run sports-ml starred add --sport hockey --team COL
-uv run sports-ml starred add --sport baseball --team OAK      # stored as ATH; league (MLB/NPB) auto-resolved
-uv run sports-ml starred add --sport soccer --team ARS
-uv run sports-ml starred add --sport football --team KC
-uv run sports-ml starred list
-uv run sports-ml starred remove --sport hockey --team COL
+# Keep a personal watchlist, keyed by (sport, league, team): PHI in hockey and PHI in baseball coexist
+uv run sports-ml watchlist add --sport hockey --team COL
+uv run sports-ml watchlist add --sport baseball --team OAK      # stored as ATH; league (MLB/NPB) auto-resolved
+uv run sports-ml watchlist add --sport soccer --team ARS
+uv run sports-ml watchlist add --sport football --team KC
+uv run sports-ml watchlist list
+uv run sports-ml watchlist remove --sport hockey --team COL
 
-# One command: the next game of every starred team, merged chronologically (local time)
-uv run sports-ml predict --starred                  # alias: uv run sports-ml predict starred
-uv run sports-ml predict --starred --games 3 --include-players --offline
-uv run sports-ml predict --starred --verbose --show-warnings
-uv run sports-ml predict --starred --debug          # also stream sync/timing progress (-d works on any predict)
-uv run sports-ml predict --starred --today          # alias: predict starred --today
-uv run sports-ml predict --starred --today --include-players --offline
+# One command: the next game of every watched team, merged chronologically (local time)
+uv run sports-ml predict --watched                  # alias: uv run sports-ml predict watched
+uv run sports-ml predict --watched --games 3 --include-players --offline
+uv run sports-ml predict --watched --verbose --show-warnings
+uv run sports-ml predict --watched --debug          # also stream sync/timing progress (-d works on any predict)
+uv run sports-ml predict --watched --today          # alias: predict watched --today
+uv run sports-ml predict --watched --today --include-players --offline
 ```
-`predict --starred` (with or without `--today`) prints a single chronological table across sports with Date (local), Sport, League, Matchup, Prediction, P(Away) and P(Home); a P(Draw) column is added only when a soccer or NPB row has draw probabilities, and `--verbose` adds an expected-score column. `--include-players` Stage 2 tables and `--show-warnings` output follow it. Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and starred-run warnings.
-The list lives in `config/starred_teams.toml` (git-ignored; see `config/starred_teams.example.toml`; override with `SPORTS_ML_STARRED_TEAMS_FILE`). Each sport is synced once, a team that cannot be predicted prints a `SKIPPED` line (`NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS`, `SOURCE_UNAVAILABLE`) without stopping the others, and the exit code is non-zero only if every team failed. `--starred` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`.
+`predict --watched` (with or without `--today`) prints a single chronological table across sports with Date (local), Sport, League, Matchup, Prediction, P(Away) and P(Home); a P(Draw) column is added only when a soccer or NPB row has draw probabilities, and `--verbose` adds an expected-score column. `--include-players` Stage 2 tables and `--show-warnings` output follow it. Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and watchlist-run warnings.
+The list lives in `config/watchlist.toml` (git-ignored; see `config/watchlist.example.toml`; override with `SPORTS_ML_WATCHLIST_FILE`). Each sport is synced once, a team that cannot be predicted prints a `SKIPPED` line (`NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS`, `SOURCE_UNAVAILABLE`) without stopping the others, and the exit code is non-zero only if every team failed. `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`.
 
-**`--starred --today` (full local-day slate).** Lists *every* game today involving a starred team across all sports, including games already underway or finished (valid only with `--starred`/`predict starred`; incompatible with `--games`, which would truncate doubleheaders).
-- *Today* is the machine's local calendar day, applied to each game's actual UTC kickoff (DST-aware, half-open `[local midnight, next local midnight)`), not to `game_date`. A game with no kickoff time is reported as `UNRELIABLE_KICKOFF` instead of being assigned to a day. Doubleheader games stay separate (baseball `event_seq`); a game between two starred teams appears once with both labels. Rows are chronological in local time.
+**`--watched --today` (full local-day slate).** Lists *every* game today involving a watched team across all sports, including games already underway or finished (valid only with `--watched`/`predict watched`; incompatible with `--games`, which would truncate doubleheaders).
+- *Today* is the machine's local calendar day, applied to each game's actual UTC kickoff (DST-aware, half-open `[local midnight, next local midnight)`), not to `game_date`. A game with no kickoff time is reported as `UNRELIABLE_KICKOFF` instead of being assigned to a day. Doubleheader games stay separate (baseball `event_seq`); a game between two watched teams appears once with both labels. Rows are chronological in local time.
 - **Not yet started** (kickoff in the future and state not final/postponed/cancelled): a normal pregame prediction for that exact game (honoring `--include-players`, `--verbose`, `--show-warnings`), recorded in the ledger once. Kickoff and state are re-read right before inference and again before the ledger write, so a game that starts mid-run is discarded and never recorded as a pregame prediction.
 - **Started, finished, postponed, cancelled or ambiguous**: status only, never a new prediction. The latest ledger row recorded strictly before kickoff is shown, labelled `saved <timestamp> (historical)`, but only if it can be verified (matched by real event ID, plus league/`event_seq` for baseball; placeholder `-1` IDs are never treated as IDs, and a date/teams match is used only when unambiguous). Otherwise it prints `no verified pregame prediction`. Soccer's ledger de-duplicates per match, so an earlier pregame row may already have been overwritten.
 - **Player projections** for started games are shown only if actually stored and verifiably tied to the saved row (football's player ledger); otherwise the output says they are unavailable.
-- **Outcomes**: a day with no starred games is a successful empty result. Status-only games are not failures. A missing model or schedule for a game that needs a prediction is shown as `SKIPPED` and the exit code is non-zero only if errors occurred and no prediction could be produced. A failed live sync always prints a warning that cached schedules may be incomplete (also when no games are found); `--offline` uses cached Silver schedules, which can be stale.
+- **Outcomes**: a day with no watched-team games is a successful empty result. Status-only games are not failures. A missing model or schedule for a game that needs a prediction is shown as `SKIPPED` and the exit code is non-zero only if errors occurred and no prediction could be produced. A failed live sync always prints a warning that cached schedules may be incomplete (also when no games are found); `--offline` uses cached Silver schedules, which can be stale.
 
 ### 3. Developer & Audit Commands
 ```bash
@@ -201,5 +201,7 @@ next_games = predictor.predict_team_next_games("COL", n_games=3, include_players
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests
-uv run pytest --cov=sports_ml
+uv run pytest --cov=sports_ml --cov-fail-under=90
 ```
+
+New CLI options go in `src/sports_ml/cli/commands/`, per-sport behavior in `src/sports_ml/sports/<sport>/service.py` behind the `SportPlugin` protocol, and a new sport is a `sports/<sport>/` package plus one entry in `sports/registry.py` (see [Architecture §4.3](./docs/architecture.md)). Trained model bundles under `artifacts/` are pickles: only load bundles you trained yourself (see the [artifact trust model](./docs/architecture.md)).

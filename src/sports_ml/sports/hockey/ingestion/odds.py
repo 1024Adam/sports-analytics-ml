@@ -28,13 +28,14 @@ from typing import Any, Final
 import httpx
 import polars as pl
 
-from sports_ml.core.cache import (
+from sports_ml.core.data.cache import (
     read_cached_bytes,
     resolve_cache_read_path,
     write_cached_json,
     write_gzip_bytes,
 )
-from sports_ml.core.market import american_to_decimal, devig_probabilities
+from sports_ml.core.market.market import american_to_decimal, devig_probabilities
+from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 from sports_ml.sports.hockey.constants import NHL_TEAMS_32, normalize_tricode
 
 THE_ODDS_API_BASE_URL: Final[str] = "https://api.the-odds-api.com/v4/sports/icehockey_nhl/odds"
@@ -269,40 +270,35 @@ def parse_the_odds_api_payload(events: Sequence[Mapping[str, Any]]) -> pl.DataFr
     """Parse a response payload from The-Odds-API (`/v4/sports/icehockey_nhl/odds`)."""
     rows: list[dict[str, Any]] = []
     for ev in events:
-        commence_raw = ev.get("commence_time")
-        if not commence_raw:
+        g_date = parse_commence_date(ev)
+        if g_date is None:
             continue
-        dt_utc = datetime.fromisoformat(str(commence_raw).replace("Z", "+00:00")).astimezone(UTC)
-        g_date = dt_utc.date()
 
         home_team = _normalize_nhl_odds_team(str(ev.get("home_team") or ""))
         away_team = _normalize_nhl_odds_team(str(ev.get("away_team") or ""))
         if not home_team or not away_team:
             continue
 
-        bookmakers = ev.get("bookmakers") or []
         h_odds_list: list[float] = []
         a_odds_list: list[float] = []
 
-        for book in bookmakers:
-            for mkt in book.get("markets") or []:
-                if mkt.get("key") != "h2h":
+        for key, outcomes in iter_event_markets(ev):
+            if key != "h2h":
+                continue
+            h_price: float | None = None
+            a_price: float | None = None
+            for out in outcomes:
+                name_code = _normalize_nhl_odds_team(str(out.get("name") or ""))
+                price_dec = _coerce_odd_to_decimal(out.get("price"))
+                if price_dec is None:
                     continue
-                outcomes = mkt.get("outcomes") or []
-                h_price: float | None = None
-                a_price: float | None = None
-                for out in outcomes:
-                    name_code = _normalize_nhl_odds_team(str(out.get("name") or ""))
-                    price_dec = _coerce_odd_to_decimal(out.get("price"))
-                    if price_dec is None:
-                        continue
-                    if name_code == home_team:
-                        h_price = price_dec
-                    elif name_code == away_team:
-                        a_price = price_dec
-                if h_price is not None and a_price is not None:
-                    h_odds_list.append(h_price)
-                    a_odds_list.append(a_price)
+                if name_code == home_team:
+                    h_price = price_dec
+                elif name_code == away_team:
+                    a_price = price_dec
+            if h_price is not None and a_price is not None:
+                h_odds_list.append(h_price)
+                a_odds_list.append(a_price)
 
         if not h_odds_list or not a_odds_list:
             continue

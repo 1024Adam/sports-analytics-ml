@@ -13,7 +13,7 @@ from sports_ml.sports.football.models.predictor import (
     FootballQBCard,
     score_football_prediction_ledger,
 )
-from sports_ml.sports.football.models.stage1_game import (
+from sports_ml.sports.football.models.stage1 import (
     BootstrapInterval,
     FitBoundaryAudit,
     FootballStage1BacktestResult,

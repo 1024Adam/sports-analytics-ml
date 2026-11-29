@@ -7,12 +7,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
-from tests.sports.baseball.test_stage1_model import (
-    _generate_synthetic_directional_baseball_features,
-)
 
-from sports_ml.core.cache import write_gzip_bytes
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.data.cache import write_gzip_bytes
+from sports_ml.core.market.market import is_forbidden_market_column
 from sports_ml.sports.baseball.features import (
     STAGE1_FEATURE_COLUMNS,
     STAGE2_BATTER_FEATURE_COLUMNS,
@@ -29,6 +26,7 @@ from sports_ml.sports.baseball.models import (
     Stage2BaseballPlayerModel,
     run_baseball_stage1_walk_forward_backtest,
 )
+from tests.fixtures.baseball import generate_synthetic_directional_baseball_features
 
 
 def test_baseball_odds_ingestor_2way_mlb_and_3way_npb_power_devigging(tmp_path: Path) -> None:
@@ -77,7 +75,7 @@ def test_baseball_feature_lists_never_contain_market_or_odds_columns() -> None:
     with pytest.raises(ValueError, match="Market/odds contamination detected"):
         assert_zero_odds_contamination(["diff_elo_pre", "market_prob_home"])
 
-    df = _generate_synthetic_directional_baseball_features(n_mlb=30, n_npb=20).with_columns(
+    df = generate_synthetic_directional_baseball_features(n_mlb=30, n_npb=20).with_columns(
         pl.lit(1.75).alias("market_home_decimal_odds"),
         pl.lit(2.15).alias("closing_moneyline_odds"),
     )
@@ -96,7 +94,7 @@ def test_baseball_feature_lists_never_contain_market_or_odds_columns() -> None:
 
 def test_mutating_market_columns_changes_zero_predictions_while_updating_benchmark() -> None:
     """Prove mutating market_* columns in Silver/Gold changes 0.0 of predicted probabilities."""
-    base_df = _generate_synthetic_directional_baseball_features(n_mlb=60, n_npb=50)
+    base_df = generate_synthetic_directional_baseball_features(n_mlb=60, n_npb=50)
 
     # Attach realistic market_* columns for both MLB (2-way) and NPB (3-way)
     with_odds_a = base_df.with_columns(

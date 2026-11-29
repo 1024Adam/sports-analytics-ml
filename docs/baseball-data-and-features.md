@@ -138,7 +138,7 @@ All Silver tables are stored under `data/silver/baseball/` and strictly sorted b
 
 ### 4.1 Strict Sub-Day Doubleheader Ordering (`event_seq = 1, 2`)
 Baseball features frequent same-day doubleheaders (`event_seq = 1` for Game 1, `event_seq = 2` for Game 2).
-* All rolling, EWMA, Elo, and bullpen workload windows enforce `.shift(1)` over `(start_time_utc, event_seq, game_id)` via `src/sports_ml/core/temporal.py`.
+* All rolling, EWMA, Elo, and bullpen workload windows enforce `.shift(1)` over `(start_time_utc, event_seq, game_id)` via `src/sports_ml/core/features/temporal.py`.
 * **Zero Leakage Guarantee**: Game 1 of a doubleheader cannot see any pitches, runs, or bullpen usage from Game 1 or Game 2; Game 2 only sees completed games with timestamp $< T_{\text{G2}}$ (and when predicting pre-day doubleheaders before Game 1 starts, both games use strictly pre-doubleheader state).
 
 ### 4.2 Exposure Normalization (`pregame_exposure_rate`)
@@ -200,7 +200,7 @@ In baseball, the starting pitcher accounts for ~55–65% of defensive match vari
 * **Missing Regular Production (`missing_regular_pa_woba`)**: Quantifies offensive drop-off when primary lineup regulars are on the Injured List, deactivated from the NPB first-team (`ichi-gun`) roster, or resting (e.g., catcher day-game-after-night-game rest).
 
 ### 5.4 Ballpark Factors, Weather & League Schedule Context (`features/team.py`)
-* **Multi-Year Rolling Ballpark Factors (`constants.py` & `team.py`)**:
+* **Multi-Year Rolling Ballpark Factors (`constants/` & `features/team.py`)**:
   * `venue_run_factor` (centered at `1.00`; e.g., Coors Field $\approx 1.28$, Meiji Jingu $\approx 1.12$, Vantelin Dome Nagoya $\approx 0.86$, Koshien $\approx 0.91$).
   * `venue_hr_factor_lhb` and `venue_hr_factor_rhb` (capturing asymmetrical dimensions like Yankee Stadium's short right-field porch or Fenway's Green Monster).
 * **Dome / Weather Context**: `is_dome_or_retractable`, temperature/wind run-scoring multiplier for outdoor ballparks, and `is_day_after_night_game`.
@@ -213,7 +213,7 @@ In baseball, the starting pitcher accounts for ~55–65% of defensive match vari
 
 ## 6. Two-Stage Modeling & Evaluation Specification
 
-### 6.1 Stage 1 — League-Aware Calibrated Game Outcome & Run Environment (`stage1_game.py`)
+### 6.1 Stage 1 — League-Aware Calibrated Game Outcome & Run Environment (`models/stage1/game.py`)
 1. **Auxiliary Team-Runs Environment Model**:
    * Fits Negative-Binomial / Tweedie regressors estimating pre-game expected runs $(\hat{\lambda}_{\text{home}}, \hat{\lambda}_{\text{away}})$ conditioned on starting pitcher `xFIP`/`K-BB%`, bullpen availability, platoon lineup `wOBA`, ballpark run factor, and DH status.
 2. **League-Aware Probability Heads**:
@@ -225,7 +225,7 @@ In baseball, the starting pitcher accounts for ~55–65% of defensive match vari
      * Derives structural 12-inning tie probability from the bivariate Negative-Binomial / Skellam run distribution ($P(R_H = R_A \text{ at 9 IP}) \times P(\text{scoreless/tied through innings 10--12})$) blended with a 3-class LightGBM classifier and calibrated via `MulticlassProbabilityCalibrator`.
      * Evaluated via **Ranked Probability Score (RPS)**, **3-Class Log Loss**, **Multi-Class Brier Score**, and **ECE**, plus conditional 2-way Draw-No-Bet (`DNB`) accuracy for direct moneyline comparison.
 
-### 6.2 Stage 2 — Starting Pitcher & Lineup Batter Matchup Projections (`stage2_player.py`)
+### 6.2 Stage 2 — Starting Pitcher & Lineup Batter Matchup Projections (`models/stage2/player.py`)
 Conditioned on Stage 1's $(\hat{\lambda}_{\text{home}}, \hat{\lambda}_{\text{away}})$ and win/tie script:
 1. **Starting Pitcher (`SP`) Projections**:
    * **Exposure Model**: Predicts `proj_outs_pitched` ($\in [0, 27]$) and `proj_batters_faced` ($\widehat{\text{BF}}$) based on starter pitch-count ceiling, rest days, and opponent patience (`BB%`, pitches/PA).

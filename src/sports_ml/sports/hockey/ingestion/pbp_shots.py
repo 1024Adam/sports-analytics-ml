@@ -24,7 +24,7 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.core.cache import list_cached_files, read_cached_bytes, read_cached_json
+from sports_ml.core.data.cache import list_cached_files, read_cached_bytes, read_cached_json
 from sports_ml.sports.hockey.constants import (
     SILVER_SKATER_PBP_MICRO_LOGS_SCHEMA,
     SILVER_TEAM_PBP_MICRO_LOGS_SCHEMA,
@@ -126,175 +126,222 @@ def _normalize_game_id(raw_gid: Any, season: int) -> int:
     return gid
 
 
-def aggregate_shot_events_to_micro_logs(
-    shot_records: Sequence[Mapping[str, Any]],
+def _is_five_on_five_fenwick(rec: Mapping[str, Any]) -> bool:
+    """True for 5v5 / even-strength unblocked shot attempts (Fenwick)."""
+    skaters_h = int(float(rec.get("homeSkatersOnIce") or rec.get("home_skaters") or 5))
+    skaters_a = int(float(rec.get("awaySkatersOnIce") or rec.get("away_skaters") or 5))
+    strength = str(rec.get("situation") or rec.get("strength") or "5v5").strip().lower()
+    if (skaters_h != 5 or skaters_a != 5) and strength not in {"5v5", "5on5", "ev"}:
+        return False
+
+    event_type = str(rec.get("event") or rec.get("typeDescKey") or "SHOT").strip().upper()
+    return event_type not in {"BLOCK", "BLOCKED_SHOT", "BLOCKED-SHOT"}
+
+
+def _resolve_record_season(rec: Mapping[str, Any], default_season: int) -> int:
+    raw_season = rec.get("season") or default_season
+    season_str = str(raw_season).strip()
+    return (
+        int(f"{season_str[:4]}{int(season_str[:4]) + 1}")
+        if len(season_str) == 4
+        else int(season_str)
+    )
+
+
+def _resolve_record_datetime(rec: Mapping[str, Any]) -> tuple[date, datetime]:
+    raw_dt = rec.get("start_time_utc") or rec.get("game_date") or "2024-10-10"
+    if isinstance(raw_dt, datetime):
+        dt_utc = raw_dt.astimezone(UTC) if raw_dt.tzinfo else raw_dt.replace(tzinfo=UTC)
+        g_date = dt_utc.date()
+    elif isinstance(raw_dt, date):
+        g_date = raw_dt
+        dt_utc = datetime(g_date.year, g_date.month, g_date.day, 23, 0, tzinfo=UTC)
+    else:
+        d_str = str(raw_dt).strip()
+        g_date = date.fromisoformat(d_str[:10])
+        dt_utc = datetime(g_date.year, g_date.month, g_date.day, 23, 0, tzinfo=UTC)
+    return g_date, dt_utc
+
+
+def _new_team_bucket() -> dict[str, float]:
+    return {
+        "score_adj_xgf_5v5": 0.0,
+        "score_adj_xga_5v5": 0.0,
+        "score_adj_ff_5v5": 0.0,
+        "score_adj_fa_5v5": 0.0,
+        "rush_xgf_5v5": 0.0,
+        "rebound_xgf_5v5": 0.0,
+        "rebound_xga_5v5": 0.0,
+        "raw_xgf_5v5": 0.0,
+        "inner_slot_xgf_5v5": 0.0,
+        "dist_sum_5v5": 0.0,
+        "ff_count_5v5": 0.0,
+    }
+
+
+def _resolve_shooter_side(
+    rec: Mapping[str, Any], h_team: str, a_team: str
+) -> tuple[str, bool, str]:
+    """Return `(shooter_team, is_home_shooter, defending_team)`."""
+    raw_is_home = rec.get("isHomeTeam")
+    if raw_is_home is not None and str(raw_is_home).strip() != "":
+        is_home_shooter = _to_bool_flag(raw_is_home)
+        shooter_team = h_team if is_home_shooter else a_team
+    else:
+        shooter_team = normalize_tricode(str(rec.get("team") or rec.get("teamCode") or h_team))
+        is_home_shooter = shooter_team == h_team
+    defending_team = a_team if is_home_shooter else h_team
+    return shooter_team, is_home_shooter, defending_team
+
+
+def _resolve_score_diff(rec: Mapping[str, Any], *, is_home_shooter: bool) -> int:
+    h_goals = int(float(rec.get("homeTeamGoals") or rec.get("home_score") or 0))
+    a_goals = int(float(rec.get("awayTeamGoals") or rec.get("away_score") or 0))
+    if "score_diff" in rec and rec.get("score_diff") is not None:
+        return int(float(rec["score_diff"]))
+    return (h_goals - a_goals) if is_home_shooter else (a_goals - h_goals)
+
+
+def _resolve_record_geometry(rec: Mapping[str, Any]) -> tuple[float, float, bool]:
+    raw_x = rec.get("xCordAdjusted")
+    if raw_x is None:
+        raw_x = rec.get("xCord")
+    if raw_x is None:
+        raw_x = rec.get("x")
+    x_c = float(raw_x) if raw_x is not None and str(raw_x).strip() != "" else 65.0
+
+    raw_y = rec.get("yCordAdjusted")
+    if raw_y is None:
+        raw_y = rec.get("yCord")
+    if raw_y is None:
+        raw_y = rec.get("y")
+    y_c = float(raw_y) if raw_y is not None and str(raw_y).strip() != "" else 0.0
+    dist_ft, angle_deg, is_slot = compute_shot_geometry(x_c, y_c)
+    if "shotDistance" in rec and rec.get("shotDistance") is not None:
+        dist_ft = max(1.0, float(rec["shotDistance"]))
+    return dist_ft, angle_deg, is_slot
+
+
+def _accumulate_team_shot(
+    sh_bucket: dict[str, float],
+    df_bucket: dict[str, float],
     *,
-    default_season: int = 20242025,
-) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Aggregate normalized 5v5 shot records into `(team_micro_df, skater_micro_df)`."""
-    # Group per game -> metadata and per-team / per-skater accumulators
-    game_meta: dict[int, tuple[int, date, datetime, str, str]] = {}
-    team_acc: dict[tuple[int, str], dict[str, float]] = {}
-    skater_acc: dict[tuple[int, int], dict[str, Any]] = {}
+    xg: float,
+    w_adj: float,
+    dist_ft: float,
+    is_rush: bool,
+    is_rebound: bool,
+    is_slot: bool,
+) -> None:
+    adj_xg = xg * w_adj
+    sh_bucket["score_adj_xgf_5v5"] += adj_xg
+    df_bucket["score_adj_xga_5v5"] += adj_xg
+    sh_bucket["score_adj_ff_5v5"] += w_adj
+    df_bucket["score_adj_fa_5v5"] += w_adj
+    sh_bucket["raw_xgf_5v5"] += xg
+    sh_bucket["dist_sum_5v5"] += dist_ft
+    sh_bucket["ff_count_5v5"] += 1.0
 
-    for rec in shot_records:
-        # Filter strictly to 5v5 / even-strength unblocked shot attempts (Fenwick)
-        skaters_h = int(float(rec.get("homeSkatersOnIce") or rec.get("home_skaters") or 5))
-        skaters_a = int(float(rec.get("awaySkatersOnIce") or rec.get("away_skaters") or 5))
-        strength = str(rec.get("situation") or rec.get("strength") or "5v5").strip().lower()
-        if (skaters_h != 5 or skaters_a != 5) and strength not in {"5v5", "5on5", "ev"}:
-            continue
+    if is_rush:
+        sh_bucket["rush_xgf_5v5"] += xg
+    if is_rebound:
+        sh_bucket["rebound_xgf_5v5"] += xg
+        df_bucket["rebound_xga_5v5"] += xg
+    if is_slot:
+        sh_bucket["inner_slot_xgf_5v5"] += xg
 
-        event_type = str(rec.get("event") or rec.get("typeDescKey") or "SHOT").strip().upper()
-        if event_type in {"BLOCK", "BLOCKED_SHOT", "BLOCKED-SHOT"}:
-            continue
 
-        raw_season = rec.get("season") or default_season
-        season_str = str(raw_season).strip()
-        season = (
-            int(f"{season_str[:4]}{int(season_str[:4]) + 1}")
-            if len(season_str) == 4
-            else int(season_str)
+def _process_shot_record(
+    rec: Mapping[str, Any],
+    default_season: int,
+    game_meta: dict[int, tuple[int, date, datetime, str, str]],
+    team_acc: dict[tuple[int, str], dict[str, float]],
+    skater_acc: dict[tuple[int, int], dict[str, Any]],
+) -> None:
+    """Fold one normalized shot record into the per-game, per-team, and per-skater accumulators."""
+    if not _is_five_on_five_fenwick(rec):
+        return
+
+    season = _resolve_record_season(rec, default_season)
+    gid = _normalize_game_id(rec.get("game_id") or rec.get("gameId") or 2024020001, season)
+    g_date, dt_utc = _resolve_record_datetime(rec)
+
+    h_team = normalize_tricode(str(rec.get("homeTeamCode") or rec.get("home_team") or "BOS"))
+    a_team = normalize_tricode(str(rec.get("awayTeamCode") or rec.get("away_team") or "TOR"))
+    game_meta[gid] = (season, g_date, dt_utc, h_team, a_team)
+
+    for side_t in (h_team, a_team):
+        team_acc.setdefault((gid, side_t), _new_team_bucket())
+
+    shooter_team, is_home_shooter, defending_team = _resolve_shooter_side(rec, h_team, a_team)
+    score_diff = _resolve_score_diff(rec, is_home_shooter=is_home_shooter)
+    dist_ft, angle_deg, is_slot = _resolve_record_geometry(rec)
+
+    is_rush = _to_bool_flag(rec.get("shotRush") or rec.get("is_rush"))
+    is_rebound = _to_bool_flag(rec.get("shotRebound") or rec.get("is_rebound"))
+
+    raw_xg_val = rec.get("xGoal") if rec.get("xGoal") is not None else rec.get("xg")
+    if raw_xg_val is not None and str(raw_xg_val).strip() != "":
+        xg = max(0.0, float(raw_xg_val))
+    else:
+        xg = estimate_shot_xg_from_coords(
+            dist_ft,
+            angle_deg,
+            is_rush=is_rush,
+            is_rebound=is_rebound,
+            is_inner_slot=is_slot,
         )
-        gid = _normalize_game_id(rec.get("game_id") or rec.get("gameId") or 2024020001, season)
 
-        raw_dt = rec.get("start_time_utc") or rec.get("game_date") or "2024-10-10"
-        if isinstance(raw_dt, datetime):
-            dt_utc = raw_dt.astimezone(UTC) if raw_dt.tzinfo else raw_dt.replace(tzinfo=UTC)
-            g_date = dt_utc.date()
-        elif isinstance(raw_dt, date):
-            g_date = raw_dt
-            dt_utc = datetime(g_date.year, g_date.month, g_date.day, 23, 0, tzinfo=UTC)
-        else:
-            d_str = str(raw_dt).strip()
-            g_date = date.fromisoformat(d_str[:10])
-            dt_utc = datetime(g_date.year, g_date.month, g_date.day, 23, 0, tzinfo=UTC)
+    w_adj = compute_5v5_score_venue_weight(score_diff, is_home_shooter=is_home_shooter)
+    _accumulate_team_shot(
+        team_acc[(gid, shooter_team)],
+        team_acc[(gid, defending_team)],
+        xg=xg,
+        w_adj=w_adj,
+        dist_ft=dist_ft,
+        is_rush=is_rush,
+        is_rebound=is_rebound,
+        is_slot=is_slot,
+    )
 
-        h_team = normalize_tricode(str(rec.get("homeTeamCode") or rec.get("home_team") or "BOS"))
-        a_team = normalize_tricode(str(rec.get("awayTeamCode") or rec.get("away_team") or "TOR"))
-        game_meta[gid] = (season, g_date, dt_utc, h_team, a_team)
-
-        for side_t in (h_team, a_team):
-            team_acc.setdefault(
-                (gid, side_t),
+    raw_pid = (
+        rec.get("shooterPlayerId")
+        or rec.get("shootingPlayerId")
+        or rec.get("player_id")
+        or rec.get("playerId")
+    )
+    if raw_pid is not None and str(raw_pid).strip() != "":
+        try:
+            pid = int(float(str(raw_pid).strip()))
+        except ValueError:
+            pid = 0
+        if pid > 0:
+            sk_b = skater_acc.setdefault(
+                (gid, pid),
                 {
-                    "score_adj_xgf_5v5": 0.0,
-                    "score_adj_xga_5v5": 0.0,
-                    "score_adj_ff_5v5": 0.0,
-                    "score_adj_fa_5v5": 0.0,
-                    "rush_xgf_5v5": 0.0,
-                    "rebound_xgf_5v5": 0.0,
-                    "rebound_xga_5v5": 0.0,
-                    "raw_xgf_5v5": 0.0,
-                    "inner_slot_xgf_5v5": 0.0,
-                    "dist_sum_5v5": 0.0,
-                    "ff_count_5v5": 0.0,
+                    "season": season,
+                    "game_date": g_date,
+                    "start_time_utc": dt_utc,
+                    "team": shooter_team,
+                    "opponent": defending_team,
+                    "is_home": is_home_shooter,
+                    "rush_ixg_5v5": 0.0,
+                    "rebound_ixg_5v5": 0.0,
+                    "inner_slot_ixg_5v5": 0.0,
                 },
             )
+            if is_rush:
+                sk_b["rush_ixg_5v5"] += xg
+            if is_rebound:
+                sk_b["rebound_ixg_5v5"] += xg
+            if is_slot:
+                sk_b["inner_slot_ixg_5v5"] += xg
 
-        raw_is_home = rec.get("isHomeTeam")
-        if raw_is_home is not None and str(raw_is_home).strip() != "":
-            is_home_shooter = _to_bool_flag(raw_is_home)
-            shooter_team = h_team if is_home_shooter else a_team
-        else:
-            shooter_team = normalize_tricode(str(rec.get("team") or rec.get("teamCode") or h_team))
-            is_home_shooter = shooter_team == h_team
-        defending_team = a_team if is_home_shooter else h_team
 
-        h_goals = int(float(rec.get("homeTeamGoals") or rec.get("home_score") or 0))
-        a_goals = int(float(rec.get("awayTeamGoals") or rec.get("away_score") or 0))
-        if "score_diff" in rec and rec.get("score_diff") is not None:
-            score_diff = int(float(rec["score_diff"]))
-        else:
-            score_diff = (h_goals - a_goals) if is_home_shooter else (a_goals - h_goals)
-
-        raw_x = rec.get("xCordAdjusted")
-        if raw_x is None:
-            raw_x = rec.get("xCord")
-        if raw_x is None:
-            raw_x = rec.get("x")
-        x_c = float(raw_x) if raw_x is not None and str(raw_x).strip() != "" else 65.0
-
-        raw_y = rec.get("yCordAdjusted")
-        if raw_y is None:
-            raw_y = rec.get("yCord")
-        if raw_y is None:
-            raw_y = rec.get("y")
-        y_c = float(raw_y) if raw_y is not None and str(raw_y).strip() != "" else 0.0
-        dist_ft, angle_deg, is_slot = compute_shot_geometry(x_c, y_c)
-        if "shotDistance" in rec and rec.get("shotDistance") is not None:
-            dist_ft = max(1.0, float(rec["shotDistance"]))
-
-        is_rush = _to_bool_flag(rec.get("shotRush") or rec.get("is_rush"))
-        is_rebound = _to_bool_flag(rec.get("shotRebound") or rec.get("is_rebound"))
-
-        raw_xg_val = rec.get("xGoal") if rec.get("xGoal") is not None else rec.get("xg")
-        if raw_xg_val is not None and str(raw_xg_val).strip() != "":
-            xg = max(0.0, float(raw_xg_val))
-        else:
-            xg = estimate_shot_xg_from_coords(
-                dist_ft,
-                angle_deg,
-                is_rush=is_rush,
-                is_rebound=is_rebound,
-                is_inner_slot=is_slot,
-            )
-
-        w_adj = compute_5v5_score_venue_weight(score_diff, is_home_shooter=is_home_shooter)
-        adj_xg = xg * w_adj
-
-        sh_bucket = team_acc[(gid, shooter_team)]
-        df_bucket = team_acc[(gid, defending_team)]
-
-        sh_bucket["score_adj_xgf_5v5"] += adj_xg
-        df_bucket["score_adj_xga_5v5"] += adj_xg
-        sh_bucket["score_adj_ff_5v5"] += w_adj
-        df_bucket["score_adj_fa_5v5"] += w_adj
-        sh_bucket["raw_xgf_5v5"] += xg
-        sh_bucket["dist_sum_5v5"] += dist_ft
-        sh_bucket["ff_count_5v5"] += 1.0
-
-        if is_rush:
-            sh_bucket["rush_xgf_5v5"] += xg
-        if is_rebound:
-            sh_bucket["rebound_xgf_5v5"] += xg
-            df_bucket["rebound_xga_5v5"] += xg
-        if is_slot:
-            sh_bucket["inner_slot_xgf_5v5"] += xg
-
-        raw_pid = (
-            rec.get("shooterPlayerId")
-            or rec.get("shootingPlayerId")
-            or rec.get("player_id")
-            or rec.get("playerId")
-        )
-        if raw_pid is not None and str(raw_pid).strip() != "":
-            try:
-                pid = int(float(str(raw_pid).strip()))
-            except ValueError:
-                pid = 0
-            if pid > 0:
-                sk_b = skater_acc.setdefault(
-                    (gid, pid),
-                    {
-                        "season": season,
-                        "game_date": g_date,
-                        "start_time_utc": dt_utc,
-                        "team": shooter_team,
-                        "opponent": defending_team,
-                        "is_home": is_home_shooter,
-                        "rush_ixg_5v5": 0.0,
-                        "rebound_ixg_5v5": 0.0,
-                        "inner_slot_ixg_5v5": 0.0,
-                    },
-                )
-                if is_rush:
-                    sk_b["rush_ixg_5v5"] += xg
-                if is_rebound:
-                    sk_b["rebound_ixg_5v5"] += xg
-                if is_slot:
-                    sk_b["inner_slot_ixg_5v5"] += xg
-
+def _build_team_micro_rows(
+    team_acc: dict[tuple[int, str], dict[str, float]],
+    game_meta: dict[int, tuple[int, date, datetime, str, str]],
+) -> list[dict[str, Any]]:
     team_rows: list[dict[str, Any]] = []
     for (gid, team_code), b in team_acc.items():
         season, g_date, dt_utc, h_team, a_team = game_meta[gid]
@@ -325,7 +372,12 @@ def aggregate_shot_events_to_micro_logs(
                 "inner_slot_xg_share": float(max(0.0, min(1.0, slot_share))),
             }
         )
+    return team_rows
 
+
+def _build_skater_micro_rows(
+    skater_acc: dict[tuple[int, int], dict[str, Any]],
+) -> list[dict[str, Any]]:
     skater_rows: list[dict[str, Any]] = []
     for (gid, pid), sb in skater_acc.items():
         skater_rows.append(
@@ -345,6 +397,25 @@ def aggregate_shot_events_to_micro_logs(
                 "qot_teammate_ixg_per_60": 0.72,
             }
         )
+    return skater_rows
+
+
+def aggregate_shot_events_to_micro_logs(
+    shot_records: Sequence[Mapping[str, Any]],
+    *,
+    default_season: int = 20242025,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Aggregate normalized 5v5 shot records into `(team_micro_df, skater_micro_df)`."""
+    # Group per game -> metadata and per-team / per-skater accumulators
+    game_meta: dict[int, tuple[int, date, datetime, str, str]] = {}
+    team_acc: dict[tuple[int, str], dict[str, float]] = {}
+    skater_acc: dict[tuple[int, int], dict[str, Any]] = {}
+
+    for rec in shot_records:
+        _process_shot_record(rec, default_season, game_meta, team_acc, skater_acc)
+
+    team_rows = _build_team_micro_rows(team_acc, game_meta)
+    skater_rows = _build_skater_micro_rows(skater_acc)
 
     team_df = (
         pl.DataFrame(team_rows, schema=SILVER_TEAM_PBP_MICRO_LOGS_SCHEMA).sort(

@@ -35,5 +35,5 @@ htmlcov/
 .env.*
 .DS_Store
 
-# Personal starred-teams list (see config/starred_teams.example.toml)
-config/starred_teams.toml
+# Personal watchlist (see config/watchlist.example.toml)
+config/watchlist.toml

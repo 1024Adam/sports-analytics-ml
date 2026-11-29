@@ -21,7 +21,7 @@ from typing import Any, Final
 import httpx
 import polars as pl
 
-from sports_ml.core.market import american_to_decimal, devig_probabilities
+from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.soccer.constants import EPL_CLUBS, normalize_soccer_club
 
 ESPN_EPL_SCOREBOARD_URL: Final[str] = (

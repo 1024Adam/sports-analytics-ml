@@ -1,0 +1,63 @@
+"""Football team features: rolling EPA/efficiency, ratings, priors (`features/team/`)."""
+
+from __future__ import annotations
+
+from sports_ml.sports.football.features.team.config import (
+    CLOSE_GAME_K,
+    CONTINUITY_CUTOFF_MINUTES,
+    DEFAULT_ROSTER_CONTINUITY,
+    EWMA_ALPHA,
+    FUMBLE_LOSS_RATE,
+    K_TEAM_GAMES,
+    LEAGUE_RED_ZONE_TD_RATE,
+    ONE_SCORE_MARGIN,
+    PRIOR_WEIGHT_MAX,
+    PRIOR_WEIGHT_MIN,
+    PYTHAGOREAN_EXPONENT,
+    RED_ZONE_K_DRIVES,
+    RIDGE_PLAYS_SCALE,
+    ROLLING_WINDOWS,
+    STARTER_DEPTH_RANK_MAX,
+    TEAM_METRICS,
+    TURNOVER_DIFF_K,
+    VARIANTS,
+    TeamFeatureConfig,
+    TeamMetric,
+    metric_sides,
+    prior_season_weight_from_continuity,
+    team_feature_column_names,
+)
+from sports_ml.sports.football.features.team.team import (
+    build_roster_continuity,
+    build_team_rolling_features,
+    compute_adjusted_epa_ratings,
+)
+
+__all__ = [
+    "CLOSE_GAME_K",
+    "CONTINUITY_CUTOFF_MINUTES",
+    "DEFAULT_ROSTER_CONTINUITY",
+    "EWMA_ALPHA",
+    "FUMBLE_LOSS_RATE",
+    "K_TEAM_GAMES",
+    "LEAGUE_RED_ZONE_TD_RATE",
+    "ONE_SCORE_MARGIN",
+    "PRIOR_WEIGHT_MAX",
+    "PRIOR_WEIGHT_MIN",
+    "PYTHAGOREAN_EXPONENT",
+    "RED_ZONE_K_DRIVES",
+    "RIDGE_PLAYS_SCALE",
+    "ROLLING_WINDOWS",
+    "STARTER_DEPTH_RANK_MAX",
+    "TEAM_METRICS",
+    "TURNOVER_DIFF_K",
+    "VARIANTS",
+    "TeamFeatureConfig",
+    "TeamMetric",
+    "build_roster_continuity",
+    "build_team_rolling_features",
+    "compute_adjusted_epa_ratings",
+    "metric_sides",
+    "prior_season_weight_from_continuity",
+    "team_feature_column_names",
+]

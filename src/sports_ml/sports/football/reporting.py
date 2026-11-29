@@ -6,15 +6,15 @@ import polars as pl
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.cli_formatting import format_outcome_probabilities
-from sports_ml.core.market import LineBettingReport
+from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.market.market import LineBettingReport
 from sports_ml.sports.football.models.market_eval import FootballMarketEvaluation
 from sports_ml.sports.football.models.predictor import (
     FootballLedgerScore,
     FootballMatchupPrediction,
     FootballQBCard,
 )
-from sports_ml.sports.football.models.stage1_game import FootballStage1BacktestResult
+from sports_ml.sports.football.models.stage1 import FootballStage1BacktestResult
 
 POSITION_ORDER: tuple[str, ...] = ("QB", "RB", "WR", "TE")
 

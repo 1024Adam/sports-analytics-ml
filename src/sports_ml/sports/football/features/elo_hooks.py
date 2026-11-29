@@ -14,7 +14,7 @@ from typing import Final
 
 import polars as pl
 
-from sports_ml.core.ratings import PairwiseEloEngine
+from sports_ml.core.features.ratings import PairwiseEloEngine
 from sports_ml.sports.football.constants import (
     ALTITUDE_ELO_PER_KM,
     ALTITUDE_THRESHOLD_M,

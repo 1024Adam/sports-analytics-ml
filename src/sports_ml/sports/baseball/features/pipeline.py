@@ -7,12 +7,13 @@ feature lists (`BASEBALL_STAGE1_FEATURE_COLUMNS`, `BASEBALL_STAGE2_PITCHER_FEATU
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Final
 
-import polars as pl
-
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.market.market import (
+    assert_zero_odds_contamination,
+    filter_forbidden_market_columns,
+    strip_market_columns_from_frame,
+)
 from sports_ml.sports.baseball.features.bullpen import build_bullpen_pregame_features
 from sports_ml.sports.baseball.features.lineup import (
     build_batter_rolling_features,
@@ -157,27 +158,6 @@ BASEBALL_STAGE2_BATTER_CANDIDATE_FEATURE_COLS: Final[tuple[str, ...]] = (
     "stage1_team_win_prob",
     "stage1_team_expected_runs",
 )
-
-
-def filter_forbidden_market_columns(columns: Sequence[str]) -> tuple[str, ...]:
-    """Strip any `market_*` or `*odds*` column names from a candidate feature list."""
-    return tuple(c for c in columns if not is_forbidden_market_column(c))
-
-
-def assert_zero_odds_contamination(columns: Sequence[str]) -> None:
-    """Raise `ValueError` if any column in `columns` violates the market-odds firewall."""
-    contaminated = [c for c in columns if is_forbidden_market_column(c)]
-    if contaminated:
-        raise ValueError(
-            "Market/odds contamination detected in baseball feature columns: "
-            f"{contaminated}. Market columns are strictly evaluation-only."
-        )
-
-
-def strip_market_columns_from_frame(df: pl.DataFrame) -> pl.DataFrame:
-    """Return a copy of `df` with all `market_*` and `*odds*` columns removed."""
-    drop_cols = [c for c in df.columns if is_forbidden_market_column(c)]
-    return df.drop(drop_cols) if drop_cols else df
 
 
 STAGE1_FEATURE_COLUMNS: Final[tuple[str, ...]] = filter_forbidden_market_columns(

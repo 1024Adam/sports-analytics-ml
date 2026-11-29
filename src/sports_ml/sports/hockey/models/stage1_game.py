@@ -7,7 +7,6 @@ calibration, and auxiliary Poisson team-goals pace estimator.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Final
 
 import numpy as np
@@ -16,11 +15,20 @@ from lightgbm import LGBMClassifier, LGBMRegressor
 from numpy.typing import NDArray
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.calibration import CalibrationMethod, ProbabilityCalibrator, clip_probabilities
-from sports_ml.core.evaluation import BenchmarkComparisonReport, compare_against_baselines
-from sports_ml.core.market import is_forbidden_market_column
-from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import WalkForwardValidator
+from sports_ml.core.market.market import is_forbidden_market_column
+from sports_ml.core.modeling.calibration import (
+    CalibrationMethod,
+    ProbabilityCalibrator,
+    clip_probabilities,
+)
+from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, compare_against_baselines
+from sports_ml.core.modeling.validation import (
+    FoldBoundaryAudit,
+    WalkForwardSplit,
+    WalkForwardValidator,
+    split_fit_and_calibration,
+    split_fold_windows,
+)
 
 STAGE1_CANDIDATE_FEATURE_COLS: Final[tuple[str, ...]] = (
     "elo_diff_pre",
@@ -87,18 +95,6 @@ STAGE1_CANDIDATE_FEATURE_COLS: Final[tuple[str, ...]] = (
     "missing_regular_toi_home",
     "missing_regular_toi_away",
 )
-
-
-@dataclass(frozen=True)
-class FoldBoundaryAudit:
-    """Chronological boundary audit for a single walk-forward backtest fold."""
-
-    fold_index: int
-    gbdt_train_max_time: datetime
-    calibrator_min_time: datetime
-    calibrator_max_time: datetime
-    val_min_time: datetime
-    val_max_time: datetime
 
 
 @dataclass(frozen=True)
@@ -307,36 +303,14 @@ class Stage1GameOutcomeModel:
         if train_df.is_empty():
             raise ValueError("train_df cannot be empty.")
 
-        if val_df is None:
-            sorted_all = sort_events_chronologically(train_df)
-            unique_ts = sorted_all["start_time_utc"].unique().sort().to_list()
-            if len(unique_ts) >= 4:
-                split_idx = max(1, int(len(unique_ts) * 0.8))
-                cutoff_ts = unique_ts[split_idx]
-                gbdt_train_df = sorted_all.filter(pl.col("start_time_utc") < cutoff_ts)
-                cal_val_df = sorted_all.filter(pl.col("start_time_utc") >= cutoff_ts)
-            else:
-                split_row = max(1, int(sorted_all.height * 0.8))
-                gbdt_train_df = sorted_all.slice(0, split_row)
-                cal_val_df = sorted_all.slice(split_row)
-        else:
-            if val_df.is_empty():
-                raise ValueError("val_df cannot be empty when explicitly provided.")
-            if "start_time_utc" in train_df.columns and "start_time_utc" in val_df.columns:
-                max_train_ts = train_df["start_time_utc"].max()
-                min_val_ts = val_df["start_time_utc"].min()
-                if (
-                    isinstance(max_train_ts, datetime)
-                    and isinstance(min_val_ts, datetime)
-                    and max_train_ts >= min_val_ts
-                ):
-                    raise ValueError(
-                        f"Temporal leakage detected: train max timestamp ({max_train_ts}) "
-                        f">= calibration validation min timestamp ({min_val_ts})."
-                    )
-            gbdt_train_df = train_df
-            cal_val_df = val_df
+        gbdt_train_df, cal_val_df = split_fit_and_calibration(train_df, val_df)
+        x_train, leaves, min_child = self._fit_classifier(gbdt_train_df)
+        self._fit_goal_regressors(gbdt_train_df, x_train, leaves, min_child)
+        self._fit_calibrator(cal_val_df)
+        self._is_fitted = True
+        return self
 
+    def _fit_classifier(self, gbdt_train_df: pl.DataFrame) -> tuple[NDArray[np.float64], int, int]:
         self.feature_columns = self.resolve_feature_columns(gbdt_train_df)
         x_train = self._extract_matrix(gbdt_train_df)
         y_train = np.asarray(gbdt_train_df["home_win"].cast(pl.Int64).to_numpy(), dtype=np.int64)
@@ -358,7 +332,15 @@ class Stage1GameOutcomeModel:
         )
         clf.fit(x_train, y_train)
         self._classifier = clf
+        return x_train, leaves, min_child
 
+    def _fit_goal_regressors(
+        self,
+        gbdt_train_df: pl.DataFrame,
+        x_train: NDArray[np.float64],
+        leaves: int,
+        min_child: int,
+    ) -> None:
         # Fit auxiliary Poisson expected team-goals regressors for Stage 2 pace conditioning
         home_g_col = (
             "home_reg_goals"
@@ -410,12 +392,11 @@ class Stage1GameOutcomeModel:
             self._home_goals_regressor = reg_h
             self._away_goals_regressor = reg_a
 
+    def _fit_calibrator(self, cal_val_df: pl.DataFrame) -> None:
         # Fit out-of-fold probability calibrator strictly on held-out chronological cal_val_df
         raw_val_probs = self._raw_blended_probs(cal_val_df)
         y_val = np.asarray(cal_val_df["home_win"].cast(pl.Int64).to_numpy(), dtype=np.int64)
         self.calibrator.fit(raw_val_probs, y_val)
-        self._is_fitted = True
-        return self
 
     def predict(self, features_df: pl.DataFrame) -> pl.DataFrame:
         """Predict calibrated `home_win_prob`, `away_win_prob`, and expected team goals."""
@@ -486,51 +467,46 @@ def run_stage1_walk_forward_backtest(
     audits: list[FoldBoundaryAudit] = []
 
     for split in splits:
-        train_fold = sort_events_chronologically(split.train_df)
-        val_fold = sort_events_chronologically(split.val_df)
-
-        unique_train_ts = train_fold["start_time_utc"].unique().sort().to_list()
-        if len(unique_train_ts) < 2:
-            raise ValueError("Each walk-forward training fold requires >= 2 unique timestamps.")
-
-        cal_split_idx = max(1, int(len(unique_train_ts) * 0.75))
-        cal_cutoff = unique_train_ts[cal_split_idx]
-
-        gbdt_sub_train = train_fold.filter(pl.col("start_time_utc") < cal_cutoff)
-        cal_sub_val = train_fold.filter(pl.col("start_time_utc") >= cal_cutoff)
-
-        gbdt_max_ts = gbdt_sub_train["start_time_utc"].max()
-        cal_min_ts = cal_sub_val["start_time_utc"].min()
-        cal_max_ts = cal_sub_val["start_time_utc"].max()
-        val_min_ts = val_fold["start_time_utc"].min()
-        val_max_ts = val_fold["start_time_utc"].max()
-
-        assert isinstance(gbdt_max_ts, datetime)
-        assert isinstance(cal_min_ts, datetime) and isinstance(cal_max_ts, datetime)
-        assert isinstance(val_min_ts, datetime) and isinstance(val_max_ts, datetime)
-
-        audits.append(
-            FoldBoundaryAudit(
-                fold_index=split.fold_index,
-                gbdt_train_max_time=gbdt_max_ts,
-                calibrator_min_time=cal_min_ts,
-                calibrator_max_time=cal_max_ts,
-                val_min_time=val_min_ts,
-                val_max_time=val_max_ts,
-            )
-        )
-
-        model = Stage1GameOutcomeModel(
+        pred_val, audit = _run_stage1_fold(
+            split,
             calibration_method=calibration_method,
             elo_blend_weight=elo_blend_weight,
             random_seed=random_seed,
         )
-        model.fit(gbdt_sub_train, cal_sub_val)
-        pred_val = model.predict(val_fold).with_columns(
-            pl.lit(split.fold_index, dtype=pl.Int32).alias("fold_index")
-        )
         oof_frames.append(pred_val)
+        audits.append(audit)
 
+    return _score_stage1_oof(oof_frames, audits, splits)
+
+
+def _run_stage1_fold(
+    split: WalkForwardSplit,
+    *,
+    calibration_method: CalibrationMethod,
+    elo_blend_weight: float,
+    random_seed: int,
+) -> tuple[pl.DataFrame, FoldBoundaryAudit]:
+    windows = split_fold_windows(split, calibration_start_fraction=0.75)
+    if windows is None:
+        raise ValueError("Each walk-forward training fold requires >= 2 unique timestamps.")
+
+    model = Stage1GameOutcomeModel(
+        calibration_method=calibration_method,
+        elo_blend_weight=elo_blend_weight,
+        random_seed=random_seed,
+    )
+    model.fit(windows.gbdt_sub_train, windows.cal_sub_val)
+    pred_val = model.predict(windows.fold_val).with_columns(
+        pl.lit(split.fold_index, dtype=pl.Int32).alias("fold_index")
+    )
+    return pred_val, windows.audit
+
+
+def _score_stage1_oof(
+    oof_frames: list[pl.DataFrame],
+    audits: list[FoldBoundaryAudit],
+    splits: list[WalkForwardSplit],
+) -> Stage1BacktestResult:
     oof_df = pl.concat(oof_frames, how="vertical")
     y_true = np.asarray(oof_df["home_win"].cast(pl.Int64).to_numpy(), dtype=np.int64)
     model_probs = np.asarray(oof_df["home_win_prob"].to_numpy(), dtype=np.float64)
@@ -540,34 +516,7 @@ def run_stage1_walk_forward_backtest(
         else None
     )
 
-    market_probs: NDArray[np.float64] | None = None
-    market_decimal_odds: NDArray[np.float64] | None = None
-    if "market_prob_home" in oof_df.columns:
-        market_probs = np.asarray(
-            oof_df["market_prob_home"].cast(pl.Float64).to_numpy(), dtype=np.float64
-        )
-        if {"market_home_decimal_odds", "market_away_decimal_odds"}.issubset(oof_df.columns):
-            market_decimal_odds = np.column_stack(
-                [
-                    oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
-                    oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
-                ]
-            )
-    elif {"market_home_decimal_odds", "market_away_decimal_odds"}.issubset(oof_df.columns):
-        from sports_ml.core.market import devig_probabilities
-
-        raw_odds = np.column_stack(
-            [
-                oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
-                oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
-            ]
-        )
-        valid_rows = np.all(np.isfinite(raw_odds) & (raw_odds > 1.0), axis=1)
-        if int(np.sum(valid_rows)) > 0:
-            mkt_p = np.full(oof_df.height, np.nan, dtype=np.float64)
-            mkt_p[valid_rows] = devig_probabilities(raw_odds[valid_rows], method="power")[:, 0]
-            market_probs = mkt_p
-            market_decimal_odds = raw_odds
+    market_probs, market_decimal_odds = _resolve_market_inputs(oof_df)
 
     first_train_arr = np.asarray(
         splits[0].train_df["home_win"].cast(pl.Float64).to_numpy(), dtype=np.float64
@@ -586,3 +535,38 @@ def run_stage1_walk_forward_backtest(
         benchmark_report=report,
         fold_audits=audits,
     )
+
+
+def _resolve_market_inputs(
+    oof_df: pl.DataFrame,
+) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+    """Evaluation-only market probabilities / decimal odds for benchmark comparison."""
+    market_probs: NDArray[np.float64] | None = None
+    market_decimal_odds: NDArray[np.float64] | None = None
+    if "market_prob_home" in oof_df.columns:
+        market_probs = np.asarray(
+            oof_df["market_prob_home"].cast(pl.Float64).to_numpy(), dtype=np.float64
+        )
+        if {"market_home_decimal_odds", "market_away_decimal_odds"}.issubset(oof_df.columns):
+            market_decimal_odds = np.column_stack(
+                [
+                    oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
+                    oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
+                ]
+            )
+    elif {"market_home_decimal_odds", "market_away_decimal_odds"}.issubset(oof_df.columns):
+        from sports_ml.core.market.market import devig_probabilities
+
+        raw_odds = np.column_stack(
+            [
+                oof_df["market_home_decimal_odds"].cast(pl.Float64).to_numpy(),
+                oof_df["market_away_decimal_odds"].cast(pl.Float64).to_numpy(),
+            ]
+        )
+        valid_rows = np.all(np.isfinite(raw_odds) & (raw_odds > 1.0), axis=1)
+        if int(np.sum(valid_rows)) > 0:
+            mkt_p = np.full(oof_df.height, np.nan, dtype=np.float64)
+            mkt_p[valid_rows] = devig_probabilities(raw_odds[valid_rows], method="power")[:, 0]
+            market_probs = mkt_p
+            market_decimal_odds = raw_odds
+    return market_probs, market_decimal_odds

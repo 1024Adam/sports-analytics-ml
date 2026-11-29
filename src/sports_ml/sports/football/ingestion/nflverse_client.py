@@ -2,7 +2,7 @@
 
 Downloads nflverse release assets directly as parquet / csv (no `nfl_data_py` dependency),
 caches them under `data/raw/football/nflverse/` (`*.parquet` natively compressed, schedule CSV
-Gzip-compressed through `core/cache.py`), retries transient failures with exponential backoff,
+Gzip-compressed through `core/data/cache.py`), retries transient failures with exponential backoff,
 and degrades gracefully (`None`) when an asset is missing, lags, or predates its availability
 window.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import time
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Final, Literal
 
@@ -25,7 +26,8 @@ from tenacity import (
     wait_exponential,
 )
 
-from sports_ml.core.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
+from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
+from sports_ml.core.data.http import is_retryable
 
 NFLVERSE_RELEASE_BASE_URL: Final[str] = (
     "https://github.com/nflverse/nflverse-data/releases/download"
@@ -152,14 +154,6 @@ def asset_available_for_season(asset: str, season: int) -> bool:
     return first is None or season >= first
 
 
-def _is_retryable(exc: BaseException) -> bool:
-    if isinstance(exc, httpx.TransportError):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code != 404
-    return False
-
-
 class NflverseClient:
     """Cached, retrying nflverse downloader returning Polars DataFrames."""
 
@@ -203,7 +197,7 @@ class NflverseClient:
             reraise=True,
             stop=stop_after_attempt(self.retry_attempts),
             wait=wait_exponential(multiplier=self.retry_min_wait, min=self.retry_min_wait, max=8.0),
-            retry=retry_if_exception(_is_retryable),
+            retry=retry_if_exception(partial(is_retryable, retry_client_errors=True)),
         )
         def _get() -> bytes:
             with httpx.Client(
