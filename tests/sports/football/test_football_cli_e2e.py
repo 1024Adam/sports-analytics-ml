@@ -17,8 +17,8 @@ from sports_ml.sports.football.ingestion import (
     NflverseClient,
     NflverseIngestor,
 )
+from tests.sports.football.ingestion.test_football_ingestion import _routes, _transport
 from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
-from tests.sports.football.test_football_ingestion import _routes, _transport
 
 runner = CliRunner()
 

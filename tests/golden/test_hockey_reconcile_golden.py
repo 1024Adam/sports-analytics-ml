@@ -16,7 +16,7 @@ from sports_ml.sports.hockey.ingestion.shifts import (
     enrich_skater_micro_logs_with_shifts,
 )
 from tests.golden.digest import digest
-from tests.sports.hockey.test_ingestion import (
+from tests.sports.hockey.ingestion.test_ingestion import (
     _sample_boxscore_payload,
     _sample_schedule_payload,
 )

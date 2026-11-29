@@ -19,9 +19,7 @@ from sports_ml.sports.football.ingestion import (
     build_team_game_logs,
 )
 from tests.golden.digest import digest
-from tests.sports.football.synthetic import build_synthetic_silver
-from tests.sports.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
-from tests.sports.football.test_football_ingestion import (
+from tests.sports.football.ingestion.test_football_ingestion import (
     QB_WAS,
     _pbp,
     _player_stats,
@@ -32,6 +30,8 @@ from tests.sports.football.test_football_ingestion import (
     _transport,
     _was_availability_inputs,
 )
+from tests.sports.football.synthetic import build_synthetic_silver
+from tests.sports.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
 
 
 def _silver_tables(rec: FootballSilverReconciler) -> dict[str, pl.DataFrame | None]:

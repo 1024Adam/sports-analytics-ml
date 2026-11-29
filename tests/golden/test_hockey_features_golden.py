@@ -13,7 +13,7 @@ from sports_ml.sports.hockey.features.team import (
     build_team_rolling_features,
 )
 from tests.golden.digest import digest
-from tests.sports.hockey.test_hockey_features import _sample_hockey_datasets
+from tests.sports.hockey.features.test_hockey_features import _sample_hockey_datasets
 
 Datasets = tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]
 

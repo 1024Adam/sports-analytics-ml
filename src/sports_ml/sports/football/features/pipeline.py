@@ -35,8 +35,10 @@ from sports_ml.sports.football.features.micro import (
     attach_micro_features,
     build_micro_team_features,
 )
-from sports_ml.sports.football.features.player import build_football_stage2_features
-from sports_ml.sports.football.features.player_columns import STAGE2_PLAYER_FEATURE_COLUMNS
+from sports_ml.sports.football.features.player import (
+    STAGE2_PLAYER_FEATURE_COLUMNS,
+    build_football_stage2_features,
+)
 from sports_ml.sports.football.features.qb import (
     QB_FEATURE_COLUMNS,
     build_qb_elo_value_maps,

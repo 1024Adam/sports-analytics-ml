@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-from sports_ml.sports.baseball.adapter import (
-    BaseballAdapter,
-    outs_to_true_innings,
-    parse_baseball_ip_to_outs,
-)
+from sports_ml.sports.baseball.adapter import BaseballAdapter
 from sports_ml.sports.baseball.constants import (
     ALL_BASEBALL_CLUBS,
     BASEBALL_BALLPARKS,
@@ -20,6 +16,7 @@ from sports_ml.sports.baseball.constants import (
     normalize_baseball_team,
     resolve_team_league,
 )
+from sports_ml.sports.baseball.innings import outs_to_true_innings, parse_baseball_ip_to_outs
 
 __all__ = [
     "ALL_BASEBALL_CLUBS",

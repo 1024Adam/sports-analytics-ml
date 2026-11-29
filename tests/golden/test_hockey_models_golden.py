@@ -10,8 +10,8 @@ from sports_ml.sports.hockey.models.stage1_game import (
 )
 from sports_ml.sports.hockey.models.stage2_player import Stage2PlayerProjectionModel
 from tests.golden.digest import digest
-from tests.sports.hockey.test_stage1_model import _synthetic_directional_stage1_df
-from tests.sports.hockey.test_stage2_player import _synthetic_stage2_skater_df
+from tests.sports.hockey.models.test_stage1_model import _synthetic_directional_stage1_df
+from tests.sports.hockey.models.test_stage2_player import _synthetic_stage2_skater_df
 
 
 def _with_market(df: pl.DataFrame, *, prob: bool, odds: bool) -> pl.DataFrame:

@@ -23,6 +23,13 @@ from sports_ml.sports.football.ingestion import (
     build_team_pbp_micro_logs,
 )
 from tests.golden.digest import digest
+from tests.sports.football.features.test_football_weather_availability import (
+    avail_frame,
+    avail_row,
+    pid,
+    snap_logs,
+    team_games,
+)
 from tests.sports.football.synthetic import (
     SyntheticSilver,
     build_synthetic_player_logs,
@@ -31,13 +38,6 @@ from tests.sports.football.synthetic import (
     qb_ids,
 )
 from tests.sports.football.synthetic_pbp import build_synthetic_ngs, build_synthetic_pbp
-from tests.sports.football.test_football_weather_availability import (
-    avail_frame,
-    avail_row,
-    pid,
-    snap_logs,
-    team_games,
-)
 
 MICRO_SEASONS = (2014, 2015, 2016, 2017)
 

@@ -7,9 +7,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
-from tests.sports.baseball.test_stage1_model import (
-    _generate_synthetic_directional_baseball_features,
-)
 
 from sports_ml.core.data.cache import write_gzip_bytes
 from sports_ml.core.market.market import is_forbidden_market_column
@@ -28,6 +25,9 @@ from sports_ml.sports.baseball.models import (
     Stage1BaseballGameModel,
     Stage2BaseballPlayerModel,
     run_baseball_stage1_walk_forward_backtest,
+)
+from tests.sports.baseball.models.test_stage1_model import (
+    _generate_synthetic_directional_baseball_features,
 )
 
 

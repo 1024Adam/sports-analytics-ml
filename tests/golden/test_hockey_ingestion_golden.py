@@ -13,7 +13,7 @@ from sports_ml.sports.hockey.ingestion.pbp_shots import (
     parse_nhl_pbp_payload,
 )
 from tests.golden.digest import digest
-from tests.sports.hockey.test_ingestion import _sample_boxscore_payload
+from tests.sports.hockey.ingestion.test_ingestion import _sample_boxscore_payload
 
 
 def _variants() -> dict[str, dict[str, Any]]:

@@ -19,7 +19,7 @@ from sports_ml.sports.hockey.models.predictor import (
 )
 from sports_ml.sports.hockey.service import run_hockey_ingestion, train_hockey
 from tests.golden.digest import digest
-from tests.sports.hockey.test_stage2_player import _populate_raw_fixture_lakehouse
+from tests.sports.hockey.models.test_stage2_player import _populate_raw_fixture_lakehouse
 
 
 def _prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:

@@ -13,11 +13,11 @@ import pytest
 from sports_ml.config import get_settings
 from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.sports.baseball.models import (
+    BaseballMatchupPrediction,
     BaseballMatchupPredictor,
     build_and_persist_baseball_gold_features,
 )
 from sports_ml.sports.baseball.models.ledger_scoring import score_baseball_prediction_ledger
-from sports_ml.sports.baseball.models.predictor import BaseballMatchupPrediction
 from tests.golden.digest import digest
 from tests.golden.test_baseball_models_golden import _predictor
 

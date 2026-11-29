@@ -18,16 +18,16 @@ from sports_ml.sports.soccer.models import (
     build_and_persist_soccer_gold_features,
     score_soccer_prediction_ledger,
 )
-from sports_ml.sports.soccer.models.stage1_match import (
+from sports_ml.sports.soccer.models.stage1 import (
     Stage1SoccerMatchModel,
     run_soccer_stage1_walk_forward_backtest,
 )
 from sports_ml.sports.soccer.models.stage2_player import Stage2SoccerPlayerModel
 from sports_ml.sports.soccer.service import build_soccer_features, ingest_soccer, train_soccer
 from tests.golden.digest import digest
+from tests.sports.soccer.models.test_stage1_model import _synthetic_directional_soccer_stage1_df
+from tests.sports.soccer.models.test_stage2_player import _synthetic_soccer_stage2_df
 from tests.sports.soccer.test_soccer_cli_e2e import _write_offline_soccer_fixtures
-from tests.sports.soccer.test_stage1_model import _synthetic_directional_soccer_stage1_df
-from tests.sports.soccer.test_stage2_player import _synthetic_soccer_stage2_df
 
 
 def _stage1_state(model: Stage1SoccerMatchModel, test_df: pl.DataFrame) -> Any:

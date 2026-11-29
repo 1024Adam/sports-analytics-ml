@@ -24,8 +24,6 @@ from sports_ml.sports.baseball import (
     get_ballpark_metadata,
     get_baseball_club_metadata,
     normalize_baseball_team,
-    outs_to_true_innings,
-    parse_baseball_ip_to_outs,
     resolve_team_league,
 )
 from sports_ml.sports.baseball.constants import (
@@ -37,6 +35,10 @@ from sports_ml.sports.baseball.constants import (
 from sports_ml.sports.baseball.features import (
     BaseballStarterEloHook,
     BaseballVenueEloHook,
+)
+from sports_ml.sports.baseball.innings import (
+    outs_to_true_innings,
+    parse_baseball_ip_to_outs,
 )
 
 

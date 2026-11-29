@@ -30,6 +30,16 @@ def safe_div(num: NDArray[np.float64], den: NDArray[np.float64]) -> NDArray[np.f
     return np.divide(num, den, out=np.zeros_like(num), where=den > 1e-12)
 
 
+def float_column(df: pl.DataFrame, name: str, default: float) -> NDArray[np.float64]:
+    """`name` as float64 with nulls filled by `default`; a constant `default` vector if absent."""
+    if name in df.columns:
+        return np.asarray(
+            df[name].cast(pl.Float64).fill_null(default).to_numpy(),
+            dtype=np.float64,
+        )
+    return np.full(df.height, default, dtype=np.float64)
+
+
 def to_utc(value: datetime) -> datetime:
     """Coerce `value` to UTC, treating naive datetimes as already UTC."""
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)

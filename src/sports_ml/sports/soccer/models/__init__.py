@@ -7,7 +7,7 @@ from sports_ml.sports.soccer.models.predictor import (
     build_and_persist_soccer_gold_features,
     score_soccer_prediction_ledger,
 )
-from sports_ml.sports.soccer.models.stage1_match import (
+from sports_ml.sports.soccer.models.stage1 import (
     SOCCER_STAGE1_CANDIDATE_FEATURE_COLS,
     SoccerStage1BacktestResult,
     Stage1SoccerMatchModel,

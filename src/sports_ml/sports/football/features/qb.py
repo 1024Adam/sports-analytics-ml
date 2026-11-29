@@ -22,8 +22,8 @@ from typing import Final
 import polars as pl
 
 from sports_ml.core.features.shrinkage import shrink_scalar
-from sports_ml.sports.football.adapter import gsis_id_to_int
 from sports_ml.sports.football.constants import normalize_football_team
+from sports_ml.sports.football.ids import gsis_id_to_int
 
 QB_GAME_DECAY: Final[float] = 0.96
 QB_K_DROPBACKS: Final[float] = 250.0

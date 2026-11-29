@@ -14,7 +14,7 @@ from sports_ml.sports.football.models.predictor import (
     FootballMatchupPrediction,
     FootballQBCard,
 )
-from sports_ml.sports.football.models.stage1_game import FootballStage1BacktestResult
+from sports_ml.sports.football.models.stage1 import FootballStage1BacktestResult
 
 POSITION_ORDER: tuple[str, ...] = ("QB", "RB", "WR", "TE")
 

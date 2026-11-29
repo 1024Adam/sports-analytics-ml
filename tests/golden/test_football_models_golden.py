@@ -24,8 +24,8 @@ from sports_ml.sports.football.models import (
     train_football_stage1_bundle,
 )
 from tests.golden.digest import digest
+from tests.sports.football.models.test_stage1_model import synthetic_gold
 from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
-from tests.sports.football.test_stage1_model import synthetic_gold
 
 
 def _plain(value: Any) -> Any:

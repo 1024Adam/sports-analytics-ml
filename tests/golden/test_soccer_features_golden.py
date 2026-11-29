@@ -19,7 +19,7 @@ from sports_ml.sports.soccer.features.team import (
 )
 from sports_ml.sports.soccer.ingestion.non_league_fixtures import parse_non_league_fixtures_records
 from tests.golden.digest import digest
-from tests.sports.soccer.test_soccer_features import _synthetic_epl_dataset
+from tests.sports.soccer.features.test_soccer_features import _synthetic_epl_dataset
 
 
 def _schedule() -> pl.DataFrame:

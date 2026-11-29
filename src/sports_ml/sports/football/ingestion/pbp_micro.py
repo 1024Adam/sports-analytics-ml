@@ -26,7 +26,6 @@ from typing import Any, Final
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from sports_ml.sports.football.adapter import gsis_id_to_int
 from sports_ml.sports.football.constants import (
     EXPLOSIVE_PASS_YARDS,
     PLAYER_MICRO_NGS_COLUMNS,
@@ -41,6 +40,7 @@ from sports_ml.sports.football.constants import (
     canonical_game_id_from_nflverse,
     normalize_football_team,
 )
+from sports_ml.sports.football.ids import gsis_id_to_int
 from sports_ml.sports.football.ingestion.ngs import aggregate_player_ngs, aggregate_team_ngs
 
 PACE_MAX_SECONDS: Final[float] = 60.0

@@ -15,7 +15,9 @@ from sports_ml.sports.baseball.features import (
 )
 from sports_ml.sports.baseball.features.team import _compute_team_history_features_for_games
 from tests.golden.digest import digest
-from tests.sports.baseball.test_baseball_features import _build_synthetic_baseball_silver_tables
+from tests.sports.baseball.features.test_baseball_features import (
+    _build_synthetic_baseball_silver_tables,
+)
 
 
 def _pitcher_priors() -> dict[int, object]:

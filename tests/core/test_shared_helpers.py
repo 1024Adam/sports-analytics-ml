@@ -14,6 +14,7 @@ from polars.testing import assert_frame_equal
 
 from sports_ml.core.data.frames import (
     cast_to_schema,
+    float_column,
     parse_utc_timestamp,
     safe_div,
     safe_ratio,
@@ -44,6 +45,14 @@ def test_safe_ratio_and_safe_div_guard_non_positive_denominators() -> None:
     assert df.select(safe_ratio(pl.col("n"), pl.col("d")))["n"].to_list() == [0.5, None, None]
     out = safe_div(np.array([1.0, 2.0, 3.0]), np.array([2.0, 0.0, 1e-13]))
     assert out.tolist() == [0.5, 0.0, 0.0]
+
+
+def test_float_column_casts_fills_nulls_and_defaults_when_absent() -> None:
+    df = pl.DataFrame({"a": [1, None, 3], "s": ["1.5", None, "2"]})
+    assert float_column(df, "a", 9.0).tolist() == [1.0, 9.0, 3.0]
+    assert float_column(df, "s", 0.0).tolist() == [1.5, 0.0, 2.0]
+    absent = float_column(df, "missing", 4.5)
+    assert absent.tolist() == [4.5, 4.5, 4.5] and absent.dtype == np.float64
 
 
 def test_utc_coercion_and_timestamp_parsing() -> None:

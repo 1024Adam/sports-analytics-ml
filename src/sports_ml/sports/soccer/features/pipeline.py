@@ -27,7 +27,7 @@ from sports_ml.sports.soccer.features.team import (
     build_soccer_stage1_match_features,
     build_soccer_team_rolling_features,
 )
-from sports_ml.sports.soccer.models.stage1_match import SOCCER_STAGE1_CANDIDATE_FEATURE_COLS
+from sports_ml.sports.soccer.models.stage1.columns import SOCCER_STAGE1_CANDIDATE_FEATURE_COLS
 from sports_ml.sports.soccer.models.stage2_player import SOCCER_STAGE2_OUTFIELD_FEATURE_COLS
 
 STAGE1_FEATURE_COLUMNS: Final[tuple[str, ...]] = filter_forbidden_market_columns(

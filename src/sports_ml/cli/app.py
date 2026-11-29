@@ -13,7 +13,7 @@ from sports_ml.cli.commands.predict import predict_command
 from sports_ml.cli.commands.refresh import refresh_command
 from sports_ml.cli.commands.score import score_predictions_command
 from sports_ml.cli.commands.train import train_command
-from sports_ml.cli.watchlist import watchlist_app
+from sports_ml.cli.commands.watchlist import watchlist_app
 
 app = typer.Typer(
     name="sports-ml",

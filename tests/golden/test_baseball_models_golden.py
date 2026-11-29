@@ -27,8 +27,10 @@ from sports_ml.sports.baseball.models import (
     run_baseball_stage1_walk_forward_backtest,
 )
 from tests.golden.digest import digest
-from tests.sports.baseball.test_baseball_features import _build_synthetic_baseball_silver_tables
-from tests.sports.baseball.test_stage1_model import (
+from tests.sports.baseball.features.test_baseball_features import (
+    _build_synthetic_baseball_silver_tables,
+)
+from tests.sports.baseball.models.test_stage1_model import (
     _generate_synthetic_directional_baseball_features,
 )
 

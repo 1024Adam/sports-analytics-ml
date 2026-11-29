@@ -5,6 +5,7 @@ from __future__ import annotations
 import typer
 
 from sports_ml.cli import context
+from sports_ml.cli.commands.watchlist import run_watchlist_predict
 from sports_ml.cli.options import (
     DateOption,
     DebugOption,
@@ -24,7 +25,6 @@ from sports_ml.cli.options import (
     WatchedOption,
     WeekOption,
 )
-from sports_ml.cli.watchlist import run_watchlist_predict
 from sports_ml.config import get_settings
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.features.seasons import parse_iso_date

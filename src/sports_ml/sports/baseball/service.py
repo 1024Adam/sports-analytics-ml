@@ -31,7 +31,7 @@ from sports_ml.sports.baseball.ingestion import (
     check_baseball_data_sources,
     derive_active_baseball_season,
 )
-from sports_ml.sports.baseball.ingestion_service import (
+from sports_ml.sports.baseball.ingestion_steps import (
     _download_mlb_boxscores,
     _ingest_mlb,
     _ingest_npb,

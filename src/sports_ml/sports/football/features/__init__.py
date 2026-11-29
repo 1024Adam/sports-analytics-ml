@@ -42,10 +42,10 @@ from sports_ml.sports.football.features.pipeline import (
     load_football_game_weather,
     strip_forbidden_columns,
 )
-from sports_ml.sports.football.features.player import build_football_stage2_features
-from sports_ml.sports.football.features.player_columns import (
+from sports_ml.sports.football.features.player import (
     STAGE2_PLAYER_FEATURE_COLUMNS,
     STAGE2_TARGET_COLUMNS,
+    build_football_stage2_features,
 )
 from sports_ml.sports.football.features.qb import (
     QB_FEATURE_COLUMNS,

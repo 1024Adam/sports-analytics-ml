@@ -13,13 +13,13 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.sports.football.adapter import gsis_id_to_int
 from sports_ml.sports.football.constants import (
     NGS_FIRST_SEASON,
     PLAYER_MICRO_NGS_COLUMNS,
     TEAM_MICRO_NGS_COLUMNS,
     normalize_football_team,
 )
+from sports_ml.sports.football.ids import gsis_id_to_int
 
 
 def _lookup(games_df: pl.DataFrame) -> pl.DataFrame:

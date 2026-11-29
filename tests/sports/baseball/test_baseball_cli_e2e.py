@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from rich.console import Console
-from tests.sports.baseball.test_baseball_ingestion import _sample_mlb_boxscore_payload
 from typer.testing import CliRunner
 
 import sports_ml.cli.context as cli_context
 from sports_ml.cli import app
 from sports_ml.core.data.cache import write_cached_json
+from tests.sports.baseball.ingestion.test_baseball_ingestion import _sample_mlb_boxscore_payload
 
 runner = CliRunner()
 
