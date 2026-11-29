@@ -284,7 +284,7 @@ def _snap_share_frame(
     crosswalk = (
         players_df.select(pl.col("pfr_id"), pl.col("gsis_id"))
         .drop_nulls()
-        .unique(subset=["pfr_id"], keep="first")
+        .unique(subset=["pfr_id"], keep="first", maintain_order=True)
     )
     snaps = _with_canonical_game_id(snap_counts_df).join(
         crosswalk, left_on="pfr_player_id", right_on="pfr_id", how="inner"
@@ -297,7 +297,7 @@ def _snap_share_frame(
             pl.col("offense_pct").cast(pl.Float64).alias("snap_share"),
         )
         .filter(pl.col("player_id").is_not_null())
-        .unique(subset=["game_id", "player_id"], keep="last")
+        .unique(subset=["game_id", "player_id"], keep="last", maintain_order=True)
     )
 
 
@@ -319,7 +319,7 @@ def build_snap_game_logs(
     crosswalk = (
         players_df.select(pl.col("pfr_id"), pl.col("gsis_id"))
         .drop_nulls()
-        .unique(subset=["pfr_id"], keep="first")
+        .unique(subset=["pfr_id"], keep="first", maintain_order=True)
     )
     games = games_df.select("game_id", "event_seq", "start_time_utc", "season", "week")
     snaps = (
@@ -339,6 +339,6 @@ def build_snap_game_logs(
         )
         .filter(pl.col("player_id").is_not_null())
         .join(games, on="game_id", how="inner")
-        .unique(subset=["game_id", "team", "player_id"], keep="last")
+        .unique(subset=["game_id", "team", "player_id"], keep="last", maintain_order=True)
     )
     return snaps

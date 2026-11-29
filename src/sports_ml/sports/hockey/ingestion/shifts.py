@@ -53,7 +53,7 @@ def _read_preaggregated_summaries(
             for r in shift_records
         ]
         return pl.DataFrame(rows, schema=_QOC_SCHEMA).unique(
-            subset=["game_id", "player_id"], keep="last"
+            subset=["game_id", "player_id"], keep="last", maintain_order=True
         )
     return None
 

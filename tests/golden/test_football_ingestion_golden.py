@@ -140,10 +140,7 @@ def test_pure_builders_over_fixture_inputs() -> None:
             players_df=_players(),
             pbp_df=pbp,
         ),
-        # build_snap_game_logs emits rows in an unspecified order; the Silver upsert sorts them
-        "snap": build_snap_game_logs(_full_snap_counts(), _snap_players(), games).sort(
-            "game_id", "team", "player_id"
-        ),
+        "snap": build_snap_game_logs(_full_snap_counts(), _snap_players(), games),
         "snap_none": build_snap_game_logs(None, _snap_players(), games),
         "avail": build_availability_snapshots(
             games, injuries_df=injuries, depth_charts_df=depth, weekly_rosters_df=weekly
@@ -151,7 +148,7 @@ def test_pure_builders_over_fixture_inputs() -> None:
         "avail_modern": build_availability_snapshots(games, depth_charts_df=_modern_depth()),
         "avail_empty": build_availability_snapshots(games.head(0)),
     }
-    assert digest(out) == "1deb7e69a213ca6e"
+    assert digest(out) == "cd54bdd75df72bb5"
 
 
 def test_micro_reconciliation(tmp_path: Path) -> None:

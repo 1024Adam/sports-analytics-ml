@@ -510,7 +510,7 @@ class BaseballMatchupPredictor:
         t_hist = stage2_bat_df.filter(pl.col("team") == t_code)
         if t_hist.is_empty():
             return pl.DataFrame()
-        latest_per_p = t_hist.unique(subset=["player_id"], keep="last")
+        latest_per_p = t_hist.unique(subset=["player_id"], keep="last", maintain_order=True)
         if resolved_lineup_ids:
             sub = latest_per_p.filter(pl.col("player_id").is_in(resolved_lineup_ids))
             if sub.height < 9:

@@ -216,17 +216,8 @@ def _predictor(tmp_path: Path) -> BaseballMatchupPredictor:
     )
 
 
-def test_golden_predict_matchup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_golden_predict_matchup(tmp_path: Path) -> None:
     warnings.filterwarnings("ignore")
-    # `unique(keep="last")` is unordered by default, which makes the lineup (slot) choice in
-    # the player-projection path non-deterministic between runs.
-    original_unique = pl.DataFrame.unique
-
-    def _ordered_unique(self: pl.DataFrame, *args: Any, **kwargs: Any) -> pl.DataFrame:
-        kwargs.setdefault("maintain_order", True)
-        return original_unique(self, *args, **kwargs)
-
-    monkeypatch.setattr(pl.DataFrame, "unique", _ordered_unique)
     predictor = _predictor(tmp_path)
     preds = [
         predictor.predict_matchup("LAD", "SDP", date(2025, 5, 2), include_players=True),

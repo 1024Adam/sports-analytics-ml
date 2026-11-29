@@ -148,7 +148,7 @@ def _shift_results() -> dict[str, str]:
     return {
         "records": digest(qoc),
         "records_ixg": digest(qoc_ixg),
-        "summary": digest(summary.sort(["game_id", "player_id"])),
+        "summary": digest(summary),
         "empty": digest(compute_shift_overlap_qoc_qot([])),
         "enriched": digest(enrich_skater_micro_logs_with_shifts(micro, qoc_ixg)),
     }
