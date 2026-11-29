@@ -6,10 +6,12 @@ run the real offline pipeline (ingest -> features -> train) on tiny fixtures.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import time
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,7 @@ class _StubHockeyPredictor:
     """Deterministic stand-in for `HockeyMatchupPredictor` (records every call)."""
 
     calls: list[tuple[str, int, bool]] = []
+    matchup_calls: list[tuple[str, str, bool]] = []
 
     def predict_team_next_games(
         self,
@@ -67,6 +70,51 @@ class _StubHockeyPredictor:
                 warnings=["stub hockey warning"],
             )
         ][:n_games]
+
+    def predict_matchup(
+        self,
+        home_team: str,
+        away_team: str,
+        game_date: date,
+        include_players: bool = False,
+        *,
+        offline: bool = False,
+        persist_ledger: bool = True,
+    ) -> MatchupPrediction:
+        type(self).matchup_calls.append((home_team, away_team, persist_ledger))
+        p_home, p_away = HOCKEY_PROBS[home_team]
+        pred = MatchupPrediction(
+            game_id=next(g[0] for g in HOCKEY_GAMES if g[2] == home_team),
+            game_date=game_date,
+            home_team=home_team,
+            away_team=away_team,
+            home_win_prob=p_home,
+            away_win_prob=p_away,
+            expected_home_goals=3.1,
+            expected_away_goals=2.7,
+        )
+        if persist_ledger:
+            self._append_to_prediction_ledger(pred)
+        return pred
+
+    def _append_to_prediction_ledger(self, pred: MatchupPrediction) -> None:
+        path = Path(os.environ["SPORTS_ML_ROOT_DIR"]) / "data" / "predictions"
+        path.mkdir(parents=True, exist_ok=True)
+        row = pl.DataFrame(
+            {
+                "predicted_at_utc": [datetime.now(tz=UTC)],
+                "game_id": [int(pred.game_id or -1)],
+                "game_date": [pred.game_date],
+                "home_team": [pred.home_team],
+                "away_team": [pred.away_team],
+                "home_win_prob": [pred.home_win_prob],
+                "away_win_prob": [pred.away_win_prob],
+            }
+        )
+        file = path / "hockey_predictions.parquet"
+        if file.exists():
+            row = pl.concat([pl.read_parquet(file), row], how="diagonal_relaxed")
+        row.write_parquet(file)
 
 
 def _write_hockey_fixture(root: Path) -> None:
@@ -207,19 +255,17 @@ def test_starred_predictions_are_chronological_and_identical_to_single_team_runs
     out = _invoke("predict", "--starred", "--offline")
 
     # one chronological overview: football 2023 < hockey 2024-01 < soccer 2024-10 < baseball 2025
-    order = [out.index(f"{s} / {lg}") for s, lg in (
-        ("football", "nfl"), ("hockey", "nhl"), ("soccer", "epl"), ("baseball", "mlb"),
-    )]  # fmt: skip
+    order = [out.index(f"│ {s} ") for s in ("football", "hockey", "soccer", "baseball")]
     assert order == sorted(order)
+    assert [c in out for c in ("NFL", "NHL", "EPL", "MLB")] == [True] * 4
     assert "Starred Teams — Upcoming Games" in out and "SKIPPED" not in out
     assert "KC @ BUF" in out
-    # each sport keeps its own renderer (2-way vs 3-way tables stay separate)
-    assert "Stage 1 — Calibrated Game Win Probabilities" in out
-    assert "Stage 1 — Calibrated EPL 3-Way (1X2)" in out
+    # one unified table (no per-sport tables); P(Draw) appears because soccer has draws
+    assert out.count("┏") == 1 and "Stage 1 — Calibrated" not in out
+    for column in ("Date", "Sport", "League", "Matchup", "Prediction", "P(Away)", "P(Home)"):
+        assert column in out
     assert "P(Draw)" in out and "P(Home DNB)" not in out
     assert "stub hockey warning" not in out
-    for header in ("HOCKEY", "SOCCER", "BASEBALL", "FOOTBALL"):
-        assert header in out
 
     starred_rows = {
         s: _ledger(world, s).tail(1).row(0, named=True) for s in ("baseball", "soccer", "football")
@@ -227,9 +273,8 @@ def test_starred_predictions_are_chronological_and_identical_to_single_team_runs
     assert _StubHockeyPredictor.calls == [("COL", 1, True)]
 
     verbose = _invoke("predict", "--starred", "--offline", "--verbose")
-    assert "Expected Goals (A-H)" in verbose
-    assert "Expected Runs (A-H)" in verbose
-    assert "Projected Score" in verbose
+    assert "Expected score (A-H)" in verbose and verbose.count("┏") == 1
+    assert "2.70 - 3.10" in verbose  # hockey stub (away - home)
     with_warnings = _invoke("predict", "--starred", "--offline", "--show-warnings")
     assert "stub hockey warning" in with_warnings
 
@@ -326,8 +371,8 @@ def test_games_option_and_alias_and_exclusive_options(world: Path, starred_file:
     assert flag == alias
 
     two = _invoke("predict", "--starred", "--games", "2", "--offline")
-    assert two.count("baseball / mlb") == 2  # LAD has two scheduled games (days 13 and 14)
-    assert flag.count("baseball / mlb") == 1
+    assert two.count("MLB") == 2  # LAD has two scheduled games (days 13 and 14)
+    assert flag.count("MLB") == 1
 
     for extra in (
         ["--sport", "hockey"],
@@ -366,3 +411,206 @@ def test_missing_artifacts_skip_before_any_download_and_progress_is_streamed(
     assert "football: skipped (NO_TRAINED_ARTIFACTS)" in out
     assert "hockey: syncing live data..." in out and "hockey COL: predicted in" in out
     assert out.index("hockey COL: predicted in") < out.index("SKIPPED")  # streamed, not deferred
+
+
+# ------------------------------------------------------------------ predict --starred --today
+
+LEDGER_FILES = {
+    "hockey": "hockey_predictions.parquet",
+    "soccer": "soccer_predictions.parquet",
+    "baseball": "baseball_predictions.parquet",
+    "football": "football_predictions.parquet",
+}
+LEAGUE = {"hockey": "nhl", "soccer": "epl", "baseball": "mlb", "football": "nfl"}
+
+
+@pytest.fixture
+def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        yield
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def _freeze(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
+    from sports_ml import starred_cli
+
+    monkeypatch.setattr(starred_cli, "utc_now", lambda: now)
+
+
+def _next_event(world: Path, sport: str, team: str) -> Any:
+    from sports_ml.config import get_settings
+    from sports_ml.starred_cli import build_starred_adapters
+
+    adapters = build_starred_adapters(get_settings(), include_players=False, offline=True, sync={})
+    list_events = adapters[sport].list_events
+    assert list_events is not None
+    upcoming = [
+        e
+        for e in list_events()
+        if e.state == "FUT" and e.kickoff_utc is not None and team in (e.home_team, e.away_team)
+    ]
+    return min(upcoming, key=lambda e: e.kickoff_utc or datetime.max.replace(tzinfo=UTC))
+
+
+def _ledger_len(world: Path, sport: str) -> int:
+    path = world / "data" / "predictions" / LEDGER_FILES[sport]
+    return pl.read_parquet(path).height if path.exists() else 0
+
+
+def _ledger_stamp(world: Path, sport: str) -> datetime:
+    path = world / "data" / "predictions" / LEDGER_FILES[sport]
+    if not path.exists():
+        return datetime.min.replace(tzinfo=UTC)
+    latest = pl.read_parquet(path)["predicted_at_utc"].max()
+    assert isinstance(latest, datetime)
+    return latest
+
+
+def _inject_pregame_row(world: Path, sport: str, at: datetime) -> None:
+    """Copy the newest ledger row with an earlier `predicted_at_utc` (a verifiable pregame row)."""
+    path = world / "data" / "predictions" / LEDGER_FILES[sport]
+    df = pl.read_parquet(path)
+    stamp = pl.lit(at).cast(df.schema["predicted_at_utc"]).alias("predicted_at_utc")
+    pl.concat([df, df.tail(1).with_columns(stamp)], how="diagonal_relaxed").write_parquet(path)
+
+
+SPORT_TEAMS = [
+    ("hockey", "COL"),
+    ("soccer", "ARS"),
+    ("baseball", "LAD"),
+    ("football", "KC"),
+]
+
+
+@pytest.mark.parametrize(("sport", "team"), SPORT_TEAMS)
+def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
+    world: Path,
+    starred_file: Path,
+    new_york: None,
+    monkeypatch: pytest.MonkeyPatch,
+    sport: str,
+    team: str,
+) -> None:
+    _star((sport, team))
+    event = _next_event(world, sport, team)
+    kickoff = event.kickoff_utc
+    ledger_before = _ledger_len(world, sport)
+    stamp_before = _ledger_stamp(world, sport)
+
+    _freeze(monkeypatch, kickoff - timedelta(hours=2))
+    before = _invoke("predict", "--starred", "--today", "--offline")
+    assert "Starred Teams — Today" in before and "(saved)" not in before
+    assert before.count("┏") == 1  # one unified table
+    assert f"{event.away_team} @ {event.home_team}" in before
+    # Exactly one write (soccer's ledger de-duplicates per match, so it replaces its row).
+    written = _ledger_len(world, sport) - ledger_before
+    assert written == (0 if sport == "soccer" else 1)
+    stamp_after_prediction = _ledger_stamp(world, sport)
+    assert stamp_after_prediction > stamp_before
+
+    # Kickoff has passed: status only; no inference, no new ledger row. The row generated
+    # above carries today's wall-clock stamp (after this synthetic kickoff), so it is rejected.
+    _freeze(monkeypatch, kickoff + timedelta(hours=1))
+    during = _invoke("predict", "--starred", "--today", "--offline")
+    assert "STARTED" in during and "(saved)" not in during
+    assert "no verified pregame prediction" in during
+    assert _ledger_len(world, sport) == ledger_before + written
+    assert _ledger_stamp(world, sport) == stamp_after_prediction
+
+    # A genuinely pregame row is reused and labelled as historical; the latest one wins.
+    _inject_pregame_row(world, sport, kickoff - timedelta(hours=5))
+    _inject_pregame_row(world, sport, kickoff - timedelta(hours=1))
+    reused = _plain(_invoke("predict", "--starred", "--today", "--offline"))
+    assert "historical" in reused and "(saved)" in reused
+    assert "no verified pregame prediction" not in reused
+    expected_stamp = (kickoff - timedelta(hours=1)).astimezone().strftime("%Y-%m-%d %H:%M")
+    assert f"saved pregame prediction from {expected_stamp}" in reused
+    assert _ledger_len(world, sport) == ledger_before + written + 2
+
+
+def test_today_both_starred_opponents_make_one_matchup_with_both_labels(
+    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _star(("baseball", "LAD"), ("baseball", "SDP"))
+    event = _next_event(world, "baseball", "LAD")
+    before = _ledger_len(world, "baseball")
+    _freeze(monkeypatch, event.kickoff_utc - timedelta(hours=1))
+
+    out = _invoke("predict", "--starred", "--today", "--offline")
+
+    assert out.count("SDP @ LAD") == 1  # both sides starred -> a single row
+    assert _ledger_len(world, "baseball") == before + 1
+
+
+def test_today_with_no_starred_games_is_a_clear_success(
+    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _star(("hockey", "COL"))
+    _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
+    out = _invoke("predict", "starred", "--today", "--offline")
+    assert "No starred-team games scheduled today" in out and "SKIPPED" not in out
+    assert "offline mode" in out
+
+
+def test_today_warns_visibly_when_live_sync_fails_even_with_no_games(
+    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_: Any, **__: Any) -> None:
+        raise ConnectionError("network down")
+
+    monkeypatch.setattr(cli, "_run_hockey_ingestion", boom)
+    _star(("hockey", "COL"))
+    _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
+    out = _invoke("predict", "--starred", "--today")  # no --show-warnings needed
+    assert "cached schedules may be incomplete" in out
+    assert "No starred-team games scheduled today" in out
+
+
+def test_today_missing_model_fails_only_for_games_needing_a_prediction(
+    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _star(("football", "KC"))
+    event = _next_event(world, "football", "KC")
+    artifacts = world / "artifacts" / "football" / "latest"
+    parked = artifacts.with_name("latest_parked")
+    shutil.move(artifacts, parked)
+    try:
+        _freeze(monkeypatch, event.kickoff_utc - timedelta(hours=1))
+        needs_model = runner.invoke(app, ["predict", "--starred", "--today", "--offline"])
+        _freeze(monkeypatch, event.kickoff_utc + timedelta(hours=1))
+        status_only = runner.invoke(app, ["predict", "--starred", "--today", "--offline"])
+    finally:
+        shutil.move(parked, artifacts)
+    assert needs_model.exit_code == 1
+    assert "NO_TRAINED_ARTIFACTS" in _strip_ansi(needs_model.output)
+    assert status_only.exit_code == 0 and "STARTED" in _strip_ansi(status_only.output)
+
+
+def test_today_player_projections_for_started_games_are_reported_unavailable(
+    world: Path, starred_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _star(("hockey", "COL"))
+    event = _next_event(world, "hockey", "COL")
+    _freeze(monkeypatch, event.kickoff_utc + timedelta(hours=1))
+    out = _plain(_invoke("predict", "--starred", "--today", "--offline", "--include-players"))
+    assert "player projections are unavailable" in out
+
+
+def test_today_option_validation_and_existing_behavior_unchanged(
+    world: Path, starred_file: Path
+) -> None:
+    only_today = runner.invoke(app, ["predict", "--today"])
+    assert only_today.exit_code != 0 and "only valid with --starred" in _plain(only_today.output)
+    games = runner.invoke(app, ["predict", "--starred", "--today", "--games", "2"])
+    assert games.exit_code != 0 and "--games cannot be combined" in _plain(games.output)
+    conflict = runner.invoke(app, ["predict", "starred", "--today", "--team", "COL"])
+    assert conflict.exit_code != 0 and "cannot be combined" in _plain(conflict.output)
+
+    _star(("baseball", "LAD"), ("hockey", "COL"))
+    normal = _invoke("predict", "--starred", "--offline")
+    assert "Upcoming Games" in normal and "Starred Teams — Today" not in normal
+    assert normal == _invoke("predict", "starred", "--offline")

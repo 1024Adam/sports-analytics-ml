@@ -20,7 +20,7 @@ import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
@@ -233,6 +233,52 @@ class GameSlot:
 
 
 @dataclass(frozen=True)
+class ScheduledEvent:
+    """One schedule row (any sport) with the identity fields needed to match ledger rows."""
+
+    sport: str
+    league: str
+    home_team: str
+    away_team: str
+    game_date: date | None
+    kickoff_utc: datetime | None
+    state: str
+    event_id: int | None = None
+    event_seq: int = 1
+
+    @property
+    def has_real_id(self) -> bool:
+        return self.event_id is not None and self.event_id >= 0
+
+    @property
+    def identity(self) -> tuple[Any, ...]:
+        """Stable key: the event ID when real, else date/teams (always with league and sequence)."""
+        if self.has_real_id:
+            return (self.sport, self.league, self.event_id, self.event_seq)
+        return (
+            self.sport,
+            self.league,
+            self.game_date,
+            self.home_team,
+            self.away_team,
+            self.event_seq,
+        )
+
+
+@dataclass(frozen=True)
+class LedgerSpec:
+    """Column names a sport's prediction ledger uses to identify an event."""
+
+    id_key: str
+    date_key: str
+    seq_key: str | None = None
+    league_key: str | None = None
+    home_key: str = "home_team"
+    away_key: str = "away_team"
+    time_key: str = "predicted_at_utc"
+
+
+@dataclass(frozen=True)
 class StarredSportAdapter:
     """Per-sport hooks over an existing plugin predictor (no new modeling).
 
@@ -247,6 +293,15 @@ class StarredSportAdapter:
     locate: Callable[[Any], GameSlot]
     # Cheap check run before `sync` so a missing model skips the sport without downloading data.
     preflight: Callable[[], None] | None = None
+    # `--today` hooks (all optional so next-N adapters keep working unchanged).
+    # `list_events` reads the schedule without touching any predictor; `predict_event` predicts
+    # exactly one event WITHOUT writing the ledger; `persist` writes that prediction afterwards.
+    list_events: Callable[[], Sequence[ScheduledEvent]] | None = None
+    predict_event: Callable[[Any, ScheduledEvent], Any] | None = None
+    persist: Callable[[Any, Any], None] | None = None
+    load_ledger: Callable[[], list[dict[str, Any]]] | None = None
+    ledger_spec: LedgerSpec | None = None
+    saved_players: Callable[[ScheduledEvent, dict[str, Any]], Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -383,7 +438,9 @@ def run_starred_predictions(
 __all__ = [
     "ArtifactsMissingError",
     "GameSlot",
+    "LedgerSpec",
     "ResolvedTeam",
+    "ScheduledEvent",
     "StarredConfigError",
     "StarredPrediction",
     "StarredRunResult",

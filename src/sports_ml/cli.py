@@ -8,9 +8,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
+import httpx
 import polars as pl
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from sports_ml.cli_formatting import format_outcome_probabilities
@@ -28,12 +30,20 @@ from sports_ml.core.evaluation import (
     evaluate_probabilities,
 )
 from sports_ml.core.market import MarketEdgeReport
-from sports_ml.core.registry import ModelRegistry
+from sports_ml.core.registry import ModelMetadata, ModelRegistry
 from sports_ml.core.starred import (
     StarredConfigError,
     StarredTeamsConfig,
     resolve_team,
     starred_teams_path,
+)
+from sports_ml.refresh import (
+    REFRESH_SPORTS,
+    IngestionReport,
+    InsufficientTrainingDataError,
+    SportRefreshResult,
+    TrainingSummary,
+    run_refresh,
 )
 from sports_ml.sports.baseball.ingestion import (
     BaseballSilverReconciler,
@@ -180,11 +190,20 @@ def _run_football_ingestion(
     end_date: str | None,
     offline: bool = False,
     verbose: bool = True,
+    refresh: IngestionReport | None = None,
 ) -> Any:
+    """Sync nflverse assets into Silver.
+
+    With `refresh`, active-season assets are force-revalidated, required assets that are missing
+    or served from a stale cache fail the report, and optional feeds (odds, weather, snap counts,
+    injuries, Next Gen Stats) only add warnings.
+    """
     settings.paths.ensure_dirs(sport="football")
     client = NflverseClient(settings.paths.raw_dir / "football" / "nflverse", offline=offline)
     reconciler = FootballSilverReconciler(settings.paths.silver_dir / "football")
-    ingestor = NflverseIngestor(client, reconciler)
+    ingestor = NflverseIngestor(
+        client, reconciler, active_ttl_seconds=0.0 if refresh is not None else None
+    )
     if verbose:
         console.print("[dim]Syncing nflverse data (cached assets are reused)...[/dim]")
     report = ingestor.ingest(
@@ -193,15 +212,86 @@ def _run_football_ingestion(
         start_date=_parse_iso_date(start_date, "--start-date"),
         end_date=_parse_iso_date(end_date, "--end-date"),
     )
+    if refresh is not None:
+        _assess_football_refresh(report, client.stale_assets, reconciler, ingestor, refresh)
     odds_ingestor = FootballOddsIngestor(settings.paths.raw_dir / "odds")
-    odds_ingestor.persist_to_silver(settings.paths.silver_dir / "football", offline=offline)
+    if refresh is None:
+        odds_ingestor.persist_to_silver(settings.paths.silver_dir / "football", offline=offline)
+    else:
+        try:
+            odds_ingestor.persist_to_silver(settings.paths.silver_dir / "football", offline=offline)
+        except Exception as exc:
+            refresh.warn("Football odds refresh failed; market features may be stale", exc)
     if not offline:
-        _sync_football_forecasts(settings, reconciler.read_games(), verbose=verbose)
+        try:
+            _sync_football_forecasts(
+                settings, reconciler.read_games(), verbose=verbose, refresh=refresh
+            )
+        except Exception as exc:
+            if refresh is None:
+                raise
+            refresh.warn("Football forecast weather sync failed (optional feed)", exc)
     return report
 
 
+def _assess_football_refresh(
+    report: Any,
+    stale_assets: list[str],
+    reconciler: FootballSilverReconciler,
+    ingestor: NflverseIngestor,
+    refresh: IngestionReport,
+) -> None:
+    season = ingestor.active_season
+    games = reconciler.read_games().filter(pl.col("season") == season)
+    completed = games.filter(pl.col("game_state") == "FINAL")
+    latest = completed["game_date"].max() if not completed.is_empty() else None
+    refresh.note(
+        f"NFL {season}: {completed.height} of {games.height} scheduled games completed "
+        f"(latest {latest!s}); missing assets: {list(report.missing_assets)}."
+    )
+    if "players" in report.missing_assets:
+        refresh.fail("Required nflverse asset 'players' is not available")
+
+    missing_active = set(report.missing_assets_by_season.get(season, ()))
+    for asset in sorted(missing_active & {"pbp", "player_stats"}):
+        message = f"Required nflverse asset '{asset}' for {season} is not available"
+        if completed.height:
+            refresh.fail(f"{message} although {completed.height} game(s) are complete")
+        else:
+            refresh.note(f"{message} yet (no completed games).")
+
+    required_stale = {"schedules", f"pbp_{season}", f"player_stats_{season}"}
+    for asset in sorted(set(stale_assets)):
+        message = f"nflverse '{asset}' refresh failed; using stale cached data"
+        if asset in required_stale:
+            refresh.fail(message)
+        else:
+            refresh.warn(message)
+
+    if completed.height:
+        for label, flags in (
+            ("snap counts", report.has_snap_counts),
+            ("injury reports", report.has_injury_report),
+            ("Next Gen Stats", report.has_ngs),
+        ):
+            if not flags.get(season, True):
+                refresh.warn(f"nflverse {label} for {season} are unavailable (optional feed).")
+        if reconciler.team_logs_path.exists():
+            logged = set(pl.read_parquet(reconciler.team_logs_path)["game_id"].to_list())
+            lagging = [g for g in completed["game_id"].to_list() if g not in logged]
+            if lagging:
+                refresh.warn(
+                    f"{len(lagging)} completed NFL game(s) have no play-by-play team logs yet; "
+                    "nflverse may still be publishing them."
+                )
+
+
 def _sync_football_forecasts(
-    settings: Settings, games: pl.DataFrame, *, verbose: bool = True
+    settings: Settings,
+    games: pl.DataFrame,
+    *,
+    verbose: bool = True,
+    refresh: IngestionReport | None = None,
 ) -> None:
     """Cache Open-Meteo forecasts for outdoor venues; weather is optional, so failures only warn."""
     from sports_ml.sports.football.ingestion.weather import (
@@ -223,9 +313,17 @@ def _sync_football_forecasts(
         )
     for failure in sync.failures[:3]:
         console.print(f"[yellow]Forecast sync warning: {failure}[/yellow]")
+    if refresh is not None and sync.windows_failed:
+        refresh.warn(f"{sync.windows_failed} forecast weather window(s) failed (optional feed).")
 
 
-def _run_football_train(settings: Settings, *, version: str, include_stage2: bool) -> None:
+def _run_football_train(
+    settings: Settings,
+    *,
+    version: str,
+    include_stage2: bool,
+    require_stage2: bool = False,
+) -> TrainingSummary:
     from sports_ml.sports.football.models import train_football_stage1_bundle
 
     try:
@@ -240,17 +338,26 @@ def _run_football_train(settings: Settings, *, version: str, include_stage2: boo
             settings.paths.artifacts_dir,
             model_version=version,
             stage2_df=stage2,
+            require_stage2=include_stage2 and require_stage2,
         )
     except (FileNotFoundError, ValueError) as exc:
-        raise typer.BadParameter(str(exc)) from exc
+        raise InsufficientTrainingDataError(str(exc)) from exc
+    lines: list[str] = []
     if include_stage2 and result.stage2_model is None:
-        console.print("[yellow]No completed player rows found — Stage 2 was not trained.[/yellow]")
+        lines.append("[yellow]No completed player rows found — Stage 2 was not trained.[/yellow]")
     metrics = ", ".join(f"{k}={v:.4f}" for k, v in result.validation_metrics.items())
-    console.print(
+    lines.append(
         f"[bold green]Training complete[/bold green] for sport='football' "
         f"(version={version}): Stage 1 games={result.n_training_games}, "
         f"Stage 2 rows={result.n_stage2_rows}.\nValidation: {metrics}\n"
         f"Artifacts: {result.bundle_dir}"
+    )
+    return _bundle_summary(
+        result.bundle_dir,
+        version,
+        stage2_rows=result.n_stage2_rows,
+        stage2_trained=result.stage2_model is not None,
+        message="\n".join(lines),
     )
 
 
@@ -459,8 +566,13 @@ def _fetch_missing_boxscores(
     existing_boxscore_ids: set[int],
     *,
     max_games_per_run: int | None = None,
+    failures: dict[int, Exception] | None = None,
 ) -> tuple[list[pl.DataFrame], list[pl.DataFrame], list[pl.DataFrame]]:
-    """Fetch and parse boxscores for completed FINAL games not yet cached."""
+    """Fetch and parse boxscores for completed FINAL games not yet cached.
+
+    When `failures` is provided, per-game fetch/parse errors are recorded there and the remaining
+    games are still processed; otherwise the first error propagates.
+    """
     final_ids = [
         int(gid)
         for gid in games_df.filter(pl.col("game_state") == "FINAL")["game_id"].to_list()
@@ -474,8 +586,14 @@ def _fetch_missing_boxscores(
     goalie_frames: list[pl.DataFrame] = []
 
     for gid in final_ids:
-        box = nhl_client.fetch_game_boxscore(gid)
-        t_df, s_df, g_df = parse_boxscore_payload(box)
+        try:
+            box = nhl_client.fetch_game_boxscore(gid)
+            t_df, s_df, g_df = parse_boxscore_payload(box)
+        except Exception as exc:
+            if failures is None:
+                raise
+            failures[gid] = exc
+            continue
         team_frames.append(t_df)
         if not s_df.is_empty():
             skater_frames.append(s_df)
@@ -497,8 +615,14 @@ def _run_hockey_ingestion(
     offline: bool = False,
     max_boxscores: int | None = 120,
     team: str | None = None,
+    refresh: IngestionReport | None = None,
 ) -> pl.DataFrame:
-    """Execute hybrid NHL Web API + MoneyPuck ingestion and reconcile into Silver tables."""
+    """Execute hybrid NHL Web API + MoneyPuck ingestion and reconcile into Silver tables.
+
+    With `refresh`, the active season is caught up in full: every club schedule is re-fetched,
+    every completed game without a cached boxscore is fetched (no tail limit), and failures are
+    recorded on `refresh` instead of being suppressed.
+    """
     settings.paths.ensure_dirs(sport="hockey")
     raw_nhl_dir = settings.paths.raw_dir / "nhl_api"
     raw_mp_dir = settings.paths.raw_dir / "moneypuck"
@@ -506,7 +630,11 @@ def _run_hockey_ingestion(
 
     reconciler = HockeySilverReconciler(silver_dir=silver_dir)
     nhl_client = NHLWebAPIClient(cache_dir=raw_nhl_dir)
-    mp_client = MoneyPuckClient(cache_dir=raw_mp_dir)
+    mp_client = (
+        MoneyPuckClient(cache_dir=raw_mp_dir, ttl_seconds=0.0)
+        if refresh is not None
+        else MoneyPuckClient(cache_dir=raw_mp_dir)
+    )
 
     active_s = derive_active_nhl_season()
     target_seasons = expand_target_seasons(
@@ -514,6 +642,9 @@ def _run_hockey_ingestion(
         seasons=seasons,
         from_year=from_year,
     )
+    if refresh is not None:
+        target_seasons = sorted({*target_seasons, active_s})
+        max_boxscores = None
     effective_current_season = (
         current_season or (from_year is not None) or (active_s in target_seasons)
     )
@@ -523,6 +654,9 @@ def _run_hockey_ingestion(
     skater_frames: list[pl.DataFrame] = []
     goalie_frames: list[pl.DataFrame] = []
     seen_boxscore_ids: set[int] = set()
+    active_season_games: pl.DataFrame | None = None
+    boxscore_failures: dict[int, Exception] = {}
+    boxscores_fetched = 0
 
     # 1. Process any pre-cached JSON schedules/boxscores in data/raw/nhl_api/
     schedules_dir = raw_nhl_dir / "schedules"
@@ -581,17 +715,32 @@ def _run_hockey_ingestion(
                 # Fetch full 82-game season schedule across all 32 NHL clubs (32 fast requests,
                 # cached permanently for past seasons) so Elo & standings reflect the full season!
                 is_act_s = season_int >= active_s
+                club_ttl = 0.0 if refresh is not None and is_act_s else 900.0
                 season_sched_parts: list[pl.DataFrame] = []
+                failed_clubs: dict[str, Exception] = {}
                 for team_code in NHL_TEAMS_32:
                     try:
                         club_payload = nhl_client.fetch_club_schedule_season(
-                            team_code, season_int, is_active_season=is_act_s
+                            team_code,
+                            season_int,
+                            is_active_season=is_act_s,
+                            ttl_seconds=club_ttl,
                         )
                         c_df = parse_schedule_payload(club_payload)
                         if not c_df.is_empty():
                             season_sched_parts.append(c_df)
-                    except Exception:
-                        continue
+                    except Exception as exc:
+                        if refresh is None:
+                            continue
+                        failed_clubs[team_code] = exc
+
+                if refresh is not None and failed_clubs:
+                    first_club, first_exc = next(iter(failed_clubs.items()))
+                    refresh.fail(
+                        f"NHL club schedule fetch failed for {len(failed_clubs)} club(s) "
+                        f"({', '.join(sorted(failed_clubs))}); first was {first_club}",
+                        first_exc,
+                    )
 
                 if season_sched_parts:
                     full_season_games = (
@@ -600,17 +749,22 @@ def _run_hockey_ingestion(
                         .sort(["game_date", "start_time_utc", "game_id"])
                     )
                     schedule_frames.append(full_season_games)
+                    if season_int == active_s:
+                        active_season_games = full_season_games
+                    known_before = len(seen_boxscore_ids)
                     t_f, s_f, g_f = _fetch_missing_boxscores(
                         nhl_client,
                         full_season_games,
                         seen_boxscore_ids,
                         max_games_per_run=max_boxscores,
+                        failures=boxscore_failures if refresh is not None else None,
                     )
+                    boxscores_fetched += len(seen_boxscore_ids) - known_before
                     team_frames.extend(t_f)
                     skater_frames.extend(s_f)
                     goalie_frames.extend(g_f)
 
-        if effective_current_season:
+        if effective_current_season and refresh is None:
             now_payload = nhl_client.fetch_schedule_now()
             now_games = parse_schedule_payload(now_payload)
             today = datetime.now(tz=UTC).date()
@@ -656,6 +810,15 @@ def _run_hockey_ingestion(
                     skater_frames.extend(s_f)
                     goalie_frames.extend(g_f)
 
+    if refresh is not None and boxscore_failures:
+        missing_ids = sorted(boxscore_failures)
+        refresh.fail(
+            f"{len(missing_ids)} completed NHL game(s) could not be fetched "
+            f"(ids: {', '.join(str(i) for i in missing_ids[:5])}"
+            f"{', ...' if len(missing_ids) > 5 else ''})",
+            boxscore_failures[missing_ids[0]],
+        )
+
     # 3. Load cached MoneyPuck CSVs (and download live if online and season_start_years known)
     mp_teams_list: list[pl.DataFrame] = []
     mp_skaters_list: list[pl.DataFrame] = []
@@ -665,23 +828,36 @@ def _run_hockey_ingestion(
     loaded_skaters_yrs: set[int] = set()
     loaded_goalies_yrs: set[int] = set()
 
+    def _moneypuck_unavailable(kind: str, yr: int, exc: Exception) -> None:
+        if refresh is not None:
+            refresh.warn(
+                f"MoneyPuck {kind} refresh for {yr} failed; advanced stats may be stale or missing",
+                exc,
+            )
+
     if not offline and season_start_years:
         active_yr = int(str(derive_active_nhl_season())[:4])
         for yr in sorted(season_start_years):
             is_act = yr == active_yr
-            with contextlib.suppress(Exception):
+            try:
                 mp_teams_list.append(mp_client.load_team_game_stats(yr, is_active_season=is_act))
                 loaded_teams_yrs.add(yr)
-            with contextlib.suppress(Exception):
+            except Exception as exc:
+                _moneypuck_unavailable("team", yr, exc)
+            try:
                 mp_skaters_list.append(
                     mp_client.load_skater_game_stats(yr, is_active_season=is_act)
                 )
                 loaded_skaters_yrs.add(yr)
-            with contextlib.suppress(Exception):
+            except Exception as exc:
+                _moneypuck_unavailable("skater", yr, exc)
+            try:
                 mp_goalies_list.append(
                     mp_client.load_goalie_game_stats(yr, is_active_season=is_act)
                 )
                 loaded_goalies_yrs.add(yr)
+            except Exception as exc:
+                _moneypuck_unavailable("goalie", yr, exc)
 
     if raw_mp_dir.exists():
         teams_all_path = resolve_cache_read_path(raw_mp_dir / "teams_all.csv.gz")
@@ -789,9 +965,49 @@ def _run_hockey_ingestion(
     if not s_micro_df.is_empty():
         reconciler.reconcile_skater_pbp_micro_logs(s_micro_df)
 
+    if refresh is not None:
+        _verify_hockey_catch_up(
+            seen_boxscore_ids,
+            set(boxscore_failures),
+            active_season_games,
+            boxscores_fetched,
+            refresh,
+        )
+
     if reconciler.games_path.exists():
         return pl.read_parquet(reconciler.games_path)
     return pl.DataFrame()
+
+
+def _verify_hockey_catch_up(
+    seen_boxscore_ids: set[int],
+    failed_boxscore_ids: set[int],
+    active_games: pl.DataFrame | None,
+    boxscores_fetched: int,
+    report: IngestionReport,
+) -> None:
+    """Check every completed game in the fresh active-season schedule has a boxscore.
+
+    Silver team logs are not used as proof: they can be derived from schedule results alone.
+    """
+    if active_games is None or active_games.is_empty():
+        if report.complete:
+            report.note("No active-season NHL schedule rows were returned (off-season).")
+        return
+    completed = active_games.filter(pl.col("game_state") == "FINAL")
+    expected = {int(g) for g in completed["game_id"].to_list()}
+    missing = sorted(expected - seen_boxscore_ids - failed_boxscore_ids)
+    if missing:
+        report.fail(
+            f"{len(missing)} completed active-season NHL game(s) have no boxscore "
+            f"(ids: {', '.join(str(i) for i in missing[:5])}"
+            f"{', ...' if len(missing) > 5 else ''})"
+        )
+    latest = completed["game_date"].max() if not completed.is_empty() else None
+    report.note(
+        f"NHL active season: {completed.height} of {active_games.height} scheduled games "
+        f"completed (latest {latest!s}); {boxscores_fetched} new boxscore(s) fetched."
+    )
 
 
 def _run_soccer_ingestion(
@@ -802,8 +1018,14 @@ def _run_soccer_ingestion(
     current_season: bool = False,
     offline: bool = False,
     max_player_summaries_per_team: int = 25,
+    refresh: IngestionReport | None = None,
 ) -> pl.DataFrame:
-    """Execute hybrid FPL + Understat + Football-Data ingestion and reconcile into Silver tables."""
+    """Execute hybrid FPL + Understat + Football-Data ingestion and reconcile into Silver tables.
+
+    With `refresh`, the active-season feeds are force-revalidated and failures are recorded on
+    `refresh` (Football-Data and FPL are required; Understat and player summaries are optional).
+    Date windows are not supported by these season-level feeds.
+    """
     import numpy as np
 
     settings.paths.ensure_dirs(sport="soccer")
@@ -884,40 +1106,78 @@ def _run_soccer_ingestion(
             match_frames.append(fx_df)
 
     # 3. Live network fetches when online
+    fd_final_count: int | None = None
+    fpl_final_count: int | None = None
     if not offline:
         for s_int in sorted(target_seasons):
             is_act = s_int >= active_season
-            with contextlib.suppress(Exception):
-                m_df, b_df = fd_client.fetch_season_csv(s_int, is_active_season=is_act)
+            force_fresh = refresh is not None and is_act
+            try:
+                m_df, b_df = fd_client.fetch_season_csv(
+                    s_int, is_active_season=is_act, ttl_seconds=0.0 if force_fresh else 21600.0
+                )
                 if not m_df.is_empty():
                     match_frames.append(m_df)
+                    if is_act:
+                        fd_final_count = m_df.filter(pl.col("game_state") == "FINAL").height
                 if not b_df.is_empty():
                     fd_box_frames.append(b_df)
-            with contextlib.suppress(Exception):
-                us_df = us_client.fetch_season_team_matches(s_int)
+            except Exception as exc:
+                if refresh is not None and _is_not_published(exc):
+                    refresh.warn(f"Football-Data {s_int} season CSV is not published yet", exc)
+                elif refresh is not None:
+                    refresh.fail(f"Football-Data {s_int} season CSV refresh failed", exc)
+            try:
+                us_df = us_client.fetch_season_team_matches(
+                    s_int, ttl_seconds=0.0 if force_fresh else 21600.0
+                )
                 if not us_df.is_empty():
                     us_team_frames.append(us_df)
+            except Exception as exc:
+                if refresh is not None:
+                    refresh.warn(
+                        f"Understat {s_int} team xG refresh failed; xG features may be stale", exc
+                    )
 
-        with contextlib.suppress(Exception):
-            bootstrap = fpl_client.fetch_bootstrap_static()
+        fpl_ready = False
+        try:
+            bootstrap = fpl_client.fetch_bootstrap_static(
+                ttl_seconds=0.0 if refresh is not None else 3600.0
+            )
             teams_map = parse_bootstrap_teams_map(bootstrap)
             squad_df = parse_bootstrap_squad_df(bootstrap)
-            fixtures_raw = fpl_client.fetch_fixtures()
+            fixtures_raw = fpl_client.fetch_fixtures(
+                ttl_seconds=0.0 if refresh is not None else 1800.0
+            )
             fx_df = parse_fixtures_payload(fixtures_raw, teams_map, season=active_season)
             if not fx_df.is_empty():
                 match_frames.append(fx_df)
+                fpl_final_count = fx_df.filter(pl.col("game_state") == "FINAL").height
+            fpl_ready = True
+        except Exception as exc:
+            if refresh is not None:
+                refresh.fail("FPL bootstrap/fixtures refresh failed", exc)
 
-            if not squad_df.is_empty():
-                top_players = (
-                    squad_df.filter(pl.col("season_minutes") > 0)
-                    .sort(["team", "season_minutes"], descending=[False, True])
-                    .group_by("team", maintain_order=True)
-                    .head(max_player_summaries_per_team)
+        if fpl_ready and not squad_df.is_empty():
+            top_players = (
+                squad_df.filter(pl.col("season_minutes") > 0)
+                .sort(["team", "season_minutes"], descending=[False, True])
+                .group_by("team", maintain_order=True)
+                .head(max_player_summaries_per_team)
+            )
+            summary_failures: list[Exception] = []
+            for p_row in top_players.iter_rows(named=True):
+                pid = int(p_row["player_id"])
+                try:
+                    fpl_client.fetch_element_summary(pid)
+                except Exception as exc:
+                    summary_failures.append(exc)
+            if refresh is not None and summary_failures:
+                refresh.warn(
+                    f"{len(summary_failures)} FPL player summaries failed to refresh; "
+                    "Stage 2 player logs may be stale for those players",
+                    summary_failures[0],
                 )
-                for p_row in top_players.iter_rows(named=True):
-                    pid = int(p_row["player_id"])
-                    with contextlib.suppress(Exception):
-                        fpl_client.fetch_element_summary(pid)
 
     # Parse any cached element summaries
     summaries_dir = raw_fpl_dir / "element_summaries"
@@ -989,9 +1249,42 @@ def _run_soccer_ingestion(
         reconciler.reconcile_team_shot_micro_logs(t_shot_micro_df)
 
     _ = np
+    if refresh is not None:
+        _report_soccer_coverage(reconciler, active_season, fd_final_count, fpl_final_count, refresh)
     if reconciler.matches_path.exists():
         return pl.read_parquet(reconciler.matches_path)
     return pl.DataFrame()
+
+
+def _is_not_published(exc: BaseException) -> bool:
+    """True when an HTTP source answered 404, i.e. the asset is not published (yet)."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404
+
+
+def _report_soccer_coverage(
+    reconciler: SoccerSilverReconciler,
+    active_season: int,
+    fd_final: int | None,
+    fpl_final: int | None,
+    report: IngestionReport,
+) -> None:
+    if fd_final is not None and fpl_final is not None and fd_final < fpl_final:
+        report.warn(
+            f"Football-Data lists {fd_final} completed matches but FPL lists {fpl_final}; "
+            "box-score statistics for the newest matches may arrive later."
+        )
+    if not reconciler.matches_path.exists():
+        report.note("No EPL matches are stored yet.")
+        return
+    season_matches = pl.read_parquet(reconciler.matches_path).filter(
+        pl.col("season") == active_season
+    )
+    completed = season_matches.filter(pl.col("game_state") == "FINAL")
+    latest = completed["match_date"].max() if not completed.is_empty() else None
+    report.note(
+        f"EPL active season {active_season}: {completed.height} of {season_matches.height} "
+        f"fixtures completed (latest {latest!s})."
+    )
 
 
 def _run_baseball_ingestion(
@@ -1004,8 +1297,13 @@ def _run_baseball_ingestion(
     start_date: str | None = None,
     end_date: str | None = None,
     offline: bool = False,
+    refresh: IngestionReport | None = None,
 ) -> pl.DataFrame:
-    """Execute hybrid MLB StatsAPI + Statcast + NPB ingestion and reconcile into Silver tables."""
+    """Execute hybrid MLB StatsAPI + Statcast + NPB ingestion and reconcile into Silver tables.
+
+    With `refresh`, each requested league's active-season schedule is force-revalidated through
+    its own source and failures are recorded per league on `refresh`.
+    """
     settings.paths.ensure_dirs(sport="baseball")
     raw_mlb_dir = settings.paths.raw_dir / "baseball" / "mlb_api"
     raw_sc_dir = settings.paths.raw_dir / "baseball" / "statcast"
@@ -1052,8 +1350,18 @@ def _run_baseball_ingestion(
                 with contextlib.suppress(Exception):
                     mlb_client.fetch_schedule(s_dt, e_dt)
             for yr in sorted(target_years):
-                with contextlib.suppress(Exception):
-                    mlb_client.fetch_season_schedule(yr, is_active_season=(yr >= active_yr))
+                is_act_yr = yr >= active_yr
+                try:
+                    mlb_payload = mlb_client.fetch_season_schedule(
+                        yr,
+                        is_active_season=is_act_yr,
+                        ttl_seconds=0.0 if refresh is not None and is_act_yr else 3600.0,
+                    )
+                    if refresh is not None and not mlb_payload.get("dates"):
+                        refresh.note(f"MLB {yr}: the schedule feed returned no games.")
+                except Exception as exc:
+                    if refresh is not None:
+                        refresh.fail(f"MLB {yr} schedule refresh failed", exc)
 
         if mlb_sched_dir.exists():
             for sf in list_cached_files(mlb_sched_dir, "*.json"):
@@ -1082,6 +1390,15 @@ def _run_baseball_ingestion(
                     r["start_time_utc"],
                     int(r["season"]),
                 )
+
+        if refresh is not None and not offline:
+            _download_mlb_boxscores(
+                mlb_client,
+                all_mlb_games,
+                mlb_box_dir,
+                seasons=target_years,
+                report=refresh,
+            )
 
         if mlb_box_dir.exists():
             for bf in list_cached_files(mlb_box_dir, "*.json"):
@@ -1131,8 +1448,22 @@ def _run_baseball_ingestion(
 
         if not offline:
             for yr in sorted(target_years):
-                with contextlib.suppress(Exception):
-                    npb_client.fetch_season_schedule(yr, is_active_season=(yr >= active_yr))
+                is_act_yr = yr >= active_yr
+                try:
+                    npb_client.fetch_season_schedule(
+                        yr,
+                        is_active_season=is_act_yr,
+                        ttl_seconds=0.0 if refresh is not None and is_act_yr else 3600.0,
+                    )
+                    if refresh is not None and npb_client.scrape_errors:
+                        refresh.fail(
+                            f"NPB {yr} calendar is incomplete: "
+                            f"{len(npb_client.scrape_errors)} page(s) failed "
+                            f"({'; '.join(npb_client.scrape_errors[:3])})"
+                        )
+                except Exception as exc:
+                    if refresh is not None:
+                        refresh.fail(f"NPB {yr} schedule refresh failed", exc)
 
         if npb_sched_dir.exists():
             for sf in list_cached_files(npb_sched_dir, "*.json"):
@@ -1215,9 +1546,111 @@ def _run_baseball_ingestion(
             pl.concat(batter_frames, how="vertical"), statcast_batter_df=sc_batters_all
         )
 
+    if refresh is not None:
+        _report_baseball_coverage(
+            reconciler,
+            leagues=[lg for lg in ("MLB", "NPB") if lg_mode in {lg.lower(), "all"}],
+            active_season=active_yr,
+            boxscore_dirs={"MLB": raw_mlb_dir / "boxscores", "NPB": raw_npb_dir / "boxscores"},
+            report=refresh,
+        )
+
     if reconciler.games_path.exists():
         return pl.read_parquet(reconciler.games_path)
     return pl.DataFrame()
+
+
+def _report_baseball_coverage(
+    reconciler: BaseballSilverReconciler,
+    *,
+    leagues: list[str],
+    active_season: int,
+    boxscore_dirs: dict[str, Path],
+    report: IngestionReport,
+) -> None:
+    """Summarize each league separately; a newer date in one league never vouches for another."""
+    if not reconciler.games_path.exists():
+        report.note("No baseball games are stored yet.")
+        return
+    games = pl.read_parquet(reconciler.games_path).filter(pl.col("season") == active_season)
+    for league in leagues:
+        league_games = games.filter(pl.col("league") == league)
+        completed = league_games.filter(pl.col("game_state") == "FINAL")
+        latest = completed["game_date"].max() if not completed.is_empty() else None
+        report.note(
+            f"{league} {active_season}: {completed.height} of {league_games.height} scheduled "
+            f"games completed (latest {latest!s})."
+        )
+        box_dir = boxscore_dirs[league]
+        cached = (
+            {cache_stem(p) for p in list_cached_files(box_dir, "*.json")}
+            if box_dir.exists()
+            else set()
+        )
+        without_box = [gid for gid in completed["game_id"].to_list() if str(int(gid)) not in cached]
+        if without_box:
+            source_note = (
+                "the NPB source used here provides no boxscore feed"
+                if league == "NPB"
+                else "the boxscore download did not complete for them"
+            )
+            report.warn(
+                f"{len(without_box)} completed {league} {active_season} game(s) have no cached "
+                f"boxscore ({source_note}), so player-level logs are unavailable for them."
+            )
+
+
+def _download_mlb_boxscores(
+    client: MLBStatsAPIClient,
+    games: pl.DataFrame,
+    box_dir: Path,
+    *,
+    seasons: set[int],
+    report: IngestionReport,
+    max_workers: int = 8,
+) -> None:
+    """Download every missing completed-game MLB boxscore for `seasons` (cached permanently).
+
+    Boxscores feed Stage 2 player logs only, so failures warn rather than fail the sport.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    if games.is_empty():
+        return
+    have = (
+        {cache_stem(p) for p in list_cached_files(box_dir, "*.json")} if box_dir.exists() else set()
+    )
+    missing = sorted(
+        {
+            int(r["game_id"])
+            for r in games.filter(
+                (pl.col("game_state") == "FINAL") & pl.col("season").is_in(sorted(seasons))
+            ).iter_rows(named=True)
+            if str(int(r["game_id"])) not in have
+        }
+    )
+    if not missing:
+        return
+    console.print(f"[dim]Downloading {len(missing)} MLB boxscore(s) (cached permanently)...[/dim]")
+
+    def fetch(game_id: int) -> Exception | None:
+        try:
+            client.fetch_boxscore(game_id, is_final=True)
+        except Exception as exc:
+            return exc
+        return None
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        outcomes = list(pool.map(fetch, missing))
+    errors = [e for e in outcomes if e is not None]
+    if errors:
+        report.warn(
+            f"{len(errors)} of {len(missing)} MLB boxscore download(s) failed; "
+            "player logs for those games are missing until the next refresh",
+            errors[0],
+        )
+    else:
+        report.note(f"Downloaded {len(missing)} new MLB boxscore(s).")
 
 
 @app.command("ingest")
@@ -1762,17 +2195,71 @@ def train_command(
     """Build/refresh Gold features and fit production model artifacts."""
     if sport.strip().lower() == "football":
         _ensure_football_league(league)
-        _run_football_train(get_settings(), version=version, include_stage2=include_stage2)
-        return
-    slug = _ensure_supported_sport(sport)
-    settings = get_settings()
+        slug = "football"
+    else:
+        slug = _ensure_supported_sport(sport)
+    try:
+        summary = _train_sport(
+            slug,
+            get_settings(),
+            version=version,
+            include_stage2=include_stage2,
+            league=league,
+        )
+    except InsufficientTrainingDataError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    console.print(summary.message)
 
+
+def _bundle_summary(
+    bundle_dir: Path,
+    version: str,
+    *,
+    stage2_rows: int,
+    stage2_trained: bool,
+    message: str,
+) -> TrainingSummary:
+    metadata = ModelMetadata.model_validate_json(
+        (bundle_dir / "metadata.json").read_text(encoding="utf-8")
+    )
+    return TrainingSummary(
+        bundle_dir=bundle_dir,
+        version=version,
+        min_event_date=metadata.min_event_date,
+        max_event_date=metadata.max_event_date,
+        stage1_events=metadata.total_events,
+        stage2_rows=stage2_rows,
+        stage2_trained=stage2_trained,
+        message=message,
+    )
+
+
+def _train_sport(
+    slug: str,
+    settings: Settings,
+    *,
+    version: str,
+    include_stage2: bool,
+    league: str = "all",
+    require_stage2: bool = False,
+    auto_ingest: bool = True,
+) -> TrainingSummary:
+    """Rebuild Gold features from all Silver history and publish a model bundle.
+
+    Raises `InsufficientTrainingDataError` when completed history (or, with `require_stage2`,
+    player rows) is too thin; nothing is published in that case. `auto_ingest` controls whether
+    missing Silver tables trigger the legacy fallback ingestion used by `sports-ml train`.
+    """
+    if slug == "football":
+        return _run_football_train(
+            settings, version=version, include_stage2=include_stage2, require_stage2=require_stage2
+        )
     if slug == "baseball":
         import numpy as np
 
         lg_mode = _ensure_baseball_league(league)
         silver_dir_b = settings.paths.silver_dir / "baseball"
-        if (
+        if auto_ingest and (
             not (silver_dir_b / "games.parquet").exists()
             or not (silver_dir_b / "team_game_logs.parquet").exists()
         ):
@@ -1781,12 +2268,15 @@ def train_command(
             )
             _run_baseball_ingestion(settings, league=lg_mode, current_season=True)
 
-        s1_df, s2_bat_df, s2_pit_df = build_and_persist_baseball_gold_features(
-            settings, league="all"
-        )
+        try:
+            s1_df, s2_bat_df, s2_pit_df = build_and_persist_baseball_gold_features(
+                settings, league="all"
+            )
+        except FileNotFoundError as exc:
+            raise InsufficientTrainingDataError(str(exc)) from exc
         completed_s1 = s1_df.filter(pl.col("outcome_1x2").is_not_null())
         if completed_s1.is_empty():
-            raise typer.BadParameter(
+            raise InsufficientTrainingDataError(
                 "No completed FINAL baseball games found in Silver/Gold tables to train on."
             )
 
@@ -1832,6 +2322,10 @@ def train_command(
             s2_b_model.fit(s2_bat_df, s2_pit_df if not s2_pit_df.is_empty() else None)
             s2_b_train_df = s2_bat_df
             s2_b_cols = s2_b_model.feature_columns
+        elif include_stage2 and require_stage2:
+            raise InsufficientTrainingDataError(
+                "No baseball batter player rows are available to train the required Stage 2 model."
+            )
 
         registry = ModelRegistry(artifacts_dir=settings.paths.artifacts_dir)
         bundle_dir = registry.save_bundle(
@@ -1845,18 +2339,25 @@ def train_command(
             stage2_train_df=s2_b_train_df,
             stage2_feature_columns=s2_b_cols,
             update_latest=True,
+            require_stage2=include_stage2 and require_stage2,
         )
-        console.print(
-            f"[bold green]Trained & saved baseball model bundle[/bold green] at '{bundle_dir}' "
-            f"(include_stage2={include_stage2}, log_loss={val_metrics.get('log_loss', 0.0):.4f})."
+        return _bundle_summary(
+            bundle_dir,
+            version,
+            stage2_rows=s2_b_train_df.height if s2_b_train_df is not None else 0,
+            stage2_trained=s2_b_model is not None,
+            message=(
+                f"[bold green]Trained & saved baseball model bundle[/bold green] at "
+                f"'{bundle_dir}' (include_stage2={include_stage2}, "
+                f"log_loss={val_metrics.get('log_loss', 0.0):.4f})."
+            ),
         )
-        return
 
     if slug == "soccer":
         import numpy as np
 
         silver_dir_s = settings.paths.silver_dir / "soccer"
-        if (
+        if auto_ingest and (
             not (silver_dir_s / "matches.parquet").exists()
             or not (silver_dir_s / "team_match_logs.parquet").exists()
         ):
@@ -1865,10 +2366,15 @@ def train_command(
             )
             _run_soccer_ingestion(settings, seasons="20242025", current_season=True)
 
-        s1_df, s2_df, team_feat_df, gk_feat_df = build_and_persist_soccer_gold_features(settings)
+        try:
+            s1_df, s2_df, team_feat_df, gk_feat_df = build_and_persist_soccer_gold_features(
+                settings
+            )
+        except FileNotFoundError as exc:
+            raise InsufficientTrainingDataError(str(exc)) from exc
         completed_s1 = s1_df.filter(pl.col("outcome_1x2").is_not_null())
         if completed_s1.is_empty():
-            raise typer.BadParameter(
+            raise InsufficientTrainingDataError(
                 "No completed FINAL matches found in Silver/Gold tables to train on."
             )
 
@@ -1893,7 +2399,12 @@ def train_command(
         s2_soccer_cols: list[str] | None = None
 
         if include_stage2 and not s2_df.is_empty():
-            silver_outfield = pl.read_parquet(silver_dir_s / "outfield_match_logs.parquet")
+            outfield_path = silver_dir_s / "outfield_match_logs.parquet"
+            if not outfield_path.exists():
+                raise InsufficientTrainingDataError(
+                    f"Soccer player logs not found at '{outfield_path}'; Stage 2 cannot be trained."
+                )
+            silver_outfield = pl.read_parquet(outfield_path)
             s2_soccer_train_df = build_soccer_stage2_player_features(
                 silver_outfield,
                 team_feat_df,
@@ -1903,6 +2414,10 @@ def train_command(
             s2_soccer_model = Stage2SoccerPlayerModel(random_seed=RANDOM_SEED)
             s2_soccer_model.fit(s2_soccer_train_df)
             s2_soccer_cols = s2_soccer_model.feature_columns
+        elif include_stage2 and require_stage2:
+            raise InsufficientTrainingDataError(
+                "No soccer player rows are available to train the required Stage 2 model."
+            )
 
         registry = ModelRegistry(artifacts_dir=settings.paths.artifacts_dir)
         bundle_dir = registry.save_bundle(
@@ -1922,17 +2437,23 @@ def train_command(
             stage2_train_df=s2_soccer_train_df,
             stage2_feature_columns=s2_soccer_cols,
             update_latest=True,
+            require_stage2=include_stage2 and require_stage2,
         )
-        console.print(
-            f"[bold green]Trained & saved soccer model bundle[/bold green] at '{bundle_dir}' "
-            f"(include_stage2={include_stage2}, rps={m_metrics.rps:.4f}, "
-            f"log_loss={m_metrics.log_loss:.4f})."
+        return _bundle_summary(
+            bundle_dir,
+            version,
+            stage2_rows=s2_soccer_train_df.height if s2_soccer_train_df is not None else 0,
+            stage2_trained=s2_soccer_model is not None,
+            message=(
+                f"[bold green]Trained & saved soccer model bundle[/bold green] at "
+                f"'{bundle_dir}' (include_stage2={include_stage2}, rps={m_metrics.rps:.4f}, "
+                f"log_loss={m_metrics.log_loss:.4f})."
+            ),
         )
-        return
 
-    # Auto-build/update Gold feature tables from Silver data (auto-ingesting if Silver is missing)
+    # Hockey: auto-build/update Gold feature tables (auto-ingesting if Silver is missing)
     silver_dir = settings.paths.silver_dir / "hockey"
-    if (
+    if auto_ingest and (
         not (silver_dir / "games.parquet").exists()
         or not (silver_dir / "team_game_logs.parquet").exists()
     ):
@@ -1941,10 +2462,13 @@ def train_command(
         )
         _run_hockey_ingestion(settings, seasons="20242025", current_season=True, max_boxscores=40)
 
-    s1_df, s2_df, team_feat_df, goalie_feat_df = build_and_persist_gold_features(settings)
+    try:
+        s1_df, s2_df, team_feat_df, goalie_feat_df = build_and_persist_gold_features(settings)
+    except FileNotFoundError as exc:
+        raise InsufficientTrainingDataError(str(exc)) from exc
     completed_s1 = s1_df.filter(pl.col("home_win").is_not_null())
     if completed_s1.is_empty():
-        raise typer.BadParameter(
+        raise InsufficientTrainingDataError(
             "No completed FINAL games found in Silver/Gold tables to train on."
         )
 
@@ -1962,9 +2486,12 @@ def train_command(
     s2_cols: list[str] | None = None
 
     if include_stage2 and not s2_df.is_empty():
-        silver_skaters = pl.read_parquet(
-            settings.paths.silver_dir / "hockey" / "skater_game_logs.parquet"
-        )
+        skater_path = settings.paths.silver_dir / "hockey" / "skater_game_logs.parquet"
+        if not skater_path.exists():
+            raise InsufficientTrainingDataError(
+                f"Hockey skater logs not found at '{skater_path}'; Stage 2 cannot be trained."
+            )
+        silver_skaters = pl.read_parquet(skater_path)
         s2_train_df = build_stage2_player_features(
             silver_skaters,
             team_feat_df,
@@ -1974,6 +2501,10 @@ def train_command(
         s2_model = Stage2PlayerProjectionModel(random_seed=RANDOM_SEED)
         s2_model.fit(s2_train_df)
         s2_cols = s2_model.feature_columns
+    elif include_stage2 and require_stage2:
+        raise InsufficientTrainingDataError(
+            "No hockey skater rows are available to train the required Stage 2 model."
+        )
 
     registry = ModelRegistry(artifacts_dir=settings.paths.artifacts_dir)
     bundle_dir = registry.save_bundle(
@@ -1992,11 +2523,156 @@ def train_command(
         stage2_train_df=s2_train_df,
         stage2_feature_columns=s2_cols,
         update_latest=True,
+        require_stage2=include_stage2 and require_stage2,
     )
-    console.print(
-        f"[bold green]Trained & saved model bundle[/bold green] at '{bundle_dir}' "
-        f"(include_stage2={include_stage2}, log_loss={metrics.log_loss:.4f})."
+    return _bundle_summary(
+        bundle_dir,
+        version,
+        stage2_rows=s2_train_df.height if s2_train_df is not None else 0,
+        stage2_trained=s2_model is not None,
+        message=(
+            f"[bold green]Trained & saved model bundle[/bold green] at '{bundle_dir}' "
+            f"(include_stage2={include_stage2}, log_loss={metrics.log_loss:.4f})."
+        ),
     )
+
+
+def _resolve_refresh_sports(sport: str | None, league: str) -> tuple[list[str], str]:
+    """Validate `--sport`/`--league` before any side effects; return sports and baseball league."""
+    if sport is None:
+        slugs = list(REFRESH_SPORTS)
+    else:
+        slug = sport.strip().lower()
+        if slug not in REFRESH_SPORTS:
+            raise typer.BadParameter(
+                f"Unsupported sport '{sport}'. Expected one of: {', '.join(REFRESH_SPORTS)}."
+            )
+        slugs = [slug]
+    if slugs == ["football"]:
+        _ensure_football_league(league)
+        return slugs, "all"
+    if "baseball" in slugs:
+        return slugs, _ensure_baseball_league(league)
+    return slugs, "all"
+
+
+def _render_refresh_summary(results: list[SportRefreshResult]) -> None:
+    table = Table(title="Refresh summary")
+    table.add_column("Sport", style="bold")
+    table.add_column("Ingestion")
+    table.add_column("Training")
+    table.add_column("Data through", no_wrap=True)
+    for result in results:
+        training = result.training
+        if result.ok and training is not None:
+            train_cell = f"[green]ok[/green] ({training.stage1_events} games)"
+            coverage = f"{training.min_event_date} → {training.max_event_date}"
+        else:
+            train_cell = "[red]failed[/red]" if result.error else "[dim]skipped[/dim]"
+            coverage = "-"
+        ingest_style = {"ok": "green", "ok with warnings": "yellow", "failed": "red"}[
+            result.ingestion.outcome
+        ]
+        table.add_row(
+            result.sport,
+            f"[{ingest_style}]{result.ingestion.outcome}[/{ingest_style}]",
+            train_cell,
+            coverage,
+        )
+    console.print(table)
+
+    for result in results:
+        report = result.ingestion
+        console.print(f"\n[bold]{result.sport}[/bold]")
+        for note in report.notes:
+            console.print(f"  {escape(note)}")
+        for warning in report.warnings:
+            console.print(f"  [yellow]warning:[/yellow] {escape(warning)}")
+        for failure in report.required_failures:
+            console.print(f"  [red]ingestion failure:[/red] {escape(failure)}")
+        if result.training is not None:
+            training = result.training
+            console.print(
+                f"  [green]Published[/green] {training.bundle_dir} "
+                f"(version={training.version}, Stage 1 games={training.stage1_events}, "
+                f"Stage 2 rows={training.stage2_rows})"
+            )
+        if result.error is not None:
+            console.print(f"  [red]error:[/red] {escape(result.error)}")
+
+    failed = [r.sport for r in results if not r.ok]
+    if failed:
+        console.print(f"\n[bold red]Refresh failed for: {', '.join(failed)}[/bold red]")
+    else:
+        console.print("\n[bold green]Refresh complete for all requested sports.[/bold green]")
+
+
+@app.command("refresh")
+def refresh_command(
+    sport: Annotated[
+        str | None,
+        typer.Option(
+            "--sport",
+            help="Refresh one sport ('hockey', 'soccer', 'baseball', or 'football'); default all.",
+        ),
+    ] = None,
+    league: Annotated[
+        str,
+        typer.Option(
+            "--league", help="League filter (baseball: 'mlb'|'npb'|'all'; football: 'nfl')."
+        ),
+    ] = "all",
+    version: Annotated[
+        str,
+        typer.Option("--version", help="Model artifact version tag to publish (and `latest`)."),
+    ] = "v1",
+) -> None:
+    """Catch up current-season data, rebuild Gold features, and retrain Stage 1 and Stage 2.
+
+    Sports run sequentially; training uses all completed history already in Silver. A sport whose
+    required ingestion failed is not retrained, and the command exits nonzero if any sport fails.
+    """
+    sports, baseball_league = _resolve_refresh_sports(sport, league)
+    settings = get_settings()
+
+    def ingest(slug: str, report: IngestionReport) -> None:
+        console.print(f"[bold cyan]Refreshing {slug}: ingesting current season...[/bold cyan]")
+        if slug == "hockey":
+            _run_hockey_ingestion(settings, current_season=True, refresh=report)
+        elif slug == "soccer":
+            _run_soccer_ingestion(settings, current_season=True, refresh=report)
+        elif slug == "baseball":
+            _run_baseball_ingestion(
+                settings, league=baseball_league, current_season=True, refresh=report
+            )
+        else:
+            _run_football_ingestion(
+                settings,
+                from_year=None,
+                current_season=True,
+                start_date=None,
+                end_date=None,
+                refresh=report,
+            )
+
+    def train(slug: str) -> TrainingSummary:
+        console.print(
+            f"[bold cyan]Refreshing {slug}: rebuilding features and training...[/bold cyan]"
+        )
+        return _train_sport(
+            slug,
+            settings,
+            version=version,
+            include_stage2=True,
+            require_stage2=True,
+            auto_ingest=False,
+            league=baseball_league,
+        )
+
+    results = run_refresh(sports, ingest, train)
+    _render_refresh_summary(results)
+    if any(not result.ok for result in results):
+        raise typer.Exit(code=1)
 
 
 def _render_predictions(
@@ -2004,6 +2680,7 @@ def _render_predictions(
     *,
     verbose: bool = False,
     show_warnings: bool = False,
+    show_table: bool = True,
 ) -> None:
     """Render Stage 1 and optional Stage 2 predictions as Rich terminal tables."""
     game_table = Table(title="Stage 1 — Calibrated Game Win Probabilities")
@@ -2038,7 +2715,8 @@ def _render_predictions(
                 ]
             )
         game_table.add_row(*row)
-    console.print(game_table)
+    if show_table:
+        console.print(game_table)
 
     for pred in predictions:
         if show_warnings:
@@ -2124,6 +2802,7 @@ def _render_soccer_predictions(
     *,
     verbose: bool = False,
     show_warnings: bool = False,
+    show_table: bool = True,
 ) -> None:
     """Render EPL Stage 1 `1X2` and optional Stage 2 projections as Rich terminal tables."""
     match_table = Table(title="Stage 1 — Calibrated EPL 3-Way (1X2) Match Probabilities")
@@ -2165,7 +2844,8 @@ def _render_soccer_predictions(
                 ]
             )
         match_table.add_row(*row)
-    console.print(match_table)
+    if show_table:
+        console.print(match_table)
 
     for pred in predictions:
         if show_warnings:
@@ -2259,6 +2939,7 @@ def _render_baseball_predictions(
     *,
     verbose: bool = False,
     show_warnings: bool = False,
+    show_table: bool = True,
 ) -> None:
     """Render MLB (2-Way) & NPB (3-Way + DNB) Stage 1 & Stage 2 projections as Rich tables."""
     game_table = Table(
@@ -2310,7 +2991,8 @@ def _render_baseball_predictions(
                 ]
             )
         game_table.add_row(*row)
-    console.print(game_table)
+    if show_table:
+        console.print(game_table)
 
     for pred in predictions:
         if show_warnings:
@@ -2474,8 +3156,9 @@ def _run_starred_predict(
     verbose: bool = False,
     show_warnings: bool = False,
     debug: bool = False,
+    today: bool = False,
 ) -> None:
-    from sports_ml.starred_cli import run_starred_command
+    from sports_ml.starred_cli import run_starred_command, run_starred_today_command
 
     settings = get_settings()
     _path, config = _load_starred()
@@ -2509,30 +3192,45 @@ def _run_starred_predict(
 
     renderers: dict[str, Callable[[list[Any]], None]] = {
         "hockey": lambda preds: _render_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings
+            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
         "soccer": lambda preds: _render_soccer_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings
+            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
         "baseball": lambda preds: _render_baseball_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings
+            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
         "football": lambda preds: render_football_predictions(
-            console, preds, verbose=verbose, show_warnings=show_warnings
+            console, preds, verbose=verbose, show_warnings=show_warnings, show_table=False
         ),
     }
-    code = run_starred_command(
-        console,
-        settings,
-        config,
-        n_games=n_games,
-        include_players=include_players,
-        offline=offline,
-        sync=sync,
-        renderers=renderers,
-        show_warnings=show_warnings,
-        debug=debug,
-    )
+    if today:
+        code = run_starred_today_command(
+            console,
+            settings,
+            config,
+            include_players=include_players,
+            offline=offline,
+            sync=sync,
+            renderers=renderers,
+            show_warnings=show_warnings,
+            debug=debug,
+            verbose=verbose,
+        )
+    else:
+        code = run_starred_command(
+            console,
+            settings,
+            config,
+            n_games=n_games,
+            include_players=include_players,
+            offline=offline,
+            sync=sync,
+            renderers=renderers,
+            show_warnings=show_warnings,
+            debug=debug,
+            verbose=verbose,
+        )
     if code != 0:
         raise typer.Exit(code=code)
 
@@ -2620,6 +3318,15 @@ def predict_command(
             "(see `sports-ml starred`). Exclusive with --sport/--team/--matchup/--date.",
         ),
     ] = False,
+    today: Annotated[
+        bool,
+        typer.Option(
+            "--today",
+            help="With --starred: show ALL of today's (local calendar day) starred games, "
+            "including started/finished ones (status plus the latest verified saved pregame "
+            "prediction; never a new prediction for a started game). Incompatible with --games.",
+        ),
+    ] = False,
     debug: Annotated[
         bool,
         typer.Option(
@@ -2632,7 +3339,14 @@ def predict_command(
     """Generate Stage 1 game win probabilities and optional Stage 2 player projections."""
     if target is not None and target.strip().lower() != "starred":
         raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'starred'?")
+    if today and not (starred or target is not None):
+        raise typer.BadParameter("--today is only valid with --starred (or `predict starred`).")
     if starred or target is not None:
+        if today and n_games is not None:
+            raise typer.BadParameter(
+                "--games cannot be combined with --today: --today lists every starred game "
+                "today (including both games of a doubleheader) and never truncates."
+            )
         conflicts = [
             flag
             for flag, value in (
@@ -2655,6 +3369,7 @@ def predict_command(
             verbose=verbose,
             show_warnings=show_warnings,
             debug=debug,
+            today=today,
         )
         return
     sport = sport or "hockey"

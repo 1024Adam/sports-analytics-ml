@@ -787,7 +787,7 @@ def _routes() -> dict[str, bytes]:
             _schedule()
         ),
         f"{base}/pbp/play_by_play_2023.parquet": _parquet_bytes(_pbp()),
-        f"{base}/player_stats/player_stats_2023.parquet": _parquet_bytes(_player_stats()),
+        f"{base}/stats_player/stats_player_week_2023.parquet": _parquet_bytes(_player_stats()),
         f"{base}/injuries/injuries_2023.parquet": _parquet_bytes(injuries),
         f"{base}/depth_charts/depth_charts_2023.parquet": _parquet_bytes(depth),
         f"{base}/weekly_rosters/roster_weekly_2023.parquet": _parquet_bytes(weekly),

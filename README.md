@@ -88,6 +88,22 @@ uv run sports-ml predict --sport football --team KC --games 3
 uv run sports-ml score-predictions --sport football
 ```
 
+### Refresh Current-Season Data & Retrain (all sports or one)
+```bash
+# Catch up the active season for hockey, soccer, baseball (MLB + NPB) and football (NFL),
+# rebuild Gold features, and retrain Stage 1 + Stage 2 for each sport (sequentially)
+uv run sports-ml refresh
+
+# One sport (baseball also accepts --league mlb|npb|all; --version sets the artifact tag, default v1)
+uv run sports-ml refresh --sport hockey
+uv run sports-ml refresh --sport baseball --league npb
+```
+- **Training scope**: retraining uses *all* eligible completed history already in Silver (not just the current season) and always includes Stage 2. A bundle is published only if both stages train; the previous `artifacts/<sport>/latest` stays intact otherwise. Bundles are staged, validated, then swapped in, so a failed write never leaves a mixed old/new bundle (a Stage 1-only save also no longer leaves an old `stage2_model.pkl` behind).
+- **Catch-up scope**: only the active season is refreshed, and active-season feeds are force-revalidated instead of trusting short TTLs. Hockey re-fetches every club schedule and fetches *every* completed game without a cached boxscore (no 14-day or 120-game limit; future fixtures are ignored). Soccer refreshes the FPL and Football-Data season feeds (the CLI date options are not used). Baseball refreshes MLB and NPB through their own sources and reports each league separately, and also downloads every missing completed MLB boxscore for the active season (cached permanently; the first run is ~2,400 requests) so Stage 2 has player logs. The NPB source provides no boxscore feed, so NPB gets Stage 1 data only (reported as a warning). Football re-syncs the nflverse active-season assets. Completeness is judged per game ID / asset, never by the newest date.
+- **Failures vs. warnings**: a required source failing (NHL schedule or boxscores, Football-Data, FPL, MLB/NPB schedule, nflverse schedule/play-by-play/player stats, or a stale-cache fallback for them) fails that sport and it is *not* retrained. Optional feeds (MoneyPuck, Understat, FPL player summaries, odds, weather, snap counts, injuries, Next Gen Stats) and delayed upstream data only produce visible warnings. Not every upstream offers date-granular incremental downloads; the summary never claims more than was verified.
+- **Summary & exit code**: a per-sport table (ingestion outcome, warnings, training date coverage and bundle path, or the failure) is printed, remaining sports still run after a failure, and the exit code is non-zero if any requested sport failed. A run with no new games still retrains.
+- **First run**: refresh never guesses a historical start year. With no usable history it syncs the active season and stops with guidance such as `uv run sports-ml ingest --sport hockey --from-year 2023`; run that backfill once, then `refresh`.
+
 ### Starred Teams (cross-sport)
 ```bash
 # Keep a personal watch list, keyed by (sport, league, team): PHI in hockey and PHI in baseball coexist
@@ -103,9 +119,18 @@ uv run sports-ml predict --starred                  # alias: uv run sports-ml pr
 uv run sports-ml predict --starred --games 3 --include-players --offline
 uv run sports-ml predict --starred --verbose --show-warnings
 uv run sports-ml predict --starred --debug          # also stream sync/timing progress (-d works on any predict)
+uv run sports-ml predict --starred --today          # alias: predict starred --today
+uv run sports-ml predict --starred --today --include-players --offline
 ```
-Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and starred-run warnings.
+`predict --starred` (with or without `--today`) prints a single chronological table across sports with Date (local), Sport, League, Matchup, Prediction, P(Away) and P(Home); a P(Draw) column is added only when a soccer or NPB row has draw probabilities, and `--verbose` adds an expected-score column. `--include-players` Stage 2 tables and `--show-warnings` output follow it. Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and starred-run warnings.
 The list lives in `config/starred_teams.toml` (git-ignored; see `config/starred_teams.example.toml`; override with `SPORTS_ML_STARRED_TEAMS_FILE`). Each sport is synced once, a team that cannot be predicted prints a `SKIPPED` line (`NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS`, `SOURCE_UNAVAILABLE`) without stopping the others, and the exit code is non-zero only if every team failed. `--starred` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`.
+
+**`--starred --today` (full local-day slate).** Lists *every* game today involving a starred team across all sports, including games already underway or finished (valid only with `--starred`/`predict starred`; incompatible with `--games`, which would truncate doubleheaders).
+- *Today* is the machine's local calendar day, applied to each game's actual UTC kickoff (DST-aware, half-open `[local midnight, next local midnight)`), not to `game_date`. A game with no kickoff time is reported as `UNRELIABLE_KICKOFF` instead of being assigned to a day. Doubleheader games stay separate (baseball `event_seq`); a game between two starred teams appears once with both labels. Rows are chronological in local time.
+- **Not yet started** (kickoff in the future and state not final/postponed/cancelled): a normal pregame prediction for that exact game (honoring `--include-players`, `--verbose`, `--show-warnings`), recorded in the ledger once. Kickoff and state are re-read right before inference and again before the ledger write, so a game that starts mid-run is discarded and never recorded as a pregame prediction.
+- **Started, finished, postponed, cancelled or ambiguous**: status only, never a new prediction. The latest ledger row recorded strictly before kickoff is shown, labelled `saved <timestamp> (historical)`, but only if it can be verified (matched by real event ID, plus league/`event_seq` for baseball; placeholder `-1` IDs are never treated as IDs, and a date/teams match is used only when unambiguous). Otherwise it prints `no verified pregame prediction`. Soccer's ledger de-duplicates per match, so an earlier pregame row may already have been overwritten.
+- **Player projections** for started games are shown only if actually stored and verifiably tied to the saved row (football's player ledger); otherwise the output says they are unavailable.
+- **Outcomes**: a day with no starred games is a successful empty result. Status-only games are not failures. A missing model or schedule for a game that needs a prediction is shown as `SKIPPED` and the exit code is non-zero only if errors occurred and no prediction could be produced. A failed live sync always prints a warning that cached schedules may be incomplete (also when no games are found); `--offline` uses cached Silver schedules, which can be stale.
 
 ### 3. Developer & Audit Commands
 ```bash

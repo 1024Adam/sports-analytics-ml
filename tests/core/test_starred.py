@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import os
-from datetime import UTC, datetime, timedelta
+import time as _time
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from sports_ml.core.starred import (
     ArtifactsMissingError,
     GameSlot,
+    LedgerSpec,
+    ScheduledEvent,
     StarredConfigError,
     StarredSkipReason,
     StarredSportAdapter,
@@ -21,6 +27,13 @@ from sports_ml.core.starred import (
     resolve_team,
     run_starred_predictions,
     starred_teams_path,
+)
+from sports_ml.core.starred_today import (
+    EventStatus,
+    classify_event,
+    local_day_bounds,
+    run_starred_today,
+    select_pregame_row,
 )
 from sports_ml.sports.starred import register_default_team_resolvers
 
@@ -347,3 +360,447 @@ def test_preflight_skips_before_sync_and_events_report_progress() -> None:
     assert events[0] == "soccer: skipped (NO_TRAINED_ARTIFACTS)"
     assert any(e.startswith("hockey: sync done") for e in events)
     assert any(e.startswith("hockey COL: predicted in") for e in events)
+
+
+# ------------------------------------------------------------------------------ `--today`
+
+LA = ZoneInfo("America/Los_Angeles")
+NY = ZoneInfo("America/New_York")
+
+
+def _utc(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=UTC)
+
+
+def _ev(
+    kickoff: datetime | None,
+    *,
+    sport: str = "hockey",
+    league: str = "NHL",
+    home: str = "COL",
+    away: str = "VGK",
+    state: str = "FUT",
+    event_id: int | None = 1,
+    seq: int = 1,
+    game_date: date | None = date(2026, 1, 10),
+) -> ScheduledEvent:
+    return ScheduledEvent(
+        sport, league, home, away, game_date, kickoff, state, event_id=event_id, event_seq=seq
+    )
+
+
+def test_local_day_bounds_use_actual_local_midnight_and_half_open_window() -> None:
+    day, start, end = local_day_bounds(_utc(2026, 1, 11, 3, 30), LA)  # 19:30 PST on Jan 10
+    assert day == date(2026, 1, 10)
+    assert (start, end) == (_utc(2026, 1, 10, 8), _utc(2026, 1, 11, 8))
+    # A 03:30Z kickoff is still "Jan 10" in LA, while 08:00Z is local midnight = next day.
+    assert start <= _utc(2026, 1, 11, 3, 30) < end
+    assert not start <= _utc(2026, 1, 11, 8) < end
+    next_day = local_day_bounds(_utc(2026, 1, 11, 8), LA)
+    assert next_day[0] == date(2026, 1, 11) and next_day[1] == _utc(2026, 1, 11, 8)
+
+
+def test_local_day_bounds_across_dst_transitions() -> None:
+    _, start, end = local_day_bounds(_utc(2026, 3, 8, 18), NY)  # spring forward
+    assert (end - start) == timedelta(hours=23) and start == _utc(2026, 3, 8, 5)
+    _, start, end = local_day_bounds(_utc(2026, 11, 1, 18), NY)  # fall back
+    assert (end - start) == timedelta(hours=25) and start == _utc(2026, 11, 1, 4)
+
+
+def test_local_day_bounds_default_to_the_machine_timezone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    _time.tzset()
+    try:
+        day, start, end = local_day_bounds(_utc(2026, 1, 11, 3, 30))
+    finally:
+        monkeypatch.undo()
+        _time.tzset()
+    assert day == date(2026, 1, 10) and (start, end) == (_utc(2026, 1, 10, 8), _utc(2026, 1, 11, 8))
+
+
+@pytest.mark.parametrize(
+    ("state", "kickoff_delta", "expected"),
+    [
+        ("FUT", timedelta(hours=1), EventStatus.UPCOMING),
+        ("FUT", timedelta(0), EventStatus.STARTED),  # exactly at kickoff counts as started
+        ("FUT", timedelta(hours=-1), EventStatus.STARTED),  # stale cache still says FUT
+        ("FINAL", timedelta(hours=-5), EventStatus.FINAL),
+        ("PPD", timedelta(hours=1), EventStatus.POSTPONED),
+        ("Postponed", timedelta(hours=-1), EventStatus.POSTPONED),
+        ("CANCELLED", timedelta(hours=1), EventStatus.CANCELLED),
+        ("SUSPENDED", timedelta(hours=1), EventStatus.UNKNOWN),
+        ("LIVE", timedelta(hours=-1), EventStatus.STARTED),
+        ("", timedelta(hours=1), EventStatus.UNKNOWN),
+    ],
+)
+def test_classify_event_uses_kickoff_and_source_state(
+    state: str, kickoff_delta: timedelta, expected: EventStatus
+) -> None:
+    now = _utc(2026, 1, 10, 18)
+    assert classify_event(_ev(now + kickoff_delta, state=state), now) is expected
+
+
+def test_classify_event_without_kickoff_is_unreliable() -> None:
+    assert classify_event(_ev(None), T0) is EventStatus.UNRELIABLE_KICKOFF
+
+
+SPEC = LedgerSpec(id_key="game_id", date_key="game_date")
+KICKOFF = _utc(2026, 1, 10, 20)
+
+
+def _row(stamp: datetime | None, *, gid: int = 1, **extra: Any) -> dict[str, Any]:
+    return {
+        "game_id": gid,
+        "game_date": date(2026, 1, 10),
+        "home_team": "COL",
+        "away_team": "VGK",
+        "predicted_at_utc": stamp,
+        "tag": extra.pop("tag", None),
+        **extra,
+    }
+
+
+def test_pregame_selection_takes_latest_strictly_before_kickoff() -> None:
+    rows = [
+        _row(KICKOFF - timedelta(hours=6), tag="early"),
+        _row(KICKOFF - timedelta(hours=1), tag="latest-pregame"),
+        _row(KICKOFF, tag="at-kickoff"),
+        _row(KICKOFF + timedelta(minutes=1), tag="post-start"),
+        _row(None, tag="no-timestamp"),
+        _row(KICKOFF - timedelta(hours=1), gid=2, tag="other-game"),
+    ]
+    pick = select_pregame_row(rows, _ev(KICKOFF), SPEC)
+    assert pick.row is not None and pick.row["tag"] == "latest-pregame"
+
+
+def test_pregame_selection_rejects_post_start_and_unknown_kickoff() -> None:
+    late = [_row(KICKOFF + timedelta(hours=1)), _row(KICKOFF)]
+    pick = select_pregame_row(late, _ev(KICKOFF), SPEC)
+    assert pick.row is None and "after kickoff" in pick.reason
+    assert select_pregame_row([], _ev(KICKOFF), SPEC).row is None
+    unknown = select_pregame_row([_row(T0)], _ev(None), SPEC)
+    assert unknown.row is None and "kickoff time is unknown" in unknown.reason
+
+
+def test_pregame_selection_never_treats_placeholder_ids_as_ids() -> None:
+    stamp = KICKOFF - timedelta(hours=2)
+    # An event whose ID is -1 must not match ledger rows whose ID is also -1 by "ID equality".
+    placeholder_event = _ev(KICKOFF, event_id=-1)
+    assert not placeholder_event.has_real_id
+    # ...but an unambiguous date/teams key may match a placeholder-ID row.
+    pick = select_pregame_row([_row(stamp, gid=-1, tag="keyed")], placeholder_event, SPEC)
+    assert pick.row is not None and pick.row["tag"] == "keyed"
+    # A -1 ledger row is not matched to an event with a real ID via the ID...
+    other_teams = _row(stamp, gid=-1) | {"home_team": "BOS"}
+    assert select_pregame_row([other_teams], _ev(KICKOFF), SPEC).row is None
+    # ...and it is rejected when the key is ambiguous.
+    ambiguous = select_pregame_row(
+        [_row(stamp, gid=-1)], _ev(KICKOFF), SPEC, identity_is_unique=False
+    )
+    assert ambiguous.row is None and "ambiguous" in ambiguous.reason
+
+
+def test_pregame_selection_distinguishes_doubleheader_games_and_leagues() -> None:
+    spec = LedgerSpec(
+        id_key="game_id", date_key="game_date", seq_key="event_seq", league_key="league"
+    )
+    stamp = KICKOFF - timedelta(hours=3)
+    rows = [
+        _row(stamp, gid=7, event_seq=1, league="MLB", tag="g1"),
+        _row(stamp + timedelta(hours=1), gid=7, event_seq=2, league="MLB", tag="g2"),
+        _row(stamp, gid=7, event_seq=1, league="NPB", tag="npb"),
+    ]
+    g1 = select_pregame_row(rows, _ev(KICKOFF, league="MLB", event_id=7, seq=1), spec)
+    g2 = select_pregame_row(rows, _ev(KICKOFF, league="MLB", event_id=7, seq=2), spec)
+    assert g1.row is not None and g1.row["tag"] == "g1"
+    assert g2.row is not None and g2.row["tag"] == "g2"
+
+
+# --- orchestrator ---------------------------------------------------------------------------
+
+
+class _Fake:
+    """Fake sport adapter that records every call (and can fail on demand)."""
+
+    def __init__(
+        self,
+        sport: str,
+        events: list[ScheduledEvent],
+        *,
+        ledger: list[dict[str, Any]] | None = None,
+        sync_error: Exception | None = None,
+        list_error: Exception | None = None,
+        load_error: Exception | None = None,
+        predict_error: Exception | None = None,
+        on_predict: Callable[[], None] | None = None,
+    ) -> None:
+        self.sport = sport
+        self.events = events
+        self.ledger = ledger or []
+        self.sync_error, self.list_error = sync_error, list_error
+        self.load_error, self.predict_error = load_error, predict_error
+        self.on_predict = on_predict
+        self.log: list[str] = []
+
+    def adapter(self) -> StarredSportAdapter:
+        def sync() -> None:
+            self.log.append("sync")
+            if self.sync_error is not None:
+                raise self.sync_error
+
+        def list_events() -> list[ScheduledEvent]:
+            if self.list_error is not None:
+                raise self.list_error
+            return list(self.events)
+
+        def load() -> object:
+            self.log.append("load")
+            if self.load_error is not None:
+                raise self.load_error
+            return object()
+
+        def predict(_p: Any, ev: ScheduledEvent) -> _Pred:
+            self.log.append(f"predict:{ev.event_id}:{ev.event_seq}")
+            if self.predict_error is not None:
+                raise self.predict_error
+            if self.on_predict is not None:
+                self.on_predict()
+            return _Pred(f"{ev.event_id}-{ev.event_seq}", ev.kickoff_utc or T0)
+
+        def persist(_p: Any, pred: Any) -> None:
+            self.log.append(f"persist:{pred.tag}")
+
+        return StarredSportAdapter(
+            self.sport,
+            sync,
+            load,
+            lambda *a: [],
+            lambda p: GameSlot(T0, False),
+            list_events=list_events,
+            predict_event=predict,
+            persist=persist,
+            load_ledger=lambda: list(self.ledger),
+            ledger_spec=SPEC
+            if self.sport != "baseball"
+            else LedgerSpec("game_id", "game_date", "event_seq", "league"),
+        )
+
+
+def _starred(*specs: tuple[str, str, str]) -> list[StarredTeam]:
+    return [StarredTeam(sport=s, league=lg, team=t) for s, lg, t in specs]
+
+
+NOW = _utc(2026, 1, 10, 18)  # 10:00 PST Jan 10
+FIXED = lambda: NOW  # noqa: E731
+
+
+def test_today_selects_local_day_across_sports_near_utc_midnight() -> None:
+    inside_late = _ev(_utc(2026, 1, 11, 7, 59), event_id=1)  # 23:59 PST Jan 10 -> today
+    next_day = _ev(_utc(2026, 1, 11, 8, 0), event_id=2)  # 00:00 PST Jan 11 -> tomorrow
+    early = _ev(_utc(2026, 1, 10, 8, 0), event_id=3, home="BOS", away="TOR")  # local midnight
+    before = _ev(_utc(2026, 1, 10, 7, 59), event_id=4, home="BOS", away="MTL")  # Jan 9 23:59
+    soccer = _ev(_utc(2026, 1, 10, 20), sport="soccer", league="EPL", home="ARS", away="MCI")
+    hockey = _Fake("hockey", [inside_late, next_day, early, before])
+    soccer_fake = _Fake("soccer", [soccer])
+    result = run_starred_today(
+        _starred(
+            ("hockey", "NHL", "COL"),
+            ("hockey", "NHL", "BOS"),
+            ("soccer", "EPL", "ARS"),
+        ),
+        {"hockey": hockey.adapter(), "soccer": soccer_fake.adapter()},
+        clock=FIXED,
+        tz=LA,
+    )
+    assert result.day == date(2026, 1, 10)
+    kickoffs = [g.event.kickoff_utc for g in result.games if g.event.kickoff_utc is not None]
+    assert len(kickoffs) == len(result.games) and kickoffs == sorted(
+        kickoffs
+    )  # chronological by real kickoff
+    assert {(g.event.sport, g.event.home_team) for g in result.games} == {
+        ("hockey", "BOS"),
+        ("hockey", "COL"),
+        ("soccer", "ARS"),
+    }
+    assert len(result.games) == 3  # tomorrow's 00:00 PST and yesterday's 23:59 PST excluded
+
+
+def test_today_dedupes_when_both_sides_are_starred_and_keeps_doubleheaders() -> None:
+    g1 = _ev(_utc(2026, 1, 10, 19), sport="baseball", league="MLB", home="LAD", away="SDP",
+             event_id=10, seq=1)  # fmt: skip
+    g2 = _ev(_utc(2026, 1, 10, 23), sport="baseball", league="MLB", home="LAD", away="SDP",
+             event_id=11, seq=2)  # fmt: skip
+    fake = _Fake("baseball", [g2, g1])
+    result = run_starred_today(
+        _starred(("baseball", "MLB", "LAD"), ("baseball", "MLB", "SDP")),
+        {"baseball": fake.adapter()},
+        clock=FIXED,
+        tz=LA,
+    )
+    assert [(g.event.event_id, g.event.event_seq) for g in result.games] == [(10, 1), (11, 2)]
+    assert all({e.team for e in g.entries} == {"LAD", "SDP"} for g in result.games)
+    assert result.games[0].labels == "LAD / SDP"
+    assert fake.log.count("sync") == 1 and fake.log.count("load") == 1
+
+
+def test_today_predicts_and_records_unstarted_once_and_never_infers_started_games() -> None:
+    upcoming = _ev(NOW + timedelta(hours=3), event_id=1)
+    underway = _ev(NOW - timedelta(hours=1), event_id=2, home="BOS", away="TOR")
+    stale_future = _ev(NOW - timedelta(minutes=5), event_id=3, home="NYR", away="NJD", state="FUT")
+    final = _ev(NOW - timedelta(hours=3), event_id=4, home="CHI", away="DAL", state="FINAL")
+    fake = _Fake("hockey", [upcoming, underway, stale_future, final])
+    result = run_starred_today(
+        _starred(*(("hockey", "NHL", t) for t in ("COL", "BOS", "NYR", "CHI"))),
+        {"hockey": fake.adapter()},
+        clock=FIXED,
+        tz=LA,
+    )
+    assert [e for e in fake.log if e.startswith(("predict", "persist"))] == [
+        "predict:1:1",
+        "persist:1-1",
+    ]
+    by_id = {g.event.event_id: g for g in result.games}
+    assert by_id[1].status is EventStatus.UPCOMING and by_id[1].prediction is not None
+    for gid, status in (
+        (2, EventStatus.STARTED),
+        (3, EventStatus.STARTED),
+        (4, EventStatus.FINAL),
+    ):
+        assert by_id[gid].status is status and by_id[gid].prediction is None
+        saved = by_id[gid].saved
+        assert saved is not None and saved.row is None
+    assert result.exit_code == 0 and not result.issues
+
+
+def test_today_game_that_starts_during_the_run_is_not_recorded() -> None:
+    kickoff = NOW + timedelta(minutes=10)
+    clock_now = [NOW]
+    fake = _Fake(
+        "hockey",
+        [_ev(kickoff, event_id=1)],
+        on_predict=lambda: clock_now.__setitem__(0, kickoff + timedelta(seconds=1)),
+    )
+    result = run_starred_today(
+        _starred(("hockey", "NHL", "COL")),
+        {"hockey": fake.adapter()},
+        clock=lambda: clock_now[0],
+        tz=LA,
+    )
+    (game,) = result.games
+    assert game.status is EventStatus.STARTED and game.prediction is None
+    assert "discarded" in game.note
+    assert "persist" not in " ".join(fake.log)
+
+
+def test_today_reverifies_schedule_state_before_inference() -> None:
+    fake = _Fake("hockey", [_ev(NOW + timedelta(hours=1), event_id=1)])
+    adapter = fake.adapter()
+    reads = {"n": 0}
+    original = adapter.list_events
+    assert original is not None
+
+    def flaky_list() -> Any:
+        reads["n"] += 1
+        events = list(original())
+        if reads["n"] >= 2:  # the re-read before inference sees the game postponed
+            return [_ev(NOW + timedelta(hours=1), event_id=1, state="POSTPONED")]
+        return events
+
+    result = run_starred_today(
+        _starred(("hockey", "NHL", "COL")),
+        {"hockey": replace(adapter, list_events=flaky_list)},
+        clock=FIXED,
+        tz=LA,
+    )
+    (game,) = result.games
+    assert game.status is EventStatus.POSTPONED and game.prediction is None
+    assert not [e for e in fake.log if e.startswith(("predict", "persist"))]
+
+
+def test_today_reports_postponed_cancelled_and_missing_kickoff_explicitly() -> None:
+    events = [
+        _ev(NOW + timedelta(hours=2), event_id=1, state="PPD"),
+        _ev(NOW + timedelta(hours=3), event_id=2, home="BOS", away="TOR", state="CANCELLED"),
+        _ev(None, event_id=3, home="NYR", away="NJD", game_date=date(2026, 1, 10)),
+        _ev(None, event_id=4, home="NYR", away="CHI", game_date=date(2026, 3, 1)),  # far away
+    ]
+    fake = _Fake("hockey", events)
+    result = run_starred_today(
+        _starred(*(("hockey", "NHL", t) for t in ("COL", "BOS", "NYR"))),
+        {"hockey": fake.adapter()},
+        clock=FIXED,
+        tz=LA,
+    )
+    assert [g.status for g in result.games] == [EventStatus.POSTPONED, EventStatus.CANCELLED]
+    assert not [e for e in fake.log if e.startswith("predict")]
+    missing = [i for i in result.issues if i.reason is EventStatus.UNRELIABLE_KICKOFF]
+    assert len(missing) == 1 and "NYR" in missing[0].subject
+    assert result.exit_code == 0  # reported, but not a failure
+
+
+def test_today_attaches_latest_verified_saved_prediction_for_started_games() -> None:
+    kickoff = NOW - timedelta(hours=2)
+    ledger = [
+        _row(kickoff - timedelta(hours=5), tag="early"),
+        _row(kickoff - timedelta(hours=1), tag="late"),
+        _row(NOW, tag="after-start"),
+    ]
+    fake = _Fake("hockey", [_ev(kickoff, event_id=1)], ledger=ledger)
+    result = run_starred_today(
+        _starred(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
+    )
+    (game,) = result.games
+    assert game.saved is not None and game.saved.row is not None
+    assert game.saved.row["tag"] == "late" and game.prediction is None
+
+
+def test_today_no_games_is_a_successful_empty_result() -> None:
+    fake = _Fake("hockey", [_ev(NOW + timedelta(days=3), event_id=1)])
+    result = run_starred_today(
+        _starred(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
+    )
+    assert result.games == [] and result.issues == [] and result.exit_code == 0
+    assert fake.log == ["sync"]  # nothing to predict, so the model is never loaded
+
+
+def test_today_sync_failure_warns_that_cached_schedules_may_be_incomplete() -> None:
+    fake = _Fake("hockey", [], sync_error=ConnectionError("offline"))
+    result = run_starred_today(
+        _starred(("hockey", "NHL", "COL")), {"hockey": fake.adapter()}, clock=FIXED, tz=LA
+    )
+    assert result.games == [] and result.exit_code == 0
+    assert any("cached schedules may be incomplete" in w for w in result.warnings)
+
+
+def test_today_failures_and_exit_codes() -> None:
+    upcoming = _ev(NOW + timedelta(hours=1), event_id=1)
+    underway = _ev(NOW - timedelta(hours=1), event_id=2, home="BOS", away="TOR")
+    starred_h = _starred(("hockey", "NHL", "COL"), ("hockey", "NHL", "BOS"))
+
+    missing_model = _Fake("hockey", [upcoming, underway], load_error=ArtifactsMissingError("none"))
+    res = run_starred_today(starred_h, {"hockey": missing_model.adapter()}, clock=FIXED, tz=LA)
+    assert [g.event.event_id for g in res.games] == [2, 1]  # status-only game still shown
+    assert [i.reason for i in res.issues] == [StarredSkipReason.NO_TRAINED_ARTIFACTS]
+    assert res.exit_code == 1
+
+    failing = _Fake("hockey", [upcoming], predict_error=RuntimeError("boom"))
+    res = run_starred_today(starred_h, {"hockey": failing.adapter()}, clock=FIXED, tz=LA)
+    assert res.exit_code == 1 and "boom" in res.issues[0].detail
+
+    # Mixed results keep partial success: one sport predicted, another sport's schedule missing.
+    ok = _Fake("hockey", [upcoming])
+    broken = _Fake("soccer", [], list_error=FileNotFoundError("no matches table"))
+    res = run_starred_today(
+        [*starred_h, *_starred(("soccer", "EPL", "ARS"))],
+        {"hockey": ok.adapter(), "soccer": broken.adapter()},
+        clock=FIXED,
+        tz=LA,
+    )
+    assert len(res.generated) == 1 and res.issues and res.exit_code == 0
+
+    only_broken = run_starred_today(
+        _starred(("soccer", "EPL", "ARS")), {"soccer": broken.adapter()}, clock=FIXED, tz=LA
+    )
+    assert only_broken.exit_code == 1
+    no_adapter = run_starred_today(_starred(("football", "NFL", "KC")), {}, clock=FIXED, tz=LA)
+    assert no_adapter.exit_code == 1

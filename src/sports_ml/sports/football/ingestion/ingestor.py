@@ -41,6 +41,7 @@ class FootballIngestionReport(BaseModel):
     has_ngs: dict[int, bool] = Field(default_factory=dict)
     has_injury_report: dict[int, bool] = Field(default_factory=dict)
     missing_assets: tuple[str, ...] = ()
+    missing_assets_by_season: dict[int, tuple[str, ...]] = Field(default_factory=dict)
 
 
 def _present(frame: pl.DataFrame | None) -> bool:
@@ -56,9 +57,11 @@ class NflverseIngestor:
         reconciler: FootballSilverReconciler,
         *,
         active_season: int | None = None,
+        active_ttl_seconds: float | None = None,
     ) -> None:
         self.client = client
         self.reconciler = reconciler
+        self.active_ttl_seconds = active_ttl_seconds
         self.active_season = active_season or derive_active_nfl_season()
 
     def resolve_seasons(
@@ -105,7 +108,12 @@ class NflverseIngestor:
             end_date=end_date,
         )
         windowed = start_date is not None or end_date is not None
-        schedule = self.client.fetch_schedule(ttl_seconds=21600.0 if current_season else None)
+        schedule_ttl = (
+            self.active_ttl_seconds
+            if self.active_ttl_seconds is not None and current_season
+            else (21600.0 if current_season else None)
+        )
+        schedule = self.client.fetch_schedule(ttl_seconds=schedule_ttl)
         schedule = schedule.filter(pl.col("season").is_in(seasons))
         if windowed:
             schedule = schedule.filter(
@@ -125,13 +133,18 @@ class NflverseIngestor:
         has_snaps: dict[int, bool] = {}
         has_ngs: dict[int, bool] = {}
         has_inj: dict[int, bool] = {}
+        missing_by_season: dict[int, set[str]] = {}
 
         for season in seasons:
             active = season == self.active_season
+            season_ttl = self.active_ttl_seconds if active else None
+            season_missing = missing_by_season.setdefault(season, set())
             season_sched = schedule.filter(pl.col("season") == season)
             if season_sched.is_empty():
                 continue
-            pbp = self.client.try_fetch_asset("pbp", season, is_active_season=active)
+            pbp = self.client.try_fetch_asset(
+                "pbp", season, is_active_season=active, ttl_seconds=season_ttl
+            )
             if pbp is not None and windowed:
                 ids = set(season_sched["game_id"].to_list())
                 pbp = pbp.filter(pl.col("game_id").is_in(list(ids)))
@@ -154,12 +167,23 @@ class NflverseIngestor:
                 counts["qb"] = self.reconciler.reconcile_qb_game_logs(pbp).height
             else:
                 missing.add("pbp")
+                season_missing.add("pbp")
 
-            stats = self.client.try_fetch_asset("player_stats", season, is_active_season=active)
-            snaps = self.client.try_fetch_asset("snap_counts", season, is_active_season=active)
-            injuries = self.client.try_fetch_asset("injuries", season, is_active_season=active)
-            depth = self.client.try_fetch_asset("depth_charts", season, is_active_season=active)
-            weekly = self.client.try_fetch_asset("rosters_weekly", season, is_active_season=active)
+            stats = self.client.try_fetch_asset(
+                "player_stats", season, is_active_season=active, ttl_seconds=season_ttl
+            )
+            snaps = self.client.try_fetch_asset(
+                "snap_counts", season, is_active_season=active, ttl_seconds=season_ttl
+            )
+            injuries = self.client.try_fetch_asset(
+                "injuries", season, is_active_season=active, ttl_seconds=season_ttl
+            )
+            depth = self.client.try_fetch_asset(
+                "depth_charts", season, is_active_season=active, ttl_seconds=season_ttl
+            )
+            weekly = self.client.try_fetch_asset(
+                "rosters_weekly", season, is_active_season=active, ttl_seconds=season_ttl
+            )
 
             has_snaps[season] = _present(snaps)
             has_inj[season] = _present(injuries)
@@ -171,6 +195,7 @@ class NflverseIngestor:
                 ).height
             else:
                 missing.add("player_stats")
+                season_missing.add("player_stats")
             if _present(snaps):
                 counts["snap"] = self.reconciler.reconcile_snap_game_logs(
                     snaps, players_df=players
@@ -192,6 +217,9 @@ class NflverseIngestor:
             has_ngs=has_ngs,
             has_injury_report=has_inj,
             missing_assets=tuple(sorted(missing)),
+            missing_assets_by_season={
+                s: tuple(sorted(m)) for s, m in missing_by_season.items() if m
+            },
         )
 
     @staticmethod
