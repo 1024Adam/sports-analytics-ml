@@ -20,9 +20,13 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from sports_ml import cli
 from sports_ml.cli import app
+from sports_ml.cli import context as cli_context
+from sports_ml.sports.baseball import service as baseball_service
+from sports_ml.sports.football import service as football_service
+from sports_ml.sports.hockey import service as hockey_service
 from sports_ml.sports.hockey.models.predictor import HockeyMatchupPredictor, MatchupPrediction
+from sports_ml.sports.soccer import service as soccer_service
 from tests.sports.baseball.test_baseball_cli_e2e import _seed_offline_baseball_raw_cache
 from tests.sports.football.synthetic import build_synthetic_silver, write_synthetic_silver
 from tests.sports.soccer.test_soccer_cli_e2e import _write_offline_soccer_fixtures
@@ -158,7 +162,7 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     mp.setenv("SPORTS_ML_ROOT_DIR", str(root))
     mp.delenv("SPORTS_ML_STARRED_TEAMS_FILE", raising=False)
     mp.delenv("THE_ODDS_API_KEY", raising=False)
-    mp.setattr(cli, "console", Console(width=300))
+    mp.setattr(cli_context, "console", Console(width=300))
     _StubHockeyPredictor.calls = []
     mp.setattr(
         HockeyMatchupPredictor,
@@ -345,10 +349,10 @@ def test_each_sport_syncs_once_regardless_of_team_count(
 
         return run
 
-    monkeypatch.setattr(cli, "_run_hockey_ingestion", counter("hockey"))
-    monkeypatch.setattr(cli, "_run_football_ingestion", counter("football"))
-    monkeypatch.setattr(cli, "_run_soccer_ingestion", counter("soccer"))
-    monkeypatch.setattr(cli, "_run_baseball_ingestion", counter("baseball"))
+    monkeypatch.setattr(hockey_service, "run_hockey_ingestion", counter("hockey"))
+    monkeypatch.setattr(football_service, "run_football_ingestion", counter("football"))
+    monkeypatch.setattr(soccer_service, "run_soccer_ingestion", counter("soccer"))
+    monkeypatch.setattr(baseball_service, "run_baseball_ingestion", counter("baseball"))
     _star(("hockey", "COL"), ("hockey", "BOS"), ("football", "KC"), ("football", "BUF"))
     out = _invoke("predict", "--starred")
     assert calls == {"hockey": 1, "football": 1, "soccer": 0, "baseball": 0}  # once per sport
@@ -394,8 +398,12 @@ def test_missing_artifacts_skip_before_any_download_and_progress_is_streamed(
     world: Path, starred_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     syncs: list[str] = []
-    monkeypatch.setattr(cli, "_run_football_ingestion", lambda *a, **k: syncs.append("football"))
-    monkeypatch.setattr(cli, "_run_hockey_ingestion", lambda *a, **k: syncs.append("hockey"))
+    monkeypatch.setattr(
+        football_service, "run_football_ingestion", lambda *a, **k: syncs.append("football")
+    )
+    monkeypatch.setattr(
+        hockey_service, "run_hockey_ingestion", lambda *a, **k: syncs.append("hockey")
+    )
     _star(("football", "KC"), ("hockey", "COL"))
     artifacts = world / "artifacts" / "football" / "latest"
     parked = artifacts.with_name("latest_parked")
@@ -562,7 +570,7 @@ def test_today_warns_visibly_when_live_sync_fails_even_with_no_games(
     def boom(*_: Any, **__: Any) -> None:
         raise ConnectionError("network down")
 
-    monkeypatch.setattr(cli, "_run_hockey_ingestion", boom)
+    monkeypatch.setattr(hockey_service, "run_hockey_ingestion", boom)
     _star(("hockey", "COL"))
     _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
     out = _invoke("predict", "--starred", "--today")  # no --show-warnings needed

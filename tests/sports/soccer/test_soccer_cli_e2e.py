@@ -11,7 +11,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-import sports_ml.cli as cli
+import sports_ml.cli.context as cli_context
 from sports_ml.cli import app
 
 runner = CliRunner()
@@ -250,7 +250,7 @@ def _write_offline_soccer_fixtures(raw_dir: Path) -> None:
 
 def test_soccer_cli_end_to_end_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run ingest -> features -> train -> backtest -> predict -> score-predictions for soccer."""
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     _write_offline_soccer_fixtures(tmp_path / "data" / "raw")
 

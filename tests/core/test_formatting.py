@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from sports_ml.cli_formatting import format_outcome_probabilities
+from sports_ml.core.formatting import format_outcome_probabilities
 
 
 @pytest.mark.parametrize(

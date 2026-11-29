@@ -1,0 +1,235 @@
+"""CLI wiring through the plugin registry: a fake sport works with zero CLI edits."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+from typer.testing import CliRunner
+
+from sports_ml.cli import app
+from sports_ml.config import Settings
+from sports_ml.core.errors import UserInputError
+from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.orchestration.refresh import (
+    IngestionReport,
+    InsufficientTrainingDataError,
+    TrainingSummary,
+)
+from sports_ml.sports.plugin import IngestRequest, PredictRequest
+from sports_ml.sports.registry import available_sports, register_plugin, unregister_plugin
+
+runner = CliRunner()
+
+
+class FakePlugin:
+    """Records every call; implements the full `SportPlugin` protocol."""
+
+    slug = "golf"
+    leagues: tuple[str, ...] = ("pga",)
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self.healthy = True
+        self.train_error: Exception | None = None
+        self._tmp = tmp_path
+
+    def normalize_league(self, league: str) -> str:
+        if league.lower() not in {"pga", "all"}:
+            raise UserInputError(f"Unsupported golf league '{league}'.")
+        return league.lower()
+
+    def ingest(self, settings: Settings, request: IngestRequest, console: Console) -> None:
+        self.calls.append(("ingest", request))
+        console.print("golf ingested")
+
+    def refresh_ingest(
+        self, settings: Settings, *, league: str, report: IngestionReport, console: Console
+    ) -> None:
+        self.calls.append(("refresh_ingest", league))
+        report.note("golf caught up")
+
+    def sync_current_season(self, settings: Settings, console: Console, *, debug: bool) -> None:
+        self.calls.append(("sync", debug))
+
+    def build_features(self, settings: Settings, *, league: str, console: Console) -> None:
+        self.calls.append(("features", league))
+
+    def backtest(
+        self, settings: Settings, *, league: str, stage: str, n_splits: int, console: Console
+    ) -> None:
+        self.calls.append(("backtest", (league, stage, n_splits)))
+
+    def train(
+        self,
+        settings: Settings,
+        *,
+        version: str,
+        include_stage2: bool,
+        league: str,
+        console: Console,
+        require_stage2: bool = False,
+        auto_ingest: bool = True,
+    ) -> TrainingSummary:
+        self.calls.append(("train", (version, include_stage2, require_stage2, auto_ingest)))
+        if self.train_error is not None:
+            raise self.train_error
+        return TrainingSummary(
+            bundle_dir=self._tmp / "golf",
+            version=version,
+            min_event_date="2024-01-01",
+            max_event_date="2025-01-01",
+            stage1_events=7,
+            stage2_rows=3,
+            stage2_trained=True,
+            message="golf trained",
+        )
+
+    def predict(self, settings: Settings, request: PredictRequest, console: Console) -> None:
+        self.calls.append(("predict", request))
+
+    def render_predictions(
+        self,
+        console: Console,
+        predictions: Sequence[Any],
+        *,
+        verbose: bool,
+        show_warnings: bool,
+        show_table: bool = True,
+    ) -> None:
+        self.calls.append(("render", len(predictions)))
+
+    def score(self, settings: Settings, console: Console) -> None:
+        self.calls.append(("score", None))
+
+    def check_sources(
+        self, settings: Settings, *, league: str, team: str
+    ) -> Sequence[DataSourceHealthResult]:
+        self.calls.append(("check", (league, team)))
+        return [
+            DataSourceHealthResult(
+                source="golf-feed",
+                endpoint="https://example.test",
+                healthy=self.healthy,
+                latency_ms=12.0,
+                details="ok",
+            )
+        ]
+
+
+@pytest.fixture
+def golf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakePlugin]:
+    monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
+    plugin = FakePlugin(tmp_path)
+    register_plugin(plugin)
+    try:
+        yield plugin
+    finally:
+        unregister_plugin("golf")
+
+
+def test_registered_plugin_is_discoverable(golf: FakePlugin) -> None:
+    assert available_sports()[-1] == "golf"
+    assert {"hockey", "soccer", "baseball", "football"} <= set(available_sports())
+
+
+def test_every_command_dispatches_to_the_fake_plugin(golf: FakePlugin) -> None:
+    invocations = [
+        ["ingest", "--sport", "golf", "--from-year", "2023", "--offline"],
+        ["features", "build", "--sport", "golf", "--league", "PGA"],
+        ["backtest", "--sport", "golf", "--stage", "ALL", "--splits", "4"],
+        ["train", "--sport", "golf", "--include-stage2", "--version", "v9"],
+        ["predict", "--sport", "golf", "--team", "TW", "--games", "2", "--date", "2025-04-10"],
+        ["score-predictions", "--sport", "golf"],
+        ["check-sources", "--sport", "golf", "--team", "XYZ"],
+    ]
+    for args in invocations:
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, (args, result.output)
+
+    by_name = {name: payload for name, payload in golf.calls}
+    assert by_name["ingest"].from_year == 2023 and by_name["ingest"].offline is True
+    assert by_name["features"] == "pga"
+    assert by_name["backtest"] == ("all", "all", 4)
+    assert by_name["train"] == ("v9", True, False, True)
+    request = by_name["predict"]
+    assert (request.team, request.n_games, str(request.game_date)) == ("TW", 2, "2025-04-10")
+    assert by_name["check"] == ("all", "XYZ")
+    assert [name for name, _ in golf.calls] == [
+        "ingest",
+        "features",
+        "backtest",
+        "train",
+        "predict",
+        "score",
+        "check",
+    ]
+
+
+def test_train_prints_summary_and_maps_insufficient_data_to_usage_error(
+    golf: FakePlugin,
+) -> None:
+    assert "golf trained" in runner.invoke(app, ["train", "--sport", "golf"]).output
+
+    golf.train_error = InsufficientTrainingDataError("not enough rounds")
+    result = runner.invoke(app, ["train", "--sport", "golf"])
+    assert result.exit_code == 2
+    assert "not enough rounds" in result.output
+
+
+def test_unknown_sport_and_unsupported_league_are_usage_errors(golf: FakePlugin) -> None:
+    for args in (
+        ["ingest", "--sport", "cricket"],
+        ["predict", "--sport", "cricket"],
+        ["features", "build", "--sport", "golf", "--league", "lpga"],
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 2, (args, result.output)
+    assert (
+        "Unsupported sport 'cricket'"
+        in runner.invoke(app, ["score-predictions", "--sport", "cricket"]).output
+    )
+    assert golf.calls == []
+
+
+def test_predict_option_conflicts_are_usage_errors(golf: FakePlugin) -> None:
+    for args in (
+        ["predict", "--sport", "golf", "--team", "A", "--matchup", "A@B"],
+        ["predict", "--sport", "golf", "--games", "2"],
+        ["predict", "--sport", "golf", "--date", "not-a-date"],
+        ["predict", "--today"],
+    ):
+        assert runner.invoke(app, args).exit_code == 2, args
+    assert golf.calls == []
+
+
+def test_check_sources_exits_nonzero_when_a_source_is_unhealthy(golf: FakePlugin) -> None:
+    golf.healthy = False
+    result = runner.invoke(app, ["check-sources", "--sport", "golf"])
+    assert result.exit_code == 1
+    assert "FAIL" in result.output
+
+
+def test_refresh_runs_the_fake_plugin_only_when_selected(golf: FakePlugin) -> None:
+    result = runner.invoke(
+        app, ["refresh", "--sport", "golf", "--league", "pga", "--version", "v2"]
+    )
+    assert result.exit_code == 0, result.output
+    assert golf.calls == [("refresh_ingest", "pga"), ("train", ("v2", True, True, False))]
+    assert "golf caught up" in result.output
+    assert "Refresh complete" in result.output
+
+
+def test_refresh_league_applies_only_to_plugins_that_offer_it(
+    golf: FakePlugin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sports_ml.cli.commands.refresh import resolve_refresh_targets
+
+    targets = resolve_refresh_targets(None, "pga")
+    assert targets["golf"] == "pga"
+    assert targets["hockey"] == "all" and targets["football"] == "all"
+    with pytest.raises(UserInputError):
+        resolve_refresh_targets(None, "kbo")

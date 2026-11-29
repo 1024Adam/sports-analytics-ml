@@ -962,6 +962,7 @@ def test_cli_football_check_sources_and_ingest(
 
     from sports_ml import cli
     from sports_ml.core.health import DataSourceHealthResult
+    from sports_ml.sports.football import service as football_service
 
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     runner = CliRunner()
@@ -977,7 +978,7 @@ def test_cli_football_check_sources_and_ingest(
             )
         ]
 
-    monkeypatch.setattr(cli, "check_football_data_sources", fake_health)
+    monkeypatch.setattr(football_service, "check_football_data_sources", fake_health)
     ok = runner.invoke(cli.app, ["check-sources", "--sport", "football", "--league", "nfl"])
     assert ok.exit_code == 0
     assert "FOOTBALL" in ok.output
@@ -998,7 +999,7 @@ def test_cli_football_check_sources_and_ingest(
         availability_rows = 9
         missing_assets = ("snap_counts",)
 
-    monkeypatch.setattr(cli, "_run_football_ingestion", lambda *a, **k: FakeReport())
+    monkeypatch.setattr(football_service, "run_football_ingestion", lambda *a, **k: FakeReport())
     done = runner.invoke(cli.app, ["ingest", "--sport", "football", "--from-year", "2023"])
     assert done.exit_code == 0
     assert "silver_games=12" in done.output.replace("\n", "")

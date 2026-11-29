@@ -6,11 +6,9 @@ import ast
 from collections.abc import Callable
 from pathlib import Path
 
-import pytest
-
 PACKAGE = "sports_ml"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / PACKAGE
-CLI_LAYER_MODULES = frozenset({"cli", "cli_formatting"})
+CLI_LAYER_MODULES = frozenset({"cli"})
 
 
 def _module_name(path: Path) -> str:
@@ -69,10 +67,6 @@ def test_core_never_imports_sports_or_cli() -> None:
     assert _violations("core", forbidden) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F8: football/reporting.py imports sports_ml.cli_formatting; fixed in refactor Phase 4",
-)
 def test_sports_never_import_cli_layer() -> None:
     def forbidden(_path: Path, name: str) -> bool:
         return any(_is_within(name, f"{PACKAGE}.{layer}") for layer in CLI_LAYER_MODULES)

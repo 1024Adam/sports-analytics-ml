@@ -10,7 +10,7 @@ from rich.console import Console
 from tests.sports.baseball.test_baseball_ingestion import _sample_mlb_boxscore_payload
 from typer.testing import CliRunner
 
-import sports_ml.cli as cli
+import sports_ml.cli.context as cli_context
 from sports_ml.cli import app
 from sports_ml.core.cache import write_cached_json
 
@@ -181,7 +181,7 @@ def test_baseball_cli_end_to_end_mlb_and_npb(
     monkeypatch: Any,
 ) -> None:
     """Run offline E2E CLI workflow: ingest -> features -> train -> backtest -> predict -> score."""
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     _seed_offline_baseball_raw_cache(tmp_path / "data" / "raw")
 

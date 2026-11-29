@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -48,7 +49,7 @@ def starred_add_command(
     label: Annotated[str | None, typer.Option("--label", help="Optional display label.")] = None,
 ) -> None:
     """Star a team (keyed by sport, league and team)."""
-    from sports_ml import cli
+    from sports_ml.cli import context
 
     path, config = _load_starred()
     try:
@@ -59,7 +60,7 @@ def starred_add_command(
     except StarredConfigError as exc:
         raise typer.BadParameter(str(exc)) from exc
     verb = "Starred" if added else "Already starred"
-    cli.console.print(f"{verb}: {entry.sport} / {entry.league} / {entry.team} ({full_name})")
+    context.console.print(f"{verb}: {entry.sport} / {entry.league} / {entry.team} ({full_name})")
 
 
 @starred_app.command("remove")
@@ -69,7 +70,7 @@ def starred_remove_command(
     league: Annotated[str | None, typer.Option("--league", help="League filter.")] = None,
 ) -> None:
     """Remove a starred team."""
-    from sports_ml import cli
+    from sports_ml.cli import context
 
     path, config = _load_starred()
     try:
@@ -77,22 +78,22 @@ def starred_remove_command(
     except StarredConfigError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if not removed:
-        cli.console.print(f"[yellow]Not starred:[/yellow] {sport} {team}")
+        context.console.print(f"[yellow]Not starred:[/yellow] {sport} {team}")
         raise typer.Exit(code=1)
     updated.save(path)
     for entry in removed:
-        cli.console.print(f"Removed: {entry.sport} / {entry.league} / {entry.team}")
+        context.console.print(f"Removed: {entry.sport} / {entry.league} / {entry.team}")
 
 
 @starred_app.command("list")
 def starred_list_command() -> None:
     """List starred teams."""
-    from sports_ml import cli
+    from sports_ml.cli import context
     from sports_ml.cli.starred_adapters import EMPTY_HINT
 
     path, config = _load_starred()
     if not config.teams:
-        cli.console.print(EMPTY_HINT)
+        context.console.print(EMPTY_HINT)
         return
     table = Table(title=f"Starred Teams ({path})")
     for col in ("Sport", "League", "Team", "Name", "Label"):
@@ -105,7 +106,7 @@ def starred_list_command() -> None:
             resolve_team(t.sport, t.team, t.league).full_name,
             t.label or "",
         )
-    cli.console.print(table)
+    context.console.print(table)
 
 
 def run_starred_predict(
@@ -118,54 +119,28 @@ def run_starred_predict(
     debug: bool = False,
     today: bool = False,
 ) -> None:
-    # Resolved through the `cli` module at call time so per-sport helpers stay patchable there.
-    from sports_ml import cli
+    from sports_ml.cli import context
     from sports_ml.cli.starred_adapters import run_starred_command, run_starred_today_command
+    from sports_ml.sports.registry import available_sports, get_plugin
 
-    console = cli.console
+    console = context.console
     settings = get_settings()
     _path, config = _load_starred()
 
-    def sync_hockey() -> None:
-        cli._run_hockey_ingestion(settings, current_season=True, offline=False, team=None)
-
-    def sync_soccer() -> None:
-        cli._run_soccer_ingestion(settings, current_season=True, offline=False)
-
-    def sync_baseball() -> None:
-        cli._run_baseball_ingestion(settings, league="all", current_season=True, offline=False)
-
-    def sync_football() -> None:
-        cli._run_football_ingestion(
-            settings,
-            from_year=None,
-            current_season=True,
-            start_date=None,
-            end_date=None,
-            verbose=debug,
-        )
-
+    plugins = [get_plugin(slug) for slug in available_sports()]
     sync: dict[str, Callable[[], None]] = {
-        "hockey": sync_hockey,
-        "soccer": sync_soccer,
-        "baseball": sync_baseball,
-        "football": sync_football,
+        plugin.slug: partial(plugin.sync_current_season, settings, console, debug=debug)
+        for plugin in plugins
     }
-    from sports_ml.sports.football.reporting import render_football_predictions
-
     renderers: dict[str, Callable[[list[Any]], None]] = {
-        "hockey": lambda preds: cli._render_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
-        ),
-        "soccer": lambda preds: cli._render_soccer_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
-        ),
-        "baseball": lambda preds: cli._render_baseball_predictions(
-            preds, verbose=verbose, show_warnings=show_warnings, show_table=False
-        ),
-        "football": lambda preds: render_football_predictions(
-            console, preds, verbose=verbose, show_warnings=show_warnings, show_table=False
-        ),
+        plugin.slug: partial(
+            plugin.render_predictions,
+            console,
+            verbose=verbose,
+            show_warnings=show_warnings,
+            show_table=False,
+        )
+        for plugin in plugins
     }
     if today:
         code = run_starred_today_command(

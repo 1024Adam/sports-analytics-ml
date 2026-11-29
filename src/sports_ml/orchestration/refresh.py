@@ -1,6 +1,7 @@
 """Sport-agnostic orchestration for `sports-ml refresh` (ingest -> rebuild features -> retrain).
 
-The sport-specific ingestion and training callables live in the `cli` package; this module only
+The sport-specific ingestion and training callables live in each sport plugin
+(`sports/<sport>/service.py`); this module only
 owns the outcome contract: what counts as a required failure versus a warning, how a failure in
 one sport is isolated from the next, and how results are summarized.
 """
@@ -11,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-REFRESH_SPORTS: tuple[str, ...] = ("hockey", "soccer", "baseball", "football")
+from sports_ml.core.registry import ModelMetadata
 
 BACKFILL_HINT = (
     "Run an initial historical backfill first, e.g. "
@@ -89,6 +90,30 @@ class TrainingSummary:
     stage2_rows: int
     stage2_trained: bool
     message: str = ""
+
+
+def bundle_summary(
+    bundle_dir: Path,
+    version: str,
+    *,
+    stage2_rows: int,
+    stage2_trained: bool,
+    message: str,
+) -> TrainingSummary:
+    """Summarize a published model bundle from its `metadata.json`."""
+    metadata = ModelMetadata.model_validate_json(
+        (bundle_dir / "metadata.json").read_text(encoding="utf-8")
+    )
+    return TrainingSummary(
+        bundle_dir=bundle_dir,
+        version=version,
+        min_event_date=metadata.min_event_date,
+        max_event_date=metadata.max_event_date,
+        stage1_events=metadata.total_events,
+        stage2_rows=stage2_rows,
+        stage2_trained=stage2_trained,
+        message=message,
+    )
 
 
 @dataclass

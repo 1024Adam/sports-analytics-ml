@@ -1,0 +1,101 @@
+"""Football (NFL) `SportPlugin`; every method delegates to `sports.football.service`."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from rich.console import Console
+
+from sports_ml.config import Settings
+from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
+from sports_ml.sports.football import reporting, service
+from sports_ml.sports.plugin import IngestRequest, PredictRequest
+
+
+class FootballPlugin:
+    """NFL plugin: nflverse ingestion, Elo/market-aware Stage 1, QB-aware Stage 2."""
+
+    slug = "football"
+    leagues: tuple[str, ...] = ("nfl",)
+
+    def normalize_league(self, league: str) -> str:
+        return service.normalize_football_league(league)
+
+    def ingest(self, settings: Settings, request: IngestRequest, console: Console) -> None:
+        service.ingest_football(settings, request, console)
+
+    def refresh_ingest(
+        self, settings: Settings, *, league: str, report: IngestionReport, console: Console
+    ) -> None:
+        service.run_football_ingestion(
+            settings,
+            from_year=None,
+            current_season=True,
+            start_date=None,
+            end_date=None,
+            refresh=report,
+            console=console,
+        )
+
+    def sync_current_season(self, settings: Settings, console: Console, *, debug: bool) -> None:
+        service.sync_football_current_season(settings, console, debug=debug)
+
+    def build_features(self, settings: Settings, *, league: str, console: Console) -> None:
+        service.build_football_features(settings, console)
+
+    def backtest(
+        self, settings: Settings, *, league: str, stage: str, n_splits: int, console: Console
+    ) -> None:
+        service.backtest_football(settings, stage=stage, n_splits=n_splits, console=console)
+
+    def train(
+        self,
+        settings: Settings,
+        *,
+        version: str,
+        include_stage2: bool,
+        league: str,
+        console: Console,
+        require_stage2: bool = False,
+        auto_ingest: bool = True,
+    ) -> TrainingSummary:
+        return service.train_football(
+            settings,
+            version=version,
+            include_stage2=include_stage2,
+            console=console,
+            require_stage2=require_stage2,
+        )
+
+    def predict(self, settings: Settings, request: PredictRequest, console: Console) -> None:
+        service.predict_football(settings, request, console)
+
+    def render_predictions(
+        self,
+        console: Console,
+        predictions: Sequence[Any],
+        *,
+        verbose: bool,
+        show_warnings: bool,
+        show_table: bool = True,
+    ) -> None:
+        reporting.render_football_predictions(
+            console,
+            list(predictions),
+            verbose=verbose,
+            show_warnings=show_warnings,
+            show_table=show_table,
+        )
+
+    def score(self, settings: Settings, console: Console) -> None:
+        service.score_football(settings, console)
+
+    def check_sources(
+        self, settings: Settings, *, league: str, team: str
+    ) -> Sequence[DataSourceHealthResult]:
+        return service.check_football_sources(settings)
+
+
+PLUGIN = FootballPlugin()

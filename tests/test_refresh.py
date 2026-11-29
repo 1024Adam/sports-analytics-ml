@@ -13,17 +13,24 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from sports_ml import cli
+from sports_ml.cli import context as cli_context
 from sports_ml.config import get_settings
 from sports_ml.core.cache import write_cached_json
 from sports_ml.core.registry import ModelRegistry
-from sports_ml.refresh import (
+from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,
     TrainingSummary,
     run_refresh,
 )
+from sports_ml.sports import registry
+from sports_ml.sports.baseball import service as baseball_service
+from sports_ml.sports.football import service as football_service
 from sports_ml.sports.football.ingestion.ingestor import FootballIngestionReport
+from sports_ml.sports.hockey import service as hockey_service
 from sports_ml.sports.hockey.ingestion.odds import NHLOddsIngestor
+from sports_ml.sports.registry import get_plugin
+from sports_ml.sports.soccer import service as soccer_service
 from tests.sports.hockey.test_ingestion import _sample_boxscore_payload
 
 runner = CliRunner()
@@ -43,12 +50,38 @@ def _summary(sport: str, tmp_path: Path) -> TrainingSummary:
 
 @pytest.fixture(autouse=True)
 def _wide_console(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
 
 
+class _RecordingPlugin:
+    """Stands in for a built-in plugin's refresh seams and records every call."""
+
+    def __init__(self, real: Any, recorder: _Recorder) -> None:
+        self._real = real
+        self._rec = recorder
+        self.slug: str = real.slug
+        self.leagues: tuple[str, ...] = real.leagues
+
+    def normalize_league(self, league: str) -> str:
+        return str(self._real.normalize_league(league))
+
+    def refresh_ingest(
+        self, settings: Any, *, league: str, report: IngestionReport, **_: Any
+    ) -> None:
+        self._rec.ingested.append((self.slug, {"league": league, "current_season": True}))
+        if self.slug in self._rec.ingest_failures:
+            report.fail(self._rec.ingest_failures[self.slug])
+
+    def train(self, settings: Any, **kwargs: Any) -> TrainingSummary:
+        self._rec.trained.append((self.slug, kwargs))
+        if self.slug in self._rec.train_errors:
+            raise self._rec.train_errors[self.slug]
+        return _summary(self.slug, self._rec._tmp)
+
+
 class _Recorder:
-    """Patches ingestion and training seams in `cli` and records every call."""
+    """Swaps each built-in plugin's ingestion/training seams for recorders."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         self.ingested: list[tuple[str, dict[str, Any]]] = []
@@ -57,24 +90,8 @@ class _Recorder:
         self.train_errors: dict[str, Exception] = {}
         self._tmp = tmp_path
         for sport in ("hockey", "soccer", "baseball", "football"):
-            monkeypatch.setattr(cli, f"_run_{sport}_ingestion", self._ingest(sport))
-        monkeypatch.setattr(cli, "_train_sport", self._train)
-
-    def _ingest(self, sport: str) -> Any:
-        def run(*args: Any, **kwargs: Any) -> Any:
-            self.ingested.append((sport, kwargs))
-            report: IngestionReport = kwargs["refresh"]
-            if sport in self.ingest_failures:
-                report.fail(self.ingest_failures[sport])
-            return pl.DataFrame()
-
-        return run
-
-    def _train(self, slug: str, settings: Any, **kwargs: Any) -> TrainingSummary:
-        self.trained.append((slug, kwargs))
-        if slug in self.train_errors:
-            raise self.train_errors[slug]
-        return _summary(slug, self._tmp)
+            plugin = _RecordingPlugin(get_plugin(sport), self)
+            monkeypatch.setitem(registry._PLUGINS, sport, plugin)
 
 
 def test_refresh_all_sports_dispatch_and_request_both_stages(
@@ -264,10 +281,10 @@ class _OfflineOdds(NHLOddsIngestor):
 
 @pytest.fixture
 def hockey_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
-    monkeypatch.setattr(cli, "NHLWebAPIClient", _FakeNHL)
-    monkeypatch.setattr(cli, "MoneyPuckClient", _FailingMoneyPuck)
-    monkeypatch.setattr(cli, "NHLOddsIngestor", _OfflineOdds)
-    monkeypatch.setattr(cli, "derive_active_nhl_season", lambda *a, **k: ACTIVE)
+    monkeypatch.setattr(hockey_service, "NHLWebAPIClient", _FakeNHL)
+    monkeypatch.setattr(hockey_service, "MoneyPuckClient", _FailingMoneyPuck)
+    monkeypatch.setattr(hockey_service, "NHLOddsIngestor", _OfflineOdds)
+    monkeypatch.setattr(hockey_service, "derive_active_nhl_season", lambda *a, **k: ACTIVE)
     return get_settings(tmp_path)
 
 
@@ -285,7 +302,7 @@ def test_hockey_refresh_catches_up_long_gap_ignores_future_and_is_idempotent(
     _FakeNHL.reset(ids, future)
 
     report = IngestionReport("hockey")
-    cli._run_hockey_ingestion(hockey_env, current_season=True, refresh=report)
+    hockey_service.run_hockey_ingestion(hockey_env, current_season=True, refresh=report)
 
     assert report.complete, report.required_failures
     assert set(_FakeNHL.club_ttls) == {0.0}  # active-season schedules are force-revalidated
@@ -297,7 +314,7 @@ def test_hockey_refresh_catches_up_long_gap_ignores_future_and_is_idempotent(
 
     _FakeNHL.boxscore_calls = []
     second = IngestionReport("hockey")
-    cli._run_hockey_ingestion(hockey_env, current_season=True, refresh=second)
+    hockey_service.run_hockey_ingestion(hockey_env, current_season=True, refresh=second)
 
     assert second.complete
     assert _FakeNHL.boxscore_calls == []
@@ -312,7 +329,7 @@ def test_hockey_refresh_detects_missing_earlier_game_despite_newer_completed(
     _FakeNHL.fail_boxscores = {2024020002}
 
     broken = IngestionReport("hockey")
-    cli._run_hockey_ingestion(hockey_env, current_season=True, refresh=broken)
+    hockey_service.run_hockey_ingestion(hockey_env, current_season=True, refresh=broken)
 
     assert not broken.complete
     assert any("2024020002" in f for f in broken.required_failures)
@@ -322,7 +339,7 @@ def test_hockey_refresh_detects_missing_earlier_game_despite_newer_completed(
     _FakeNHL.fail_boxscores = set()
     _FakeNHL.boxscore_calls = []
     healed = IngestionReport("hockey")
-    cli._run_hockey_ingestion(hockey_env, current_season=True, refresh=healed)
+    hockey_service.run_hockey_ingestion(hockey_env, current_season=True, refresh=healed)
 
     assert healed.complete, healed.required_failures
     assert _FakeNHL.boxscore_calls == [2024020002]
@@ -334,7 +351,7 @@ def test_hockey_refresh_club_schedule_failure_is_required(hockey_env: Any) -> No
     _FakeNHL.fail_clubs = {"BOS"}
 
     report = IngestionReport("hockey")
-    cli._run_hockey_ingestion(hockey_env, current_season=True, refresh=report)
+    hockey_service.run_hockey_ingestion(hockey_env, current_season=True, refresh=report)
 
     assert not report.complete
     assert any("BOS" in f and "ConnectError" in f for f in report.required_failures)
@@ -355,7 +372,7 @@ def test_legacy_hockey_ingestion_still_propagates_boxscore_errors(
     )
 
     with pytest.raises(httpx.ReadTimeout):
-        cli._run_hockey_ingestion(hockey_env, seasons=str(ACTIVE), max_boxscores=5)
+        hockey_service.run_hockey_ingestion(hockey_env, seasons=str(ACTIVE), max_boxscores=5)
 
 
 # --------------------------------------------------------------------------- soccer / baseball
@@ -415,16 +432,16 @@ def soccer_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     for fake in (_SoccerFD, _SoccerUS, _SoccerFPL):
         fake.error = None
     _SoccerFPL.ttls = []
-    monkeypatch.setattr(cli, "FootballDataClient", _SoccerFD)
-    monkeypatch.setattr(cli, "UnderstatClient", _SoccerUS)
-    monkeypatch.setattr(cli, "FPLAPIClient", _SoccerFPL)
+    monkeypatch.setattr(soccer_service, "FootballDataClient", _SoccerFD)
+    monkeypatch.setattr(soccer_service, "UnderstatClient", _SoccerUS)
+    monkeypatch.setattr(soccer_service, "FPLAPIClient", _SoccerFPL)
     return get_settings(tmp_path)
 
 
 def test_soccer_refresh_revalidates_active_season_feeds_and_ignores_dates(soccer_env: Any) -> None:
     report = IngestionReport("soccer")
 
-    cli._run_soccer_ingestion(soccer_env, current_season=True, refresh=report)
+    soccer_service.run_soccer_ingestion(soccer_env, current_season=True, refresh=report)
 
     assert report.complete and not report.warnings
     assert _SoccerFPL.ttls == [0.0, 0.0]
@@ -433,24 +450,24 @@ def test_soccer_refresh_revalidates_active_season_feeds_and_ignores_dates(soccer
 def test_soccer_required_feed_failure_vs_optional_and_unpublished(soccer_env: Any) -> None:
     _SoccerUS.error = httpx.ConnectError("understat down")
     optional = IngestionReport("soccer")
-    cli._run_soccer_ingestion(soccer_env, current_season=True, refresh=optional)
+    soccer_service.run_soccer_ingestion(soccer_env, current_season=True, refresh=optional)
     assert optional.complete and any("Understat" in w for w in optional.warnings)
 
     _SoccerUS.error = None
     _SoccerFD.error = _http_error(404)
     unpublished = IngestionReport("soccer")
-    cli._run_soccer_ingestion(soccer_env, current_season=True, refresh=unpublished)
+    soccer_service.run_soccer_ingestion(soccer_env, current_season=True, refresh=unpublished)
     assert unpublished.complete and any("not published" in w for w in unpublished.warnings)
 
     _SoccerFD.error = _http_error(503)
     required = IngestionReport("soccer")
-    cli._run_soccer_ingestion(soccer_env, current_season=True, refresh=required)
+    soccer_service.run_soccer_ingestion(soccer_env, current_season=True, refresh=required)
     assert not required.complete and "Football-Data" in required.required_failures[0]
 
     _SoccerFD.error = None
     _SoccerFPL.error = httpx.ConnectError("fpl down")
     fpl = IngestionReport("soccer")
-    cli._run_soccer_ingestion(soccer_env, current_season=True, refresh=fpl)
+    soccer_service.run_soccer_ingestion(soccer_env, current_season=True, refresh=fpl)
     assert not fpl.complete and "FPL" in fpl.required_failures[0]
 
 
@@ -488,19 +505,23 @@ def baseball_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     _BaseballMLB.error = _BaseballNPB.error = None
     _BaseballMLB.calls = _BaseballNPB.calls = 0
     _BaseballNPB.scrape_errors = []
-    monkeypatch.setattr(cli, "MLBStatsAPIClient", _BaseballMLB)
-    monkeypatch.setattr(cli, "NPBClient", _BaseballNPB)
+    monkeypatch.setattr(baseball_service, "MLBStatsAPIClient", _BaseballMLB)
+    monkeypatch.setattr(baseball_service, "NPBClient", _BaseballNPB)
     return get_settings(tmp_path)
 
 
 def test_baseball_leagues_are_refreshed_and_failed_independently(baseball_env: Any) -> None:
     ok = IngestionReport("baseball")
-    cli._run_baseball_ingestion(baseball_env, league="all", current_season=True, refresh=ok)
+    baseball_service.run_baseball_ingestion(
+        baseball_env, league="all", current_season=True, refresh=ok
+    )
     assert ok.complete and (_BaseballMLB.calls, _BaseballNPB.calls) == (1, 1)
 
     _BaseballNPB.scrape_errors = ["https://npb.jp/bis/eng/2026/calendar/index_05.html -> HTTP 500"]
     partial = IngestionReport("baseball")
-    cli._run_baseball_ingestion(baseball_env, league="all", current_season=True, refresh=partial)
+    baseball_service.run_baseball_ingestion(
+        baseball_env, league="all", current_season=True, refresh=partial
+    )
     assert not partial.complete
     assert "NPB" in partial.required_failures[0] and "incomplete" in partial.required_failures[0]
     assert not any("MLB" in f for f in partial.required_failures)
@@ -508,7 +529,9 @@ def test_baseball_leagues_are_refreshed_and_failed_independently(baseball_env: A
     _BaseballNPB.scrape_errors = []
     _BaseballMLB.error = httpx.ConnectError("mlb down")
     mlb = IngestionReport("baseball")
-    cli._run_baseball_ingestion(baseball_env, league="all", current_season=True, refresh=mlb)
+    baseball_service.run_baseball_ingestion(
+        baseball_env, league="all", current_season=True, refresh=mlb
+    )
     assert not mlb.complete and "MLB" in mlb.required_failures[0]
     assert not any("NPB" in f for f in mlb.required_failures)
 
@@ -516,7 +539,9 @@ def test_baseball_leagues_are_refreshed_and_failed_independently(baseball_env: A
 def test_baseball_single_league_does_not_touch_the_other_source(baseball_env: Any) -> None:
     report = IngestionReport("baseball")
 
-    cli._run_baseball_ingestion(baseball_env, league="mlb", current_season=True, refresh=report)
+    baseball_service.run_baseball_ingestion(
+        baseball_env, league="mlb", current_season=True, refresh=report
+    )
 
     assert _BaseballMLB.calls == 1 and _BaseballNPB.calls == 0
 
@@ -572,17 +597,17 @@ class _FBOdds:
 def football_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     _FBClient.stale = []
     _FBReconciler.completed = 5
-    monkeypatch.setattr(cli, "NflverseClient", _FBClient)
-    monkeypatch.setattr(cli, "NflverseIngestor", _FBIngestor)
-    monkeypatch.setattr(cli, "FootballSilverReconciler", _FBReconciler)
-    monkeypatch.setattr(cli, "FootballOddsIngestor", _FBOdds)
-    monkeypatch.setattr(cli, "_sync_football_forecasts", lambda *a, **k: None)
+    monkeypatch.setattr(football_service, "NflverseClient", _FBClient)
+    monkeypatch.setattr(football_service, "NflverseIngestor", _FBIngestor)
+    monkeypatch.setattr(football_service, "FootballSilverReconciler", _FBReconciler)
+    monkeypatch.setattr(football_service, "FootballOddsIngestor", _FBOdds)
+    monkeypatch.setattr(football_service, "_sync_football_forecasts", lambda *a, **k: None)
     return get_settings(tmp_path)
 
 
 def _football_refresh(settings: Any) -> IngestionReport:
     report = IngestionReport("football")
-    cli._run_football_ingestion(
+    football_service.run_football_ingestion(
         settings,
         from_year=None,
         current_season=True,
@@ -679,14 +704,19 @@ def _hockey_gold(with_players: bool) -> tuple[pl.DataFrame, ...]:
     return s1, s2, pl.DataFrame(), pl.DataFrame()
 
 
+def _train_sport(slug: str, settings: Any, **kwargs: Any) -> TrainingSummary:
+    """Train through the registered plugin (the seam `sports-ml train/refresh` use)."""
+    return get_plugin(slug).train(settings, league="all", console=Console(width=300), **kwargs)
+
+
 @pytest.fixture
 def hockey_training(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     _S1.fit_seasons = []
     _S2.fitted = False
-    monkeypatch.setattr(cli, "Stage1GameOutcomeModel", _S1)
-    monkeypatch.setattr(cli, "Stage2PlayerProjectionModel", _S2)
+    monkeypatch.setattr(hockey_service, "Stage1GameOutcomeModel", _S1)
+    monkeypatch.setattr(hockey_service, "Stage2PlayerProjectionModel", _S2)
     monkeypatch.setattr(
-        cli,
+        hockey_service,
         "build_stage2_player_features",
         lambda *a, **k: pl.DataFrame({"f": [1.0, 2.0]}),
     )
@@ -700,9 +730,11 @@ def hockey_training(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
 def test_refresh_training_uses_all_history_and_publishes_both_stages(
     hockey_training: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "build_and_persist_gold_features", lambda s: _hockey_gold(True))
+    monkeypatch.setattr(
+        hockey_service, "build_and_persist_gold_features", lambda s: _hockey_gold(True)
+    )
 
-    summary = cli._train_sport(
+    summary = _train_sport(
         "hockey",
         hockey_training,
         version="v1",
@@ -721,15 +753,19 @@ def test_refresh_training_uses_all_history_and_publishes_both_stages(
 def test_missing_stage2_inputs_fail_without_replacing_latest(
     hockey_training: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "build_and_persist_gold_features", lambda s: _hockey_gold(True))
+    monkeypatch.setattr(
+        hockey_service, "build_and_persist_gold_features", lambda s: _hockey_gold(True)
+    )
     kwargs: dict[str, Any] = {"version": "v1", "include_stage2": True, "auto_ingest": False}
-    cli._train_sport("hockey", hockey_training, require_stage2=True, **kwargs)
+    _train_sport("hockey", hockey_training, require_stage2=True, **kwargs)
     latest = hockey_training.paths.artifacts_dir / "hockey" / "latest"
     before = (latest / "metadata.json").read_text()
 
-    monkeypatch.setattr(cli, "build_and_persist_gold_features", lambda s: _hockey_gold(False))
+    monkeypatch.setattr(
+        hockey_service, "build_and_persist_gold_features", lambda s: _hockey_gold(False)
+    )
     with pytest.raises(InsufficientTrainingDataError, match="Stage 2"):
-        cli._train_sport("hockey", hockey_training, require_stage2=True, **kwargs)
+        _train_sport("hockey", hockey_training, require_stage2=True, **kwargs)
 
     assert (latest / "metadata.json").read_text() == before
     assert ModelRegistry.load_bundle(latest).stage2_model is not None
@@ -738,14 +774,16 @@ def test_missing_stage2_inputs_fail_without_replacing_latest(
 def test_stage2_training_failure_leaves_previous_latest_intact(
     hockey_training: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "build_and_persist_gold_features", lambda s: _hockey_gold(True))
+    monkeypatch.setattr(
+        hockey_service, "build_and_persist_gold_features", lambda s: _hockey_gold(True)
+    )
     kwargs: dict[str, Any] = {
         "version": "v1",
         "include_stage2": True,
         "require_stage2": True,
         "auto_ingest": False,
     }
-    cli._train_sport("hockey", hockey_training, **kwargs)
+    _train_sport("hockey", hockey_training, **kwargs)
     latest = hockey_training.paths.artifacts_dir / "hockey" / "latest"
     before = (latest / "metadata.json").read_text()
 
@@ -754,7 +792,7 @@ def test_stage2_training_failure_leaves_previous_latest_intact(
 
     monkeypatch.setattr(_S2, "fit", boom)
     with pytest.raises(RuntimeError, match="diverged"):
-        cli._train_sport("hockey", hockey_training, **kwargs)
+        _train_sport("hockey", hockey_training, **kwargs)
 
     assert (latest / "metadata.json").read_text() == before
 
@@ -765,14 +803,14 @@ def test_no_history_gives_backfill_guidance_without_arbitrary_auto_ingest(
     def no_silver(settings: Any) -> None:
         raise FileNotFoundError("Silver tables not found")
 
-    monkeypatch.setattr(cli, "build_and_persist_gold_features", no_silver)
+    monkeypatch.setattr(hockey_service, "build_and_persist_gold_features", no_silver)
     ingested: list[Any] = []
-    monkeypatch.setattr(cli, "_run_hockey_ingestion", lambda *a, **k: ingested.append(k))
+    monkeypatch.setattr(hockey_service, "run_hockey_ingestion", lambda *a, **k: ingested.append(k))
 
     (result,) = run_refresh(
         ["hockey"],
         lambda s, r: None,
-        lambda s: cli._train_sport(
+        lambda s: _train_sport(
             s,
             hockey_training,
             version="v1",
@@ -790,7 +828,9 @@ def test_no_history_gives_backfill_guidance_without_arbitrary_auto_ingest(
 def test_legacy_train_command_keeps_stage1_only_default_and_errors(
     hockey_training: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "build_and_persist_gold_features", lambda s: _hockey_gold(True))
+    monkeypatch.setattr(
+        hockey_service, "build_and_persist_gold_features", lambda s: _hockey_gold(True)
+    )
 
     ok = runner.invoke(cli.app, ["train", "--sport", "hockey"])
     assert ok.exit_code == 0, ok.output
@@ -801,7 +841,9 @@ def test_legacy_train_command_keeps_stage1_only_default_and_errors(
         schema_overrides={"home_win": pl.Int64},
     )
     monkeypatch.setattr(
-        cli, "build_and_persist_gold_features", lambda s: (empty, pl.DataFrame(), None, None)
+        hockey_service,
+        "build_and_persist_gold_features",
+        lambda s: (empty, pl.DataFrame(), None, None),
     )
     bad = runner.invoke(cli.app, ["train", "--sport", "hockey"])
     assert bad.exit_code != 0 and "No completed FINAL games" in bad.output
@@ -871,7 +913,13 @@ def test_mlb_boxscore_download_fetches_only_missing_final_games_of_target_season
             return {}
 
     report = IngestionReport("baseball")
-    cli._download_mlb_boxscores(_Client(), games, box_dir, seasons={2026}, report=report)  # type: ignore[arg-type]
+    baseball_service._download_mlb_boxscores(
+        _Client(),  # type: ignore[arg-type]
+        games,
+        box_dir,
+        seasons={2026},
+        report=report,
+    )
 
     assert sorted(fetched) == [2, 3]  # not cached game 1, not FUT 4, not season 2025
     assert report.complete  # player logs are optional for Stage 1, so failures only warn

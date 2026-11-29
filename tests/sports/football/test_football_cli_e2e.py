@@ -10,6 +10,7 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from sports_ml import cli
+from sports_ml.cli import context as cli_context
 from sports_ml.config import get_settings
 from sports_ml.sports.football.ingestion import (
     FootballSilverReconciler,
@@ -30,7 +31,7 @@ def _invoke(*args: str) -> str:
 
 @pytest.fixture
 def football_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     write_synthetic_silver(tmp_path, build_synthetic_silver(future_weeks=1))
     return tmp_path
@@ -103,7 +104,7 @@ def test_football_cli_validation_errors(football_root: Path) -> None:
 def test_football_cli_offline_ingest_uses_cache_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "console", Console(width=300))
+    monkeypatch.setattr(cli_context, "console", Console(width=300))
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))
     settings = get_settings(root_dir=tmp_path)
     settings.paths.ensure_dirs(sport="football")
