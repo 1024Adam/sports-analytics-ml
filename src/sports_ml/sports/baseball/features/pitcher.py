@@ -13,8 +13,8 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.core.shrinkage import bayesian_shrinkage, shrink_scalar
-from sports_ml.core.temporal import (
+from sports_ml.core.features.shrinkage import bayesian_shrinkage, shrink_scalar
+from sports_ml.core.features.temporal import (
     pregame_ewma,
     pregame_exposure_rate,
     pregame_rolling_mean,

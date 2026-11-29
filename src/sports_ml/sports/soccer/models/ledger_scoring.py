@@ -6,11 +6,11 @@ import numpy as np
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.evaluation import (
+from sports_ml.core.modeling.evaluation import (
     MulticlassBenchmarkReport,
     compare_multiclass_against_baselines,
 )
-from sports_ml.core.predictor import coalesce_right_columns
+from sports_ml.core.modeling.predictor import coalesce_right_columns
 
 
 def score_soccer_prediction_ledger(settings: Settings) -> MulticlassBenchmarkReport:

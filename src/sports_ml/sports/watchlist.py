@@ -1,7 +1,7 @@
 """Watchlist composition over the plugin registry (`sports/watchlist.py`).
 
 Per-sport logic lives in `sports/<sport>/watchlist.py`; this module only wires every registered
-plugin's team resolver and predictor adapter into `core.watchlist`.
+plugin's team resolver and predictor adapter into `core.watchlist.watchlist`.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 
 from sports_ml.config import Settings
-from sports_ml.core.watchlist import WatchlistSportAdapter, register_team_resolver
+from sports_ml.core.watchlist.watchlist import WatchlistSportAdapter, register_team_resolver
 from sports_ml.sports.registry import available_sports, get_plugin
 
 

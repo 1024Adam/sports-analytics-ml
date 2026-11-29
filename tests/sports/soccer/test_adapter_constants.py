@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 from sports_ml.core.contracts import SportAdapter
-from sports_ml.core.temporal import pregame_exposure_rate, sort_events_chronologically
+from sports_ml.core.features.temporal import pregame_exposure_rate, sort_events_chronologically
 from sports_ml.sports.soccer import (
     EPL_CLUBS,
     SoccerAdapter,

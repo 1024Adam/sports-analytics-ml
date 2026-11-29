@@ -18,9 +18,13 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
 from sports_ml.config import Settings
-from sports_ml.core.cache import resolve_cache_read_path
-from sports_ml.core.predictor import ScheduleMatchupPredictor, ScheduleSpec, append_ledger_row
-from sports_ml.core.registry import ModelMetadata, ModelRegistry
+from sports_ml.core.data.cache import resolve_cache_read_path
+from sports_ml.core.modeling.predictor import (
+    ScheduleMatchupPredictor,
+    ScheduleSpec,
+    append_ledger_row,
+)
+from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.soccer.constants import normalize_soccer_club
 from sports_ml.sports.soccer.ingestion.fpl_api import (
     FPLAPIClient,

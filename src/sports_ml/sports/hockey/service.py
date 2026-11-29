@@ -16,16 +16,16 @@ import polars as pl
 from rich.console import Console
 
 from sports_ml.config import RANDOM_SEED, Settings
-from sports_ml.core.cache import (
+from sports_ml.core.data.cache import (
     cache_stem,
     list_cached_files,
     read_cached_bytes,
     resolve_cache_read_path,
 )
-from sports_ml.core.evaluation import BenchmarkComparisonReport, evaluate_probabilities
-from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.registry import ModelRegistry
-from sports_ml.core.seasons import expand_target_seasons
+from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.features.seasons import expand_target_seasons
+from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, evaluate_probabilities
+from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,

@@ -13,8 +13,8 @@ from sports_ml.core.contracts import (
     StarterModifierHook,
     VenueModifierHook,
 )
-from sports_ml.core.ratings import PairwiseEloEngine
-from sports_ml.core.temporal import pregame_exposure_rate
+from sports_ml.core.features.ratings import PairwiseEloEngine
+from sports_ml.core.features.temporal import pregame_exposure_rate
 from sports_ml.sports.baseball import (
     ALL_BASEBALL_CLUBS,
     BASEBALL_BALLPARKS,

@@ -292,7 +292,7 @@ def test_strict_temporal_anti_leakage_on_soccer_shot_micro_features() -> None:
 
 def test_soccer_shot_ingestor_and_silver_reconciler_persistence(tmp_path: Path) -> None:
     """Verify SoccerShotEventsIngestor and SoccerSilverReconciler persist shot micro logs."""
-    from sports_ml.core.cache import write_cached_json
+    from sports_ml.core.data.cache import write_cached_json
 
     us_dir = tmp_path / "raw" / "understat"
     silver_dir = tmp_path / "silver" / "soccer"

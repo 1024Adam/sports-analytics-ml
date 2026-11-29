@@ -11,8 +11,8 @@ from tests.sports.baseball.test_stage1_model import (
     _generate_synthetic_directional_baseball_features,
 )
 
-from sports_ml.core.cache import write_gzip_bytes
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.data.cache import write_gzip_bytes
+from sports_ml.core.market.market import is_forbidden_market_column
 from sports_ml.sports.baseball.features import (
     STAGE1_FEATURE_COLUMNS,
     STAGE2_BATTER_FEATURE_COLUMNS,

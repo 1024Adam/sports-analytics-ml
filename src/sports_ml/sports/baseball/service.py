@@ -10,13 +10,13 @@ import polars as pl
 from rich.console import Console
 
 from sports_ml.config import RANDOM_SEED, Settings
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
-from sports_ml.core.evaluation import (
+from sports_ml.core.modeling.evaluation import (
     evaluate_multiclass_probabilities,
     evaluate_probabilities,
 )
-from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.registry import ModelRegistry
+from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,

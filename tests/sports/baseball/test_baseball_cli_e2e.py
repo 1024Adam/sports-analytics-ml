@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 import sports_ml.cli.context as cli_context
 from sports_ml.cli import app
-from sports_ml.core.cache import write_cached_json
+from sports_ml.core.data.cache import write_cached_json
 
 runner = CliRunner()
 

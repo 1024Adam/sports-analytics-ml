@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.ratings import compute_elo_1x2_probabilities
+from sports_ml.core.features.ratings import compute_elo_1x2_probabilities
 from sports_ml.sports.soccer.models.stage1_match import (
     Stage1SoccerMatchModel,
     compute_dixon_coles_1x2_probabilities,

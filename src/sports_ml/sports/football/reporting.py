@@ -7,7 +7,7 @@ from rich.console import Console
 from rich.table import Table
 
 from sports_ml.core.formatting import format_outcome_probabilities
-from sports_ml.core.market import LineBettingReport
+from sports_ml.core.market.market import LineBettingReport
 from sports_ml.sports.football.models.market_eval import FootballMarketEvaluation
 from sports_ml.sports.football.models.predictor import (
     FootballLedgerScore,

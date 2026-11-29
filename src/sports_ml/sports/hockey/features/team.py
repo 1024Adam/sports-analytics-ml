@@ -11,10 +11,10 @@ from typing import Final
 
 import polars as pl
 
-from sports_ml.core.ratings import PairwiseEloEngine
-from sports_ml.core.schedule import compute_schedule_features
-from sports_ml.core.shrinkage import bayesian_shrinkage
-from sports_ml.core.temporal import sort_events_chronologically
+from sports_ml.core.features.ratings import PairwiseEloEngine
+from sports_ml.core.features.schedule import compute_schedule_features
+from sports_ml.core.features.shrinkage import bayesian_shrinkage
+from sports_ml.core.features.temporal import sort_events_chronologically
 from sports_ml.sports.hockey.features.goalie import (
     PRIOR_GOALIE_SAVE_PCT,
     PRIOR_GOALIE_GSAx_PER_60,

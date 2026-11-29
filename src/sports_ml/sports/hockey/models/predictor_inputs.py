@@ -9,11 +9,11 @@ import numpy as np
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.cache import read_cached_json
-from sports_ml.core.evaluation import BenchmarkComparisonReport, compare_against_baselines
-from sports_ml.core.predictor import append_ledger_row, coalesce_right_columns
-from sports_ml.core.ratings import compute_elo_win_probability
-from sports_ml.core.registry import ModelMetadata
+from sports_ml.core.data.cache import read_cached_json
+from sports_ml.core.features.ratings import compute_elo_win_probability
+from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, compare_against_baselines
+from sports_ml.core.modeling.predictor import append_ledger_row, coalesce_right_columns
+from sports_ml.core.modeling.registry import ModelMetadata
 from sports_ml.sports.hockey.features.goalie import GOALIE_SHRINKAGE_K
 from sports_ml.sports.hockey.features.team import TEAM_SHRINKAGE_K
 from sports_ml.sports.hockey.ingestion.lineups import fetch_dailyfaceoff_starting_goalies

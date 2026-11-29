@@ -17,8 +17,8 @@ import httpx
 import polars as pl
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from sports_ml.core.cache import read_cached_json, write_cached_json
-from sports_ml.core.market import american_to_decimal, devig_probabilities
+from sports_ml.core.data.cache import read_cached_json, write_cached_json
+from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.hockey.constants import (
     SILVER_GAMES_SCHEMA,
     get_arena_metadata,

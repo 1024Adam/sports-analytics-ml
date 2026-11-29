@@ -13,7 +13,7 @@ from typing import Literal
 
 import httpx
 
-from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.sports.baseball.constants import SILVER_BASEBALL_GAMES_SCHEMA
 from sports_ml.sports.baseball.ingestion.mlb_api import (
     MLB_STATSAPI_BASE_URL,

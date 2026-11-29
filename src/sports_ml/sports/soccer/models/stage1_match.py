@@ -22,19 +22,19 @@ from lightgbm import LGBMClassifier, LGBMRegressor
 from numpy.typing import NDArray
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.calibration import (
+from sports_ml.core.features.ratings import compute_elo_1x2_probabilities
+from sports_ml.core.features.temporal import sort_events_chronologically
+from sports_ml.core.market.market import devig_probabilities, is_forbidden_market_column
+from sports_ml.core.modeling.calibration import (
     CalibrationMethod,
     MulticlassProbabilityCalibrator,
     normalize_multiclass_probabilities,
 )
-from sports_ml.core.evaluation import (
+from sports_ml.core.modeling.evaluation import (
     MulticlassBenchmarkReport,
     compare_multiclass_against_baselines,
 )
-from sports_ml.core.market import devig_probabilities, is_forbidden_market_column
-from sports_ml.core.ratings import compute_elo_1x2_probabilities
-from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import (
+from sports_ml.core.modeling.validation import (
     FoldBoundaryAudit,
     WalkForwardSplit,
     WalkForwardValidator,

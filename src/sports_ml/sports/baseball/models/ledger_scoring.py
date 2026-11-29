@@ -6,7 +6,7 @@ import numpy as np
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.evaluation import (
+from sports_ml.core.modeling.evaluation import (
     BenchmarkComparisonReport,
     MulticlassBenchmarkReport,
     compare_against_baselines,

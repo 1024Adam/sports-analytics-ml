@@ -9,7 +9,7 @@ disable-model-invocation: false
 # Leak-Free Feature & Temporal Audit Playbook
 
 ## When to Use
-- Whenever implementing or modifying `src/sports_ml/core/temporal.py`, `ratings.py`, `shrinkage.py`, `validation.py`, `calibration.py`, or any `src/sports_ml/sports/<sport>/features/` module.
+- Whenever implementing or modifying `src/sports_ml/core/features/temporal.py`, `core/features/ratings.py`, `core/features/shrinkage.py`, `core/modeling/validation.py`, `core/modeling/calibration.py`, or any `src/sports_ml/sports/<sport>/features/` module.
 - When invoked via `/leak-free-feature-audit` to verify that no post-event boxscore or future season information leaks into pre-event predictions.
 
 ---
@@ -36,7 +36,7 @@ Every feature and model step MUST pass all five checks:
    ```
 
 3. **Pre-Event Rating Extraction Before Post-Event Update**:
-   In `core/ratings.py`, for any event $e$ at time $T$:
+   In `core/features/ratings.py`, for any event $e$ at time $T$:
    - First, record `pre_event_rating_home` and `pre_event_rating_away` into the feature table.
    - Second, compute expected outcome $P(\text{Win})$.
    - Third, observe actual score $S$ and update ratings for time $> T$.
@@ -46,7 +46,7 @@ Every feature and model step MUST pass all five checks:
    - Shrinkage priors must use **prior completed season** baselines or expanding league averages strictly where `completed_time_utc < current_start_time_utc`.
 
 5. **Out-of-Fold Calibration & Walk-Forward Splitting**:
-   - Probability calibrators (`Platt` / `Isotonic`) and Stage 2 coherence reconcilers must never be fit on the same fold's training predictions where GBDT trees were fit, and never on test data. Use chronological validation splits (`core/validation.py`).
+   - Probability calibrators (`Platt` / `Isotonic`) and Stage 2 coherence reconcilers must never be fit on the same fold's training predictions where GBDT trees were fit, and never on test data. Use chronological validation splits (`core/modeling/validation.py`).
 
 ---
 
@@ -55,7 +55,7 @@ Every feature and model step MUST pass all five checks:
 1. **Scan for Raw Window Calls**:
    Search `src/sports_ml/` for `.rolling_`, `.ewm_`, `.cum_`, `.mean()`, `.sum()`, and `.join(`.
 2. **Verify Encapsulation**:
-   Confirm that all feature modules in `sports/<sport>/features/` call the guarded helpers in `core/temporal.py` (`pregame_rolling_mean`, `pregame_rolling_sum`, `pregame_ewma`, `pregame_exposure_rate`) rather than writing raw Polars window chains.
+   Confirm that all feature modules in `sports/<sport>/features/` call the guarded helpers in `core/features/temporal.py` (`pregame_rolling_mean`, `pregame_rolling_sum`, `pregame_ewma`, `pregame_exposure_rate`) rather than writing raw Polars window chains.
 3. **Run the Future-Mutation Property Test**:
    Ensure `pytest` includes and passes the canonical mutation test below for the target module.
 

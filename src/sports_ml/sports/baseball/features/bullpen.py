@@ -13,8 +13,8 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.core.shrinkage import shrink_scalar
-from sports_ml.core.temporal import sort_events_chronologically
+from sports_ml.core.features.shrinkage import shrink_scalar
+from sports_ml.core.features.temporal import sort_events_chronologically
 from sports_ml.sports.baseball.constants import (
     SHRINKAGE_K_TEAM_GAMES,
     LeagueSabermetricPriors,

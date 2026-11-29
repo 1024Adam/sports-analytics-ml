@@ -12,8 +12,8 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.core.frames import cast_to_schema as _cast_to_schema
-from sports_ml.core.frames import parse_utc_timestamp
+from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.frames import parse_utc_timestamp
 from sports_ml.sports.baseball.constants import (
     BASEBALL_BALLPARKS,
     MLB_SABERMETRIC_PRIORS,

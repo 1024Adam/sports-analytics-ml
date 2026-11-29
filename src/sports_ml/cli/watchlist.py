@@ -11,7 +11,7 @@ import typer
 from rich.table import Table
 
 from sports_ml.config import get_settings
-from sports_ml.core.watchlist import (
+from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
     WatchlistConfigError,
     resolve_team,

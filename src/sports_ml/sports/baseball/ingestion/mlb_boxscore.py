@@ -12,7 +12,7 @@ from typing import Any
 
 import polars as pl
 
-from sports_ml.core.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
 from sports_ml.sports.baseball.adapter import (
     outs_to_true_innings,
     parse_baseball_ip_to_outs,

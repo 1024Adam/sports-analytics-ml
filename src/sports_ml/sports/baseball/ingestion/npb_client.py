@@ -14,7 +14,7 @@ from typing import Any, Final
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from sports_ml.core.cache import read_cached_json, write_cached_json
+from sports_ml.core.data.cache import read_cached_json, write_cached_json
 from sports_ml.sports.baseball.ingestion.npb_boxscore import (
     parse_npb_boxscore_payload,
     parse_npb_roster_payload,

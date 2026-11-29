@@ -15,10 +15,14 @@ from lightgbm import LGBMClassifier, LGBMRegressor
 from numpy.typing import NDArray
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.calibration import CalibrationMethod, ProbabilityCalibrator, clip_probabilities
-from sports_ml.core.evaluation import BenchmarkComparisonReport, compare_against_baselines
-from sports_ml.core.market import is_forbidden_market_column
-from sports_ml.core.validation import (
+from sports_ml.core.market.market import is_forbidden_market_column
+from sports_ml.core.modeling.calibration import (
+    CalibrationMethod,
+    ProbabilityCalibrator,
+    clip_probabilities,
+)
+from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, compare_against_baselines
+from sports_ml.core.modeling.validation import (
     FoldBoundaryAudit,
     WalkForwardSplit,
     WalkForwardValidator,
@@ -551,7 +555,7 @@ def _resolve_market_inputs(
                 ]
             )
     elif {"market_home_decimal_odds", "market_away_decimal_odds"}.issubset(oof_df.columns):
-        from sports_ml.core.market import devig_probabilities
+        from sports_ml.core.market.market import devig_probabilities
 
         raw_odds = np.column_stack(
             [

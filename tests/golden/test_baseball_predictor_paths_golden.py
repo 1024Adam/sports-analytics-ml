@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 from sports_ml.config import get_settings
-from sports_ml.core.registry import ModelRegistry
+from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.sports.baseball.models import (
     BaseballMatchupPredictor,
     build_and_persist_baseball_gold_features,

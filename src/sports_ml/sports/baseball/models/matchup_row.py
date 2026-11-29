@@ -6,7 +6,7 @@ from datetime import date
 
 import polars as pl
 
-from sports_ml.core.ratings import (
+from sports_ml.core.features.ratings import (
     compute_elo_1x2_probabilities,
     compute_elo_win_probability,
 )

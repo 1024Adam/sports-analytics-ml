@@ -15,8 +15,12 @@ from pathlib import Path
 
 import polars as pl
 
-from sports_ml.core.predictor import BaseMatchupPredictor, append_ledger_row, split_away_home
-from sports_ml.core.registry import ModelRegistry
+from sports_ml.core.modeling.predictor import (
+    BaseMatchupPredictor,
+    append_ledger_row,
+    split_away_home,
+)
+from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.sports.baseball.constants import (
     BaseballLeague,
     normalize_baseball_team,

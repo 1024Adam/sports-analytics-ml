@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sports_ml.core.watchlist import (
+from sports_ml.core.watchlist.watchlist import (
     ArtifactsMissingError,
     GameSlot,
     LedgerSpec,
@@ -16,7 +16,7 @@ from sports_ml.core.watchlist import (
     WatchedTeam,
     WatchlistSportAdapter,
 )
-from sports_ml.core.watchlist_today import run_watchlist_today
+from sports_ml.core.watchlist.watchlist_today import run_watchlist_today
 from tests.golden.digest import digest
 
 LA = ZoneInfo("America/Los_Angeles")

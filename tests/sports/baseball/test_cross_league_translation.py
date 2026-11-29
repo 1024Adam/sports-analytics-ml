@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from sports_ml.core.shrinkage import shrink_scalar
+from sports_ml.core.features.shrinkage import shrink_scalar
 from sports_ml.sports.baseball.constants import (
     SHRINKAGE_K_BATTER_PA,
     SHRINKAGE_K_SP_BF,

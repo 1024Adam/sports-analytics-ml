@@ -1,5 +1,6 @@
-"""Shared-helper tests for `core/frames`, `core/http`, `core/odds`, `core/market` firewall and
-`core/temporal.pregame_share_expr` (consolidated from per-sport copies)."""
+"""Shared-helper tests for `core/data/frames`, `core/data/http`, `core/market/odds`,
+`core/market/market` firewall and
+`core/features/temporal.pregame_share_expr` (consolidated from per-sport copies)."""
 
 from __future__ import annotations
 
@@ -11,21 +12,21 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
-from sports_ml.core.frames import (
+from sports_ml.core.data.frames import (
     cast_to_schema,
     parse_utc_timestamp,
     safe_div,
     safe_ratio,
     to_utc,
 )
-from sports_ml.core.http import is_retryable
-from sports_ml.core.market import (
+from sports_ml.core.data.http import is_retryable
+from sports_ml.core.features.temporal import pregame_share_expr
+from sports_ml.core.market.market import (
     assert_zero_odds_contamination,
     filter_forbidden_market_columns,
     strip_market_columns_from_frame,
 )
-from sports_ml.core.odds import iter_event_markets, parse_commence_date
-from sports_ml.core.temporal import pregame_share_expr
+from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 
 
 def test_cast_to_schema_casts_fills_and_orders() -> None:

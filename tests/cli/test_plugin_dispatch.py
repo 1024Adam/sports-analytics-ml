@@ -14,9 +14,14 @@ from typer.testing import CliRunner
 
 from sports_ml.cli import app
 from sports_ml.config import Settings
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
-from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.watchlist import GameSlot, ResolvedTeam, TeamResolver, WatchlistSportAdapter
+from sports_ml.core.watchlist.watchlist import (
+    GameSlot,
+    ResolvedTeam,
+    TeamResolver,
+    WatchlistSportAdapter,
+)
 from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,
@@ -274,7 +279,7 @@ def test_refresh_league_applies_only_to_plugins_that_offer_it(
 def test_watched_teams_work_for_a_fake_plugin_without_cli_edits(
     golf: FakePlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sports_ml.core import watchlist as core_watchlist
+    from sports_ml.core.watchlist import watchlist as core_watchlist
 
     monkeypatch.setattr(core_watchlist, "_RESOLVERS", dict(core_watchlist._RESOLVERS))
     monkeypatch.setenv("SPORTS_ML_WATCHLIST_FILE", str(tmp_path / "watchlist.toml"))

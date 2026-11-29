@@ -21,7 +21,7 @@ from typing import Final
 
 import polars as pl
 
-from sports_ml.core.shrinkage import shrink_scalar
+from sports_ml.core.features.shrinkage import shrink_scalar
 from sports_ml.sports.football.adapter import gsis_id_to_int
 from sports_ml.sports.football.constants import normalize_football_team
 

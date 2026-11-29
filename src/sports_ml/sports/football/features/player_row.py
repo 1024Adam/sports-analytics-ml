@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sports_ml.core.shrinkage import shrink_scalar
+from sports_ml.core.features.shrinkage import shrink_scalar
 from sports_ml.sports.football.constants import POSITION_PRIORS, STAGE2_SHRINK_K, YPRR_PRIORS
 from sports_ml.sports.football.features.player_columns import STAGE2_TARGET_COLUMNS
 from sports_ml.sports.football.features.player_state import (

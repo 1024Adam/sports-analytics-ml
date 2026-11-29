@@ -10,8 +10,8 @@ import polars as pl
 import pytest
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.calibration import BinaryProbabilityCalibrator
-from sports_ml.core.registry import SchemaMismatchError
+from sports_ml.core.modeling.calibration import BinaryProbabilityCalibrator
+from sports_ml.core.modeling.registry import SchemaMismatchError
 from sports_ml.sports.football.constants import FOOTBALL_ELO_CONFIG
 from sports_ml.sports.football.features import (
     STAGE1_FEATURE_COLUMNS,
@@ -376,7 +376,7 @@ def test_binary_calibrator_platt_temperature_and_guards() -> None:
 def test_bundle_training_persists_fingerprinted_metadata(
     tmp_path: Path, gold: pl.DataFrame
 ) -> None:
-    from sports_ml.core.registry import ModelRegistry
+    from sports_ml.core.modeling.registry import ModelRegistry
 
     features = gold.filter(pl.col("season") <= 2016)
     result = train_football_stage1_bundle(features, tmp_path / "artifacts", model_version="v1")

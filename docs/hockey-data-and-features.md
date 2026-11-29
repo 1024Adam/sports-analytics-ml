@@ -23,7 +23,7 @@ The hockey plugin combines two complementary, publicly accessible data sources s
 To predict tonight's games using all games played in the current season up through yesterday, the ingestion layer distinguishes between **immutable historical data** and **mutable current-season-to-date data**:
 
 1. **Auto-Detection of Active Season**: Calling `sports-ml ingest --sport hockey --current-season` queries `GET /v1/schedule/now` (or derives the active NHL season ID from the current date, e.g., October 2026 $\rightarrow$ `20262027`).
-2. **Smart Delta & Compressed Raw-Cache Policy (`core/cache.py`)**:
+2. **Smart Delta & Compressed Raw-Cache Policy (`core/data/cache.py`)**:
    * **Compress-on-Ingest (`.csv.gz` & `.json.gz`)**: All raw HTTP CSV and JSON payloads under `data/raw/` are written as Gzip-compressed files (`.csv.gz` and `.json.gz`, with uncompressed `.meta.json` ETag/Last-Modified sidecars). Polars natively streams `.csv.gz` directly in Rust via `pl.read_csv()`, and all readers transparently fall back to legacy uncompressed `.csv` / `.json` files if present on disk.
    * **Completed Games (`gameState in {"FINAL", "OFF"}`)**: Once a game reaches `FINAL`/`OFF` and its boxscore is fetched, its raw JSON is cached permanently on disk (`data/raw/nhl_api/boxscores/{game_id}.json.gz`) and never re-downloaded.
    * **In-Progress / Upcoming Games (`gameState in {"FUT", "PRE", "LIVE"}`)**: Never cached permanently. When you run `--current-season` today, any game from earlier in the week that was previously `FUT` is re-queried; if it is now `FINAL`, its completed boxscore is ingested and appended to the Silver tables.
@@ -111,14 +111,14 @@ All Silver tables are stored as partitioned Parquet files under `data/silver/hoc
 
 ## 3. Strict Anti-Leakage & Temporal Firewall Contract
 
-Every feature transformation in `core/temporal.py` and `sports/<sport>/features/` MUST obey three sport-agnostic invariants designed to hold across **NHL**, **MLB** (including same-day doubleheaders), and **PGA** (multi-round tournaments):
+Every feature transformation in `core/features/temporal.py` and `sports/<sport>/features/` MUST obey three sport-agnostic invariants designed to hold across **NHL**, **MLB** (including same-day doubleheaders), and **PGA** (multi-round tournaments):
 
 ### Invariant 1: Strict Left-Closed Shift (`shift(1)`) & Generalized Exposure Rates
 For any entity $e \in \{\text{team}, \text{player}, \text{golfer}\}$ ordered by `(start_time_utc, event_seq, event_id)`, let $x_{e, t}$ be a post-event metric observed in appearance $t$. Any pre-event rolling statistic $R_{e, t}^{(W)}$ for window $W$ MUST be computed on the shifted series $x_{e, t-1}$:
 
 $$\tilde{x}_{e, t} = \text{shift}(x_{e, t}, 1) \quad \text{over partition } e$$
 
-In Polars, `core/temporal.py` provides both simple rolling/EWMA helpers and a **sport-agnostic exposure-normalized rate helper** (`pregame_exposure_rate`) that works for NHL per-60 TOI rates, MLB per-PA / per-9-IP rates, and PGA per-round Strokes Gained rates:
+In Polars, `core/features/temporal.py` provides both simple rolling/EWMA helpers and a **sport-agnostic exposure-normalized rate helper** (`pregame_exposure_rate`) that works for NHL per-60 TOI rates, MLB per-PA / per-9-IP rates, and PGA per-round Strokes Gained rates:
 
 ```python
 def pregame_rolling_mean(col_name: str, window: int, group_by: str) -> pl.Expr:
@@ -161,7 +161,7 @@ When $n = 0$ (Opening Night or rookie debut), the feature cleanly evaluates to $
 
 For each game $g$ between Home Team $H$ and Away Team $A$, the Stage 1 feature matrix (`data/gold/hockey/stage1_game_features.parquet`) computes features for $H$, $A$, and their **matchup differential** ($\Delta = \text{Home} - \text{Away}$):
 
-### 4.1 Dynamic Elo Rating Features (`core/ratings.py`)
+### 4.1 Dynamic Elo Rating Features (`core/features/ratings.py`)
 * **Pre-game Elo**: $E_H, E_A$, and $\Delta E = E_H + \text{HFA} - E_A$ (where base rating $= 1500$, $\text{HFA} \approx 24\text{--}35$ Elo points, $K = 8.0$).
 * **Elo Win Probability**:
   $$P_{\text{Elo}}(\text{Home Win}) = \frac{1}{1 + 10^{-\Delta E / 400}}$$
@@ -171,7 +171,7 @@ For each game $g$ between Home Team $H$ and Away Team $A$, the Stage 1 feature m
   * Margin-of-victory multiplier: $M_{\text{MOV}} = \ln(|\text{GoalDiff}| + 1) \cdot \frac{2.2}{0.001 \cdot |\Delta E| + 2.2}$.
   * Off-season regression: Between seasons, $E_{\text{new\_season}} = 0.72 \cdot E_{\text{end\_prev}} + 0.28 \cdot 1500$ (configurable via `offseason_retention`).
 
-### 4.2 Schedule, Rest & Travel Features (`core/schedule.py`)
+### 4.2 Schedule, Rest & Travel Features (`core/features/schedule.py`)
 * `rest_days_home`, `rest_days_away` (capped at 7 days), and `rest_advantage = rest_days_home - rest_days_away`.
 * `is_b2b_home`, `is_b2b_away`: Binary flags (`rest_days == 1`), plus interaction `is_b2b_with_travel`.
 * `games_last_4d_home`, `games_last_6d_home` (detects 3-in-4 and 4-in-6 fatigue spots).
@@ -258,7 +258,7 @@ This preserves relative player rankings while ensuring player projections scale 
 ### 6.1 Evaluation-Only Market Closing Odds (`market_*` Firewall)
 To benchmark fundamental NHL predictions against sportsbook closing lines without contaminating the model (`Milestone 13`):
 * `games.parquet` stores nullable evaluation-only columns: `market_home_decimal_odds`, `market_away_decimal_odds`, `market_prob_home`, `market_prob_away`, and `market_overround` (de-vigged via the Power method $\sum_i (1/d_i)^k = 1.0$).
-* **Hard Feature Firewall**: `STAGE1_FEATURE_COLUMNS` and `STAGE2_FEATURE_COLUMNS` strictly exclude all `market_*` and `*odds*` columns. These columns are read **exclusively** by `core/market.py` and `core/evaluation.py` during `sports-ml backtest` and `sports-ml score-predictions` to compute Closing Line Value (CLV), head-to-head Log Loss/Brier against Vegas, and simulated ROI on high-disagreement games ($|P_{\text{model}} - P_{\text{market}}| \ge 5\%$).
+* **Hard Feature Firewall**: `STAGE1_FEATURE_COLUMNS` and `STAGE2_FEATURE_COLUMNS` strictly exclude all `market_*` and `*odds*` columns. These columns are read **exclusively** by `core/market/market.py` and `core/modeling/evaluation.py` during `sports-ml backtest` and `sports-ml score-predictions` to compute Closing Line Value (CLV), head-to-head Log Loss/Brier against Vegas, and simulated ROI on high-disagreement games ($|P_{\text{model}} - P_{\text{market}}| \ge 5\%$).
 
 ### 6.2 Shot-Coordinate & Shift-Level Micro-Features (`Milestone 15`)
 Using MoneyPuck bulk shot archives (`shots_{YYYY}.csv.gz`) and NHL API play-by-play/shift summaries, raw game events are compressed into `team_pbp_micro_logs.parquet` and `skater_pbp_micro_logs.parquet` and rolled via strict left-closed (`.shift(1)`) windows:

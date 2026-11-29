@@ -21,7 +21,7 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.core.cache import list_cached_files, read_cached_json
+from sports_ml.core.data.cache import list_cached_files, read_cached_json
 from sports_ml.sports.soccer.constants import (
     SILVER_TEAM_SHOT_MICRO_LOGS_SCHEMA,
     normalize_soccer_club,

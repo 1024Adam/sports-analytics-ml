@@ -27,7 +27,7 @@ from sports_ml.cli.options import (
 from sports_ml.cli.watchlist import run_watchlist_predict
 from sports_ml.config import get_settings
 from sports_ml.core.errors import UserInputError
-from sports_ml.core.seasons import parse_iso_date
+from sports_ml.core.features.seasons import parse_iso_date
 from sports_ml.sports.plugin import PredictRequest
 from sports_ml.sports.registry import get_plugin
 

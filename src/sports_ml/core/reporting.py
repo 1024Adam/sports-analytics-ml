@@ -5,7 +5,7 @@ from __future__ import annotations
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.core.market import MarketEdgeReport
+from sports_ml.core.market.market import MarketEdgeReport
 
 
 def render_market_disagreement_table(

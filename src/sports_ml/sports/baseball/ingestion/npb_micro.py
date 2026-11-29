@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import polars as pl
 
-from sports_ml.core.temporal import pregame_rolling_mean, sort_events_chronologically
+from sports_ml.core.features.temporal import pregame_rolling_mean, sort_events_chronologically
 from sports_ml.sports.baseball.constants import (
     NPB_SABERMETRIC_PRIORS,
     get_ballpark_metadata,

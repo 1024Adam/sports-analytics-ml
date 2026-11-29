@@ -10,18 +10,18 @@ Every feature, rating system, or model update **must** guarantee zero future dat
 
 1. **Strict Left-Closed Temporal Windows (`.shift(1)`)**
    - For any event occurring at `(start_time_utc, event_seq, event_id)` at timestamp $T$, only completed events with timestamp strictly $< T$ may contribute to pre-game features.
-   - Always use the core rolling/exposure utilities in [`src/sports_ml/core/temporal.py`](./src/sports_ml/core/temporal.py) rather than ad-hoc rolling expressions that risk including the current game row.
+   - Always use the core rolling/exposure utilities in [`src/sports_ml/core/features/temporal.py`](./src/sports_ml/core/features/temporal.py) rather than ad-hoc rolling expressions that risk including the current game row.
 2. **Walk-Forward Chronological Validation Only**
    - **Never** use random `train_test_split` or standardshuffled $K$-fold cross-validation on time-series sports data.
-   - All model training, hyperparameter tuning, and probability calibration (Platt scaling, isotonic regression, temperature scaling) must fit strictly on historical folds via [`src/sports_ml/core/validation.py`](./src/sports_ml/core/validation.py).
+   - All model training, hyperparameter tuning, and probability calibration (Platt scaling, isotonic regression, temperature scaling) must fit strictly on historical folds via [`src/sports_ml/core/modeling/validation.py`](./src/sports_ml/core/modeling/validation.py).
 3. **Cold-Start & Season-Boundary Priors**
    - New features must explicitly handle games $1\text{--}10$ of a season (or newly promoted clubs in soccer) using Bayesian shrinkage toward prior-season baselines or league-average priors.
 4. **Realistic Pre-Game Information Boundary**
    - Never use post-game box-score actuals (e.g., actual Time on Ice, actual starting goalie after puck drop, or post-match injury status) as pre-game model inputs.
 5. **Core vs. Sport-Plugin Separation**
-   - Sport-agnostic engines (`contracts.py`, `temporal.py`, `ratings.py`, `schedule.py`, `validation.py`, `calibration.py`, `evaluation.py`, `cache.py`) belong in [`src/sports_ml/core/`](./src/sports_ml/core/).
+   - Sport-agnostic engines (`contracts.py`, `features/temporal.py`, `features/ratings.py`, `features/schedule.py`, `modeling/validation.py`, `modeling/calibration.py`, `modeling/evaluation.py`, `data/cache.py`) belong in [`src/sports_ml/core/`](./src/sports_ml/core/), in the subpackage matching their purpose (`features/`, `modeling/`, `market/`, `data/`, `watchlist/`). `core/` never imports `sports` or `cli`, and `core/__init__.py` re-exports nothing: import the real module.
    - Sport-specific ingestion, schemas, features, and two-stage predictors belong in [`src/sports_ml/sports/<sport>/`](./src/sports_ml/sports/).
-   - All raw disk caches (`data/raw/`) must use the shared Gzip helpers in [`src/sports_ml/core/cache.py`](./src/sports_ml/core/cache.py) (`*.csv.gz` / `*.json.gz` with legacy uncompressed fallback), and Silver/Gold Parquet writes must use `compression="zstd"`.
+   - All raw disk caches (`data/raw/`) must use the shared Gzip helpers in [`src/sports_ml/core/data/cache.py`](./src/sports_ml/core/data/cache.py) (`*.csv.gz` / `*.json.gz` with legacy uncompressed fallback), and Silver/Gold Parquet writes must use `compression="zstd"`.
 
 ---
 

@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 
 from sports_ml.config import get_settings
-from sports_ml.core.registry import ModelRegistry
+from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.sports.football.features import (
     STAGE2_FEATURE_COLUMNS,
     STAGE2_PLAYER_FEATURE_COLUMNS,

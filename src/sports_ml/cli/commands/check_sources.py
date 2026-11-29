@@ -10,7 +10,7 @@ from rich.table import Table
 
 from sports_ml.cli import context
 from sports_ml.config import get_settings
-from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.sports.registry import get_plugin
 
 

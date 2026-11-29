@@ -17,16 +17,16 @@ from datetime import date, datetime
 
 import polars as pl
 
-from sports_ml.core.schedule import compute_schedule_features
-from sports_ml.core.shrinkage import bayesian_shrinkage
-from sports_ml.core.temporal import (
+from sports_ml.core.features.schedule import compute_schedule_features
+from sports_ml.core.features.shrinkage import bayesian_shrinkage
+from sports_ml.core.features.temporal import (
     pregame_ewma,
     pregame_exposure_rate,
     pregame_rolling_mean,
     pregame_sample_count,
     sort_events_chronologically,
 )
-from sports_ml.core.temporal import pregame_share_expr as _pregame_share_expr
+from sports_ml.core.features.temporal import pregame_share_expr as _pregame_share_expr
 from sports_ml.sports.soccer.constants import get_stadium_metadata, normalize_soccer_club
 from sports_ml.sports.soccer.features.team_fatigue import compute_cross_competition_fatigue_features
 from sports_ml.sports.soccer.features.team_priors import (

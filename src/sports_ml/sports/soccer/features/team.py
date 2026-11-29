@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import polars as pl
 
-from sports_ml.core.ratings import PairwiseEloEngine
-from sports_ml.core.temporal import sort_events_chronologically
+from sports_ml.core.features.ratings import PairwiseEloEngine
+from sports_ml.core.features.temporal import sort_events_chronologically
 from sports_ml.sports.soccer.constants import normalize_soccer_club
 from sports_ml.sports.soccer.features.goalkeeper import (
     PRIOR_GK_CLEAN_SHEET_RATE,

@@ -34,12 +34,12 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.calibration import (
+from sports_ml.core.features.temporal import sort_events_chronologically
+from sports_ml.core.modeling.calibration import (
     BinaryCalibrationMethod,
     BinaryProbabilityCalibrator,
     clip_probabilities,
 )
-from sports_ml.core.temporal import sort_events_chronologically
 from sports_ml.sports.football.constants import get_league_priors
 from sports_ml.sports.football.features.pipeline import (
     STAGE1_FEATURE_COLUMNS,

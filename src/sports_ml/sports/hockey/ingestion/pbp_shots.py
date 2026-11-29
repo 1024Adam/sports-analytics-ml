@@ -24,7 +24,7 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.core.cache import list_cached_files, read_cached_bytes, read_cached_json
+from sports_ml.core.data.cache import list_cached_files, read_cached_bytes, read_cached_json
 from sports_ml.sports.hockey.constants import (
     SILVER_SKATER_PBP_MICRO_LOGS_SCHEMA,
     SILVER_TEAM_PBP_MICRO_LOGS_SCHEMA,

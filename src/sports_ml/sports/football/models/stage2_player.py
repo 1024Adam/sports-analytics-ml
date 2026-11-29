@@ -29,7 +29,7 @@ from scipy.stats import poisson
 from sklearn.linear_model import Ridge
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.frames import safe_div as _safe_div
+from sports_ml.core.data.frames import safe_div as _safe_div
 from sports_ml.sports.football.constants import POSITION_PRIORS, YPRR_PRIORS
 from sports_ml.sports.football.features.player_columns import (
     STAGE2_PLAYER_FEATURE_COLUMNS,

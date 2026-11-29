@@ -12,7 +12,7 @@ from typing import Final, Literal
 
 import httpx
 
-from sports_ml.core.health import DataSourceHealthResult
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.sports.football.ingestion.nflverse_client import (
     NFLVERSE_ASSETS,
     NflverseClient,

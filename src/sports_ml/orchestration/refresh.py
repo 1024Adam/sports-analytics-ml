@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sports_ml.core.registry import ModelMetadata
+from sports_ml.core.modeling.registry import ModelMetadata
 
 BACKFILL_HINT = (
     "Run an initial historical backfill first, e.g. "

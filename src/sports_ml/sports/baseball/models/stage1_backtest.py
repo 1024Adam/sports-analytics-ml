@@ -8,15 +8,15 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
-from sports_ml.core.evaluation import (
+from sports_ml.core.market.market import devig_probabilities
+from sports_ml.core.modeling.evaluation import (
     BenchmarkComparisonReport,
     MulticlassBenchmarkReport,
     compare_against_baselines,
     compare_multiclass_against_baselines,
     evaluate_probabilities,
 )
-from sports_ml.core.market import devig_probabilities
-from sports_ml.core.validation import FoldBoundaryAudit
+from sports_ml.core.modeling.validation import FoldBoundaryAudit
 from sports_ml.sports.baseball.models.stage1_targets import (
     extract_target_1x2,
     extract_target_binary,

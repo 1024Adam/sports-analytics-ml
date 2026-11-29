@@ -17,13 +17,13 @@ disable-model-invocation: false
 
 ### Step 1: Parse Prompt Requirements & Load Architecture Context
 1. Analyze the feature description provided in the user's prompt to determine:
-   - Target scope (`core/` sport-agnostic engine vs. `sports/hockey/`, `sports/soccer/`, or CLI/tooling).
+   - Target scope (`core/` sport-agnostic engine vs. `sports/hockey/`, `sports/soccer/`, or CLI/tooling). Sport-agnostic code goes in the matching `core/` subpackage: `features/` (temporal, ratings, schedule, shrinkage), `modeling/` (calibration, validation, evaluation, registry, predictor), `market/`, `data/` (cache, http, frames, health) or `watchlist/`.
    - Affected pipeline layer(s) (ingestion, Silver reconciliation, Gold feature engineering, Stage 1/Stage 2 models, evaluation/backtesting, or CLI).
 2. Read the corresponding sections of `./docs/architecture.md`, `./docs/hockey-data-and-features.md`, or `./docs/soccer-data-and-features.md` and inspect existing modules to confirm schemas, contracts, and integration points.
 3. Register the feature's implementation deliverables and test tasks in `#tool:todo`.
 
 ### Step 2: Implement Deliverables Incrementally
-1. Respect the strict boundary between `src/sports_ml/core/` (sport-agnostic primitives supporting NHL, EPL, MLB, and PGA across `head_to_head` and `multi_entrant_field` topologies) and `src/sports_ml/sports/<sport>/` (sport-specific logic).
+1. Respect the strict boundary between `src/sports_ml/core/` (sport-agnostic primitives supporting NHL, EPL, MLB, and PGA across `head_to_head` and `multi_entrant_field` topologies) and `src/sports_ml/sports/<sport>/` (sport-specific logic). `core/` never imports `sports` or `cli`, `core/features/` and `core/modeling/` never import `core/watchlist/`, and `core/__init__.py` re-exports nothing, so import the real module (e.g. `from sports_ml.core.features.temporal import pregame_rolling_mean`). Mirror new core tests under `tests/core/<subpackage>/`.
 2. Enforce zero temporal data leakage: any pre-game feature, rolling window, or rating update must use strictly prior completed events (`shift(1)` / `< start_time_utc` ordered by `["start_time_utc", "event_seq", "event_id"]`).
 3. Add complete Python 3.11+ type annotations to all new or modified functions, methods, and classes.
 4. Ensure all stochastic operations reference `RANDOM_SEED = 42` from `src/sports_ml/config.py`.

@@ -8,7 +8,7 @@ from typing import Any
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.watchlist import (
+from sports_ml.core.watchlist.watchlist import (
     GameSlot,
     LedgerSpec,
     ResolvedTeam,
@@ -17,7 +17,7 @@ from sports_ml.core.watchlist import (
     WatchlistConfigError,
     WatchlistSportAdapter,
 )
-from sports_ml.core.watchlist_silver import build_silver_adapter, predict_next_games
+from sports_ml.core.watchlist.watchlist_silver import build_silver_adapter, predict_next_games
 from sports_ml.sports.football.constants import get_football_team_metadata, normalize_football_team
 
 

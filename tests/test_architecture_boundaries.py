@@ -6,6 +6,8 @@ import ast
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 PACKAGE = "sports_ml"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / PACKAGE
 CLI_LAYER_MODULES = frozenset({"cli"})
@@ -65,6 +67,24 @@ def test_core_never_imports_sports_or_cli() -> None:
         )
 
     assert _violations("core", forbidden) == []
+
+
+@pytest.mark.parametrize("family", ["features", "modeling"])
+def test_core_features_and_modeling_never_import_watchlist(family: str) -> None:
+    def forbidden(_path: Path, name: str) -> bool:
+        return _is_within(name, f"{PACKAGE}.core.watchlist")
+
+    assert _violations(f"core/{family}", forbidden) == []
+
+
+def test_core_layout_is_one_level_of_subpackages() -> None:
+    core = SRC_ROOT / "core"
+    root_modules = {p.stem for p in core.glob("*.py")}
+    assert root_modules == {"__init__", "contracts", "errors", "formatting", "reporting"}
+    subpackages = {p.name for p in core.iterdir() if p.is_dir() and p.name != "__pycache__"}
+    assert subpackages == {"data", "features", "market", "modeling", "watchlist"}
+    for sub in subpackages:
+        assert not [p for p in (core / sub).iterdir() if p.is_dir() and p.name != "__pycache__"]
 
 
 def test_sports_never_import_cli_layer() -> None:

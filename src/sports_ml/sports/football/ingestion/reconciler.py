@@ -21,7 +21,7 @@ from pathlib import Path
 
 import polars as pl
 
-from sports_ml.core.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
 from sports_ml.sports.football.constants import (
     SILVER_FOOTBALL_AVAILABILITY_SCHEMA,
     SILVER_FOOTBALL_GAMES_SCHEMA,

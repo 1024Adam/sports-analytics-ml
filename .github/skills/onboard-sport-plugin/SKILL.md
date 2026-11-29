@@ -15,7 +15,7 @@ disable-model-invocation: false
 ---
 
 ## 1. Pre-Onboarding Core Compatibility Check
-Verify which competition topology and exposure basis the new sport uses in `src/sports_ml/core/`:
+Verify which competition topology and exposure basis the new sport uses in `src/sports_ml/core/` (`contracts.py` and `features/`; sport-agnostic code belongs in the matching subpackage: `features/`, `modeling/`, `market/`, `data/`, `watchlist/`):
 
 | Sport | Topology (`contracts.py`) | Temporal Ordering Key | Exposure Basis (`pregame_exposure_rate`) | Specialist / Venue Hooks |
 | :--- | :--- | :--- | :--- | :--- |
@@ -44,18 +44,18 @@ src/sports_ml/sports/<sport>/
 └── models/
     ├── stage1_event.py  # Mandatory calibrated win / tournament finish probabilities
     ├── stage2_player.py # Optional participant stat projections conditioned on Stage 1
-    └── predictor.py     # Unified two-stage predictor registered in cli.py
+    └── predictor.py     # Unified two-stage predictor exposed through the SportPlugin
 ```
 
 ---
 
 ## 3. Onboarding Checklist
 1. **Documentation First**: Create `docs/<sport>-data-and-features.md` defining Silver Parquet schemas, Shrinkage constants $k$, and Stage 1 / Stage 2 targets.
-2. **Implement `SportAdapter`**: Register the new sport slug (`--sport baseball` or `--sport golf`) in `src/sports_ml/cli/__init__.py`.
+2. **Implement `SportAdapter` and `SportPlugin`**: Implement the `SportPlugin` protocol (`sports/plugin.py`) and register it in `sports/registry.py` (`register_plugin`); the CLI resolves sports through `get_plugin(sport)`, so no CLI edits are needed for the new sport slug (`--sport baseball` or `--sport golf`).
 3. **Mandatory Offline Tests (`tests/sports/<sport>/`)**:
    - Future-Mutation Anti-Leakage test (including MLB doubleheader Game 1 $\rightarrow$ Game 2 or PGA Round $r \rightarrow r+1$).
    - Stage 1 probability sum-to-one test ($\sum P = 1.0$ per game or across tournament field).
    - Stage 2 non-negativity and Stage 1 environment conditioning test.
 
 ## Reference Implementation: NFL Football (`sports/football/`)
-`sports/football/` is the most complete weekly-cadence template: `adapter.py`, `constants.py`, `ingestion/` (nflverse client with offline cache mode, 2-tier starter resolver, reconciler), `features/` (`team`, `qb`, `schedule_context`, `player`, `pipeline`), `models/` (`stage1_game`, `stage2_player`, `training`, `predictor`) and `reporting.py` (Rich renderers). CLI wiring for a plugin that does not fit the shared hockey/soccer/baseball path is a thin branch in `cli.py` that delegates to plugin helpers, as football does for `ingest`, `check-sources`, `features build`, `train`, `backtest`, `predict`, and `score-predictions`.
+`sports/football/` is the most complete weekly-cadence template: `adapter.py`, `constants.py`, `ingestion/` (nflverse client with offline cache mode, 2-tier starter resolver, reconciler), `features/` (`team`, `qb`, `schedule_context`, `player`, `pipeline`), `models/` (`stage1_game`, `stage2_player`, `training`, `predictor`) and `reporting.py` (Rich renderers). CLI wiring for a plugin is its `SportPlugin` implementation registered in `sports/registry.py`, which the thin `cli/commands/*` modules dispatch to via `get_plugin(sport)` for `ingest`, `check-sources`, `features build`, `train`, `backtest`, `predict`, and `score-predictions`.

@@ -7,7 +7,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from sports_ml.core.market import (
+from sports_ml.core.market.market import (
     MarketEdgeReport,
     american_to_decimal,
     devig_probabilities,

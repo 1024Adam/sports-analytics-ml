@@ -8,7 +8,7 @@ from typing import Any
 
 import polars as pl
 
-from sports_ml.core.schedule import haversine_distance_km
+from sports_ml.core.features.schedule import haversine_distance_km
 from sports_ml.sports.soccer.constants import get_stadium_metadata, normalize_soccer_club
 from sports_ml.sports.soccer.ingestion.non_league_fixtures import (
     EUROPEAN_COMPETITION_TYPES,

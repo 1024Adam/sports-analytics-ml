@@ -10,7 +10,7 @@ from rich.table import Table
 
 from sports_ml.cli import context
 from sports_ml.config import get_settings
-from sports_ml.core.cache import compact_raw_cache_directory
+from sports_ml.core.data.cache import compact_raw_cache_directory
 
 
 def _format_bytes(num_bytes: int) -> str:

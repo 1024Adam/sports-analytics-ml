@@ -8,7 +8,7 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.cache import list_cached_files, read_cached_json
+from sports_ml.core.data.cache import list_cached_files, read_cached_json
 from sports_ml.sports.hockey.ingestion.lineups import (
     fetch_dailyfaceoff_starting_goalies,
     normalize_player_name,

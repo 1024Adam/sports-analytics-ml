@@ -6,15 +6,15 @@ from collections.abc import Sequence
 
 import polars as pl
 
-from sports_ml.core.shrinkage import bayesian_shrinkage
-from sports_ml.core.temporal import (
+from sports_ml.core.features.shrinkage import bayesian_shrinkage
+from sports_ml.core.features.temporal import (
     pregame_ewma,
     pregame_exposure_rate,
     pregame_rolling_mean,
     pregame_sample_count,
     sort_events_chronologically,
 )
-from sports_ml.core.temporal import pregame_share_expr as _pregame_share_expr
+from sports_ml.core.features.temporal import pregame_share_expr as _pregame_share_expr
 from sports_ml.sports.hockey.features.team_priors import (
     DEFAULT_EWMA_ALPHA,
     DEFAULT_TEAM_WINDOWS,
@@ -124,7 +124,8 @@ def _fill_team_micro_defaults(prepared: pl.DataFrame) -> pl.DataFrame:
 
 
 def _add_game_derived_columns(sorted_df: pl.DataFrame) -> pl.DataFrame:
-    """Per-game derived series, consumed strictly through the shift(1) helpers in core/temporal."""
+    """Per-game derived series, consumed strictly through the shift(1) helpers in
+    core/features/temporal."""
     return sorted_df.with_columns(
         (pl.col("goals_for").cast(pl.Float64) - pl.col("xgf_5v5").cast(pl.Float64)).alias(
             "_game_finishing_above_xg"

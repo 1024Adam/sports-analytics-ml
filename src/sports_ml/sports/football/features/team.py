@@ -18,9 +18,9 @@ from typing import Final
 import numpy as np
 import polars as pl
 
-from sports_ml.core.frames import safe_ratio as _safe_ratio
-from sports_ml.core.shrinkage import bayesian_shrinkage
-from sports_ml.core.temporal import pregame_ewma, pregame_exposure_rate
+from sports_ml.core.data.frames import safe_ratio as _safe_ratio
+from sports_ml.core.features.shrinkage import bayesian_shrinkage
+from sports_ml.core.features.temporal import pregame_ewma, pregame_exposure_rate
 from sports_ml.sports.football.constants import normalize_football_team
 from sports_ml.sports.football.features.team_config import (
     CLOSE_GAME_K,

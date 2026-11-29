@@ -16,8 +16,8 @@ from typing import Any, Protocol, runtime_checkable
 from rich.console import Console
 
 from sports_ml.config import Settings
-from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.watchlist import TeamResolver, WatchlistSportAdapter
+from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.watchlist.watchlist import TeamResolver, WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 
 
@@ -60,7 +60,7 @@ class SportPlugin(Protocol):
     slug: str
     # Concrete league filters besides "all" (empty when the sport has no league concept).
     leagues: tuple[str, ...]
-    # Validates/normalizes this sport's watched teams (registered with `core.watchlist`).
+    # Validates/normalizes this sport's watched teams (registered with `core.watchlist.watchlist`).
     team_resolver: TeamResolver
 
     def build_watchlist_adapter(

@@ -19,8 +19,8 @@ import httpx
 import polars as pl
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from sports_ml.core.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
-from sports_ml.core.market import devig_probabilities
+from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
+from sports_ml.core.market.market import devig_probabilities
 from sports_ml.sports.soccer.constants import SILVER_MATCHES_SCHEMA, normalize_soccer_club
 from sports_ml.sports.soccer.ingestion.fpl_api import make_canonical_match_id
 

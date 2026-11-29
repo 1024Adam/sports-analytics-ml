@@ -5,7 +5,7 @@ from __future__ import annotations
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.cache import resolve_cache_read_path
+from sports_ml.core.data.cache import resolve_cache_read_path
 from sports_ml.sports.soccer.features.goalkeeper import build_goalkeeper_rolling_features
 from sports_ml.sports.soccer.features.player import build_soccer_stage2_player_features
 from sports_ml.sports.soccer.features.team import (

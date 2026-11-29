@@ -20,12 +20,12 @@ from rich.table import Table
 
 from sports_ml.config import Settings
 from sports_ml.core.formatting import format_outcome_probabilities
-from sports_ml.core.watchlist import (
+from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
     WatchlistRunResult,
     run_watchlist_predictions,
 )
-from sports_ml.core.watchlist_today import (
+from sports_ml.core.watchlist.watchlist_today import (
     EventStatus,
     WatchedGame,
     WatchlistTodayResult,

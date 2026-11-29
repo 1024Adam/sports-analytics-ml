@@ -15,10 +15,10 @@ from typing import Any, Final
 
 import polars as pl
 
-from sports_ml.core.ratings import PairwiseEloEngine
-from sports_ml.core.schedule import haversine_distance_km
-from sports_ml.core.shrinkage import bayesian_shrinkage, shrink_scalar
-from sports_ml.core.temporal import (
+from sports_ml.core.features.ratings import PairwiseEloEngine
+from sports_ml.core.features.schedule import haversine_distance_km
+from sports_ml.core.features.shrinkage import bayesian_shrinkage, shrink_scalar
+from sports_ml.core.features.temporal import (
     pregame_exposure_rate,
     pregame_rolling_mean,
     pregame_rolling_sum,

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sports_ml.config import Settings
-from sports_ml.core.watchlist import (
+from sports_ml.core.watchlist.watchlist import (
     LedgerSpec,
     ResolvedTeam,
     ScheduledEvent,
@@ -14,7 +14,7 @@ from sports_ml.core.watchlist import (
     WatchlistConfigError,
     WatchlistSportAdapter,
 )
-from sports_ml.core.watchlist_silver import (
+from sports_ml.core.watchlist.watchlist_silver import (
     build_silver_adapter,
     predict_matchup_event,
     predict_next_games,

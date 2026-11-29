@@ -36,7 +36,7 @@ import httpx
 import polars as pl
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-from sports_ml.core.http import is_retryable
+from sports_ml.core.data.http import is_retryable
 from sports_ml.sports.football.constants import (
     COVERED_ROOF_TYPES,
     FOOTBALL_STADIUMS,

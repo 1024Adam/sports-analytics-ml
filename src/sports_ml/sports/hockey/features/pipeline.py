@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from sports_ml.core.market import (
+from sports_ml.core.market.market import (
     assert_zero_odds_contamination,
     filter_forbidden_market_columns,
     strip_market_columns_from_frame,

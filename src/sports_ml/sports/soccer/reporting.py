@@ -8,8 +8,11 @@ import polars as pl
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.core.evaluation import MulticlassBenchmarkReport, MulticlassEvaluationMetrics
 from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.modeling.evaluation import (
+    MulticlassBenchmarkReport,
+    MulticlassEvaluationMetrics,
+)
 from sports_ml.core.reporting import render_market_disagreement_table
 from sports_ml.sports.soccer.models import SoccerMatchupPrediction
 from sports_ml.sports.soccer.models.predictor import SoccerPlayerMatchupProjections

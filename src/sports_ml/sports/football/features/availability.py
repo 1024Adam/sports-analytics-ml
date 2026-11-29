@@ -32,7 +32,7 @@ from typing import Final
 
 import polars as pl
 
-from sports_ml.core.frames import to_utc as _utc
+from sports_ml.core.data.frames import to_utc as _utc
 from sports_ml.sports.football.ingestion.lineups import (
     GAME_STATUS_MULTIPLIER,
     PRACTICE_STATUS_MULTIPLIER,

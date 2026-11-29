@@ -5,8 +5,8 @@ from __future__ import annotations
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.core.evaluation import BenchmarkComparisonReport, MulticlassBenchmarkReport
 from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, MulticlassBenchmarkReport
 from sports_ml.core.reporting import render_market_disagreement_table
 from sports_ml.sports.baseball.models import BaseballMatchupPrediction
 

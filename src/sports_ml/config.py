@@ -84,7 +84,7 @@ class Settings(BaseModel):
     skater_shrinkage_k: float = 12.0
     goalie_shrinkage_k: float = 15.0
 
-    # Default Elo parameters (see src/sports_ml/core/ratings.py)
+    # Default Elo parameters (see src/sports_ml/core/features/ratings.py)
     elo_base_rating: float = 1500.0
     elo_home_advantage: float = 24.0
     elo_k_factor: float = 8.0

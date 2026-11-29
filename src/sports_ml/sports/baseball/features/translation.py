@@ -2,7 +2,7 @@
 
 Translates prior-season batting and pitching rate statistics when a player moves
 between NPB and MLB (e.g., NPB posting to MLB or MLB/AAA foreign signing in NPB)
-before applying Bayesian shrinkage (`core/shrinkage.py`).
+before applying Bayesian shrinkage (`core/features/shrinkage.py`).
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
-from sports_ml.core.shrinkage import shrink_scalar
+from sports_ml.core.features.shrinkage import shrink_scalar
 from sports_ml.sports.baseball.constants import (
     MLB_SABERMETRIC_PRIORS,
     NPB_SABERMETRIC_PRIORS,

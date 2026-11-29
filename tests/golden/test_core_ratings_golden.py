@@ -8,7 +8,7 @@ from typing import Any
 import polars as pl
 import pytest
 
-from sports_ml.core.ratings import EloConfig, PairwiseEloEngine
+from sports_ml.core.features.ratings import EloConfig, PairwiseEloEngine
 from tests.golden.digest import digest
 
 

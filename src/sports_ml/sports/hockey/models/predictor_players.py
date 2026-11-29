@@ -8,7 +8,7 @@ from datetime import date
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.registry import ModelMetadata, ModelRegistry
+from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.hockey.features.goalie import resolve_team_starting_goalie_features
 from sports_ml.sports.hockey.models.prediction_types import PlayerMatchupProjections
 from sports_ml.sports.hockey.models.predictor_roster import (

@@ -8,9 +8,9 @@ import polars as pl
 from rich.console import Console
 
 from sports_ml.config import Settings
+from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
-from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.seasons import parse_iso_date
+from sports_ml.core.features.seasons import parse_iso_date
 from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,

@@ -18,15 +18,15 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.calibration import BinaryCalibrationMethod, clip_probabilities
-from sports_ml.core.evaluation import (
+from sports_ml.core.features.temporal import sort_events_chronologically
+from sports_ml.core.modeling.calibration import BinaryCalibrationMethod, clip_probabilities
+from sports_ml.core.modeling.evaluation import (
     BenchmarkComparisonReport,
     EvaluationMetrics,
     compare_against_baselines,
     evaluate_probabilities,
 )
-from sports_ml.core.temporal import sort_events_chronologically
-from sports_ml.core.validation import FoldBoundaryAudit
+from sports_ml.core.modeling.validation import FoldBoundaryAudit
 from sports_ml.sports.football.models.stage1_model import (
     ERAS,
     HOME_MONOTONE_CONSTRAINTS,

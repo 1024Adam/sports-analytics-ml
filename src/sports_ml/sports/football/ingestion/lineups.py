@@ -18,7 +18,7 @@ from typing import Final, Literal
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from sports_ml.core.frames import to_utc as _utc
+from sports_ml.core.data.frames import to_utc as _utc
 from sports_ml.sports.football.constants import normalize_football_team
 
 TIER1_CUTOFF_MINUTES: Final[int] = 90

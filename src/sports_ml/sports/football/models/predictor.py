@@ -24,8 +24,8 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.predictor import BaseMatchupPredictor, split_away_home
-from sports_ml.core.registry import ModelMetadata, ModelRegistry
+from sports_ml.core.modeling.predictor import BaseMatchupPredictor, split_away_home
+from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.football.constants import normalize_football_team
 from sports_ml.sports.football.features.pipeline import build_football_stage1_features
 from sports_ml.sports.football.ingestion.lineups import ResolvedStartingQB

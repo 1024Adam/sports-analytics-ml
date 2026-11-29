@@ -17,7 +17,7 @@ import httpx
 import polars as pl
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from sports_ml.core.cache import resolve_cache_read_path, write_gzip_bytes
+from sports_ml.core.data.cache import resolve_cache_read_path, write_gzip_bytes
 from sports_ml.sports.hockey.constants import normalize_tricode
 
 MONEYPUCK_BASE_URL: Final[str] = "https://moneypuck.com/moneypuck/playerData/careers/gameByGame"

@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import polars as pl
 
-from sports_ml.core.schedule import compute_schedule_features
+from sports_ml.core.features.schedule import compute_schedule_features
 from tests.golden.digest import digest
 
 _VENUES = {

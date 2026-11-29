@@ -1,6 +1,6 @@
 """Weekly-cadence schedule hooks for NFL team logs (`sports/football/features/schedule_hooks.py`).
 
-Wraps the sport-agnostic `core/schedule.py` helpers and adds NFL-specific rules
+Wraps the sport-agnostic `core/features/schedule.py` helpers and adds NFL-specific rules
 (Thursday/Monday kickoffs, international travel, body-clock kickoff hour). Every
 feature uses only scheduled kickoff metadata and the entity's *previous* appearance.
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import polars as pl
 
-from sports_ml.core.schedule import (
+from sports_ml.core.features.schedule import (
     compute_schedule_features,
     compute_weekly_cadence_features,
     kickoff_local_hour_vs_body_clock,

@@ -14,7 +14,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.market.market import is_forbidden_market_column
 from sports_ml.sports.football import FootballAdapter
 from sports_ml.sports.football.constants import (
     SILVER_FOOTBALL_AVAILABILITY_SCHEMA,
@@ -961,7 +961,7 @@ def test_cli_football_check_sources_and_ingest(
     from typer.testing import CliRunner
 
     from sports_ml import cli
-    from sports_ml.core.health import DataSourceHealthResult
+    from sports_ml.core.data.health import DataSourceHealthResult
     from sports_ml.sports.football import service as football_service
 
     monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(tmp_path))

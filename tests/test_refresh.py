@@ -15,8 +15,8 @@ from typer.testing import CliRunner
 from sports_ml import cli
 from sports_ml.cli import context as cli_context
 from sports_ml.config import get_settings
-from sports_ml.core.cache import write_cached_json
-from sports_ml.core.registry import ModelRegistry
+from sports_ml.core.data.cache import write_cached_json
+from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.orchestration.refresh import (
     IngestionReport,
     InsufficientTrainingDataError,

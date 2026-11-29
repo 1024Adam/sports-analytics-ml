@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from sports_ml.core.cache import compact_raw_cache_directory
+from sports_ml.core.data.cache import compact_raw_cache_directory
 from tests.golden.digest import digest
 
 

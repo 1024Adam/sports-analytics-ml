@@ -9,8 +9,8 @@ import polars as pl
 import pytest
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.calibration import ProbabilityCalibrator, calibrate_multi_entrant_group
-from sports_ml.core.evaluation import compare_against_baselines, expected_calibration_error
+from sports_ml.core.modeling.calibration import ProbabilityCalibrator, calibrate_multi_entrant_group
+from sports_ml.core.modeling.evaluation import compare_against_baselines, expected_calibration_error
 from sports_ml.sports.hockey.models.stage1_game import (
     Stage1GameOutcomeModel,
     run_stage1_walk_forward_backtest,

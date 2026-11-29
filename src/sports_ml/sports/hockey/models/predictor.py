@@ -15,8 +15,8 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.config import Settings
-from sports_ml.core.predictor import ScheduleMatchupPredictor, ScheduleSpec
-from sports_ml.core.registry import ModelMetadata, ModelRegistry
+from sports_ml.core.modeling.predictor import ScheduleMatchupPredictor, ScheduleSpec
+from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.hockey.constants import normalize_tricode
 from sports_ml.sports.hockey.features.goalie import build_goalie_rolling_features
 from sports_ml.sports.hockey.features.player import build_stage2_player_features

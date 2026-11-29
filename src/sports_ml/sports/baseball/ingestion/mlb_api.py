@@ -16,7 +16,7 @@ import httpx
 import polars as pl
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from sports_ml.core.cache import read_cached_json, write_cached_json
+from sports_ml.core.data.cache import read_cached_json, write_cached_json
 from sports_ml.sports.baseball.constants import (
     get_baseball_club_metadata,
     normalize_baseball_team,

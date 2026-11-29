@@ -8,8 +8,8 @@ from typing import Any
 from rich.console import Console
 
 from sports_ml.config import Settings
-from sports_ml.core.health import DataSourceHealthResult
-from sports_ml.core.watchlist import WatchlistSportAdapter
+from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.watchlist.watchlist import WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 from sports_ml.sports.football import reporting, service, watchlist
 from sports_ml.sports.plugin import IngestRequest, PredictRequest

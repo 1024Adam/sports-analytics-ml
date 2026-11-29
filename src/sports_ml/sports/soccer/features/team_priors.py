@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from sports_ml.core.ratings import EloConfig
+from sports_ml.core.features.ratings import EloConfig
 
 SOCCER_TEAM_SHRINKAGE_K: Final[float] = 6.0
 DEFAULT_SOCCER_TEAM_WINDOWS: Final[tuple[int, ...]] = (5, 10, 19)

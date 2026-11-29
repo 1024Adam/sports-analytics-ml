@@ -490,7 +490,7 @@ def test_expand_target_seasons_and_cli_from_year(
     from typer.testing import CliRunner
 
     from sports_ml.cli import app
-    from sports_ml.core.seasons import expand_target_seasons
+    from sports_ml.core.features.seasons import expand_target_seasons
 
     # 1. Direct helper unit tests
     assert expand_target_seasons(active_season=20262027, from_year=2023) == [

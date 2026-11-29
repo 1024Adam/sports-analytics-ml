@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 from sports_ml.config import get_settings
-from sports_ml.core.registry import ModelMetadata
+from sports_ml.core.modeling.registry import ModelMetadata
 from sports_ml.sports.baseball.features import (
     build_baseball_stage1_game_features,
     build_baseball_stage2_batter_features,

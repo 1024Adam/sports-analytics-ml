@@ -7,7 +7,7 @@ import polars as pl
 from lightgbm import LGBMClassifier, LGBMRegressor
 from numpy.typing import NDArray
 
-from sports_ml.core.validation import split_fit_and_calibration
+from sports_ml.core.modeling.validation import split_fit_and_calibration
 
 
 def split_gbdt_and_calibration(

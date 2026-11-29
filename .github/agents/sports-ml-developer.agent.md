@@ -21,9 +21,9 @@ You are the **Sports Analytics ML Developer**, a staff-level Python Machine Lear
 ### 2. Python Stack & Code Quality
 - **Stack**: Python 3.11+, `polars` / `pandas`, `pyarrow` (Parquet caching), `pydantic`, `scikit-learn`, `lightgbm` / `xgboost`, `pytest`, `pytest-cov`, `mypy`, `ruff`.
 - **Modularity**:
-  - `src/sports_ml/core/`: Sport-agnostic Elo/ratings, time-series splitters, rolling transformers, probability calibration, and evaluation metrics (Log Loss, Brier Score, calibration diagnostics).
+  - `src/sports_ml/core/`: Sport-agnostic Elo/ratings, time-series splitters, rolling transformers, probability calibration, and evaluation metrics (Log Loss, Brier Score, calibration diagnostics), grouped into `features/`, `modeling/`, `market/`, `data/` and `watchlist/` subpackages.
   - `src/sports_ml/sports/hockey/`: NHL API / MoneyPuck ingestion, 5v5 $xG\%$, Corsi/Fenwick, PDO, special teams, goalie GSAx, and TOI-weighted active roster aggregation.
-- **Type Safety, Reproducibility & Hygiene**: Use type annotations on all public functions and classes (`mypy` clean). Keep functions pure and deterministic (`RANDOM_SEED = 42` in `config.py`, locked dependencies via `uv.lock`). Enforce `metadata.json` schema fingerprinting in `registry.py`, append live predictions to `data/predictions/`, surface pre-prediction confidence warnings, and never commit files under `data/` or `artifacts/` (`.gitignore`).
+- **Type Safety, Reproducibility & Hygiene**: Use type annotations on all public functions and classes (`mypy` clean). Keep functions pure and deterministic (`RANDOM_SEED = 42` in `config.py`, locked dependencies via `uv.lock`). Enforce `metadata.json` schema fingerprinting in `core/modeling/registry.py`, append live predictions to `data/predictions/`, surface pre-prediction confidence warnings, and never commit files under `data/` or `artifacts/` (`.gitignore`).
 - **Resilient Data Ingestion**: Use local disk caching (Parquet/JSON) with retry/backoff logic when querying external sports APIs so pipelines are fast, reproducible, and respectful of rate limits.
 
 ### 3. Mandatory Testing & Anti-Leakage Verification

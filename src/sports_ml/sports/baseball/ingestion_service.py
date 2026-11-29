@@ -12,12 +12,12 @@ from pathlib import Path
 import polars as pl
 from rich.console import Console
 
-from sports_ml.core.cache import (
+from sports_ml.core.data.cache import (
     cache_stem,
     list_cached_files,
     read_cached_json,
 )
-from sports_ml.core.seasons import parse_start_year_token
+from sports_ml.core.features.seasons import parse_start_year_token
 from sports_ml.orchestration.refresh import IngestionReport
 from sports_ml.sports.baseball.ingestion import (
     BaseballSilverReconciler,

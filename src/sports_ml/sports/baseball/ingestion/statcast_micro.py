@@ -18,8 +18,8 @@ from typing import Final, NamedTuple
 
 import polars as pl
 
-from sports_ml.core.cache import read_cached_bytes, resolve_cache_read_path
-from sports_ml.core.temporal import (
+from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path
+from sports_ml.core.features.temporal import (
     pregame_rolling_mean,
     sort_events_chronologically,
 )

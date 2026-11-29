@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from sports_ml.core.ratings import EloConfig
+from sports_ml.core.features.ratings import EloConfig
 from sports_ml.sports.football.constants.metadata import (
     IMPLEMENTED_FOOTBALL_LEAGUES,
     FootballLeaguePriors,

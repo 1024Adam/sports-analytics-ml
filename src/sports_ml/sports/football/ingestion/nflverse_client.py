@@ -2,7 +2,7 @@
 
 Downloads nflverse release assets directly as parquet / csv (no `nfl_data_py` dependency),
 caches them under `data/raw/football/nflverse/` (`*.parquet` natively compressed, schedule CSV
-Gzip-compressed through `core/cache.py`), retries transient failures with exponential backoff,
+Gzip-compressed through `core/data/cache.py`), retries transient failures with exponential backoff,
 and degrades gracefully (`None`) when an asset is missing, lags, or predates its availability
 window.
 """
@@ -26,8 +26,8 @@ from tenacity import (
     wait_exponential,
 )
 
-from sports_ml.core.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
-from sports_ml.core.http import is_retryable
+from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
+from sports_ml.core.data.http import is_retryable
 
 NFLVERSE_RELEASE_BASE_URL: Final[str] = (
     "https://github.com/nflverse/nflverse-data/releases/download"

@@ -15,7 +15,8 @@ Silver `games.parquet`:
    bookmakers). It only fills not-yet-final games and is skipped silently without a key, when
    offline, or on any API failure.
 
-Two-way moneyline probabilities are power de-vigged through `core.market.devig_probabilities`.
+Two-way moneyline probabilities are power de-vigged through
+`core.market.market.devig_probabilities`.
 Everything produced here is strictly evaluation-only; `market_*` columns are stripped from every
 feature builder by the Milestone 24 firewall.
 """
@@ -33,9 +34,9 @@ from typing import Any, Final
 import httpx
 import polars as pl
 
-from sports_ml.core.cache import read_cached_bytes, resolve_cache_read_path, write_cached_json
-from sports_ml.core.market import american_to_decimal, devig_probabilities
-from sports_ml.core.odds import iter_event_markets, parse_commence_date
+from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_cached_json
+from sports_ml.core.market.market import american_to_decimal, devig_probabilities
+from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 from sports_ml.sports.football.constants import (
     normalize_football_team,
 )

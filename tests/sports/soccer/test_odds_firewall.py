@@ -10,8 +10,8 @@ import polars as pl
 import pytest
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.market import is_forbidden_market_column
-from sports_ml.core.ratings import compute_elo_1x2_probabilities
+from sports_ml.core.features.ratings import compute_elo_1x2_probabilities
+from sports_ml.core.market.market import is_forbidden_market_column
 from sports_ml.sports.soccer.features.pipeline import (
     STAGE1_FEATURE_COLUMNS,
     STAGE2_FEATURE_COLUMNS,

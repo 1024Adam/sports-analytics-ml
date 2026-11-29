@@ -131,11 +131,23 @@ To ensure adding future sports—specifically **Baseball (MLB)** and **Golf (PGA
 
 | Component | `core/` Responsibility (Sport-Agnostic) | `sports/<sport>/` Responsibility (Sport Plugin) |
 | :--- | :--- | :--- |
-| **Schemas (`contracts.py`)** | Enforces canonical event keys `(sport, season, event_id, event_seq, start_time_utc)` and participant keys `(event_id, entity_id, participant_id)`. | Maps sport API IDs (NHL, MLB StatsAPI/Statcast, PGA/DataGolf) into canonical schemas. |
-| **Ratings (`ratings.py`)** | Pairwise Elo/Glicko engine (with starter-adjustment hooks) AND multi-entrant Plackett-Luce / field-adjusted skill rating engine. | Configures sport parameters (e.g., NHL $K=6$ & OT dampening; MLB SP-adjusted Elo; PGA field-adjusted Strokes Gained skill). |
-| **Rolling Engine (`temporal.py`)** | Strictly shifted (`shift(1)`) Polars window expressions over $N$ appearances or EWMA spans $\alpha$, generalized `pregame_exposure_rate`, and Bayesian shrinkage. | Defines sport-specific columns to roll ($xGF_{5v5}$ & GSAx in NHL; $xwOBA$ & $xFIP$ in MLB; $SG:Total$ splits in PGA). |
-| **Schedule (`schedule.py`)** | Computes days rest, back-to-backs, doubleheader turnarounds, $k$-in-$m$ density, geodesic venue travel distance, timezone shifts, and weekly-cadence rest/bye flags (`compute_weekly_cadence_features`). | Supplies venue coordinates, timezones, and optional venue/park/course environment factors. |
+| **Schemas (`core/contracts.py`)** | Enforces canonical event keys `(sport, season, event_id, event_seq, start_time_utc)` and participant keys `(event_id, entity_id, participant_id)`. | Maps sport API IDs (NHL, MLB StatsAPI/Statcast, PGA/DataGolf) into canonical schemas. |
+| **Ratings (`core/features/ratings.py`)** | Pairwise Elo/Glicko engine (with starter-adjustment hooks) AND multi-entrant Plackett-Luce / field-adjusted skill rating engine. | Configures sport parameters (e.g., NHL $K=6$ & OT dampening; MLB SP-adjusted Elo; PGA field-adjusted Strokes Gained skill). |
+| **Rolling Engine (`core/features/temporal.py`)** | Strictly shifted (`shift(1)`) Polars window expressions over $N$ appearances or EWMA spans $\alpha$, generalized `pregame_exposure_rate`, and Bayesian shrinkage. | Defines sport-specific columns to roll ($xGF_{5v5}$ & GSAx in NHL; $xwOBA$ & $xFIP$ in MLB; $SG:Total$ splits in PGA). |
+| **Schedule (`core/features/schedule.py`)** | Computes days rest, back-to-backs, doubleheader turnarounds, $k$-in-$m$ density, geodesic venue travel distance, timezone shifts, and weekly-cadence rest/bye flags (`compute_weekly_cadence_features`). | Supplies venue coordinates, timezones, and optional venue/park/course environment factors. |
 | **Modeling & Eval** | Walk-forward splitter, GBDT trainers, binary (incl. small-sample Platt/temperature) & group-softmax probability calibrators, Log Loss / Brier / Ranking / Poisson deviance evaluators. | Registers Stage 1 (Event Outcome) and Stage 2 (Participant Stat) feature sets and target columns. |
+
+#### Core package layout
+
+`core/` never imports `sports` or `cli`. `core/__init__.py` re-exports nothing: import the real module (e.g. `from sports_ml.core.features.temporal import pregame_rolling_mean`). Tests mirror this layout under `tests/core/<subpackage>/`; `contracts.py`, `errors.py`, `formatting.py` and `reporting.py` stay at the `core/` root.
+
+| Subpackage | Purpose | Import rule |
+| :--- | :--- | :--- |
+| `core/features/` | Leak-free feature primitives: `temporal`, `shrinkage`, `schedule`, `ratings`, `seasons`. | Never imports `core/watchlist/`. |
+| `core/modeling/` | `calibration`, `validation`, `evaluation`, `registry`, `predictor` template. | Never imports `core/watchlist/`. |
+| `core/market/` | Evaluation-only market math: `market`, `market_lines`, `odds`. | Evaluation only; market columns never feed model features. |
+| `core/data/` | Data plumbing: `cache`, `http`, `frames`, `health`. | Only the `sports`/`cli` ban applies. |
+| `core/watchlist/` | Watchlist store, `TeamResolver` registry, Silver adapters, `--today` classification. | Not imported by `core/features/` or `core/modeling/`. |
 
 ---
 
@@ -199,20 +211,36 @@ sports-analytics-ml/
 │       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
 │       ├── core/                    # SPORT-AGNOSTIC ML ENGINE
-│       │   ├── __init__.py
-│       │   ├── cache.py             # Transparent .csv.gz / .json.gz cache I/O, legacy fallback & in-place compaction
+│       │   ├── __init__.py          # Package marker only (no re-exports; import the real module)
 │       │   ├── contracts.py         # SportAdapter protocol & Pydantic/Polars schema contracts
-│       │   ├── temporal.py          # Anti-leakage guards, shift(1) rolling & EWMA Polars expressions
-│       │   ├── ratings.py           # Dynamic Elo / Glicko rating engine
-│       │   ├── schedule.py          # Rest days, B2B, 3-in-4, arena haversine travel & timezone calculator
-│       │   ├── shrinkage.py         # Early-season Bayesian prior / prior-season blending
-│       │   ├── validation.py        # Walk-forward expanding & sliding window time-series splitters
-│       │   ├── calibration.py       # Out-of-fold Platt / Isotonic probability calibration
-│       │   ├── evaluation.py        # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
-│       │   ├── registry.py          # Artifact serialization, metadata & model registry
-│       │   ├── watchlist.py         # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
-│       │   ├── watchlist_silver.py  # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator)
-│       │   └── watchlist_today.py   # `--today` slate classification over the same adapters
+│       │   ├── errors.py            # Domain errors surfaced to users as CLI usage errors
+│       │   ├── formatting.py        # Formatting helpers for prediction CLI output
+│       │   ├── reporting.py         # Sport-agnostic Rich rendering shared by sport plugins
+│       │   ├── features/            # Leak-free feature primitives
+│       │   │   ├── temporal.py      # Anti-leakage guards, shift(1) rolling & EWMA Polars expressions
+│       │   │   ├── shrinkage.py     # Early-season Bayesian prior / prior-season blending
+│       │   │   ├── schedule.py      # Rest days, B2B, 3-in-4, arena haversine travel & timezone calculator
+│       │   │   ├── ratings.py       # Dynamic Elo / Glicko rating engine
+│       │   │   └── seasons.py       # Season and date selection parsing
+│       │   ├── modeling/            # Modeling support
+│       │   │   ├── calibration.py   # Out-of-fold Platt / Isotonic probability calibration
+│       │   │   ├── validation.py    # Walk-forward expanding & sliding window time-series splitters
+│       │   │   ├── evaluation.py    # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
+│       │   │   ├── registry.py      # Artifact serialization, metadata & model registry
+│       │   │   └── predictor.py     # Shared two-stage matchup predictor template
+│       │   ├── market/              # Evaluation-only market math (never feeds features)
+│       │   │   ├── market.py        # Odds conversion, de-vigging, edge/ROI evaluation & market-column firewall
+│       │   │   ├── market_lines.py  # Point-spread / total line-market evaluation (ATS, over/under, CLV)
+│       │   │   └── odds.py          # The-Odds-API payload traversal helpers
+│       │   ├── data/                # Data plumbing
+│       │   │   ├── cache.py         # Transparent .csv.gz / .json.gz cache I/O, legacy fallback & in-place compaction
+│       │   │   ├── http.py          # HTTP retry predicates for `tenacity` clients
+│       │   │   ├── frames.py        # Polars/NumPy frame and UTC timestamp helpers
+│       │   │   └── health.py        # Upstream data source health check result type
+│       │   └── watchlist/           # Cross-sport watchlist engine
+│       │       ├── watchlist.py     # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
+│       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator)
+│       │       └── watchlist_today.py  # `--today` slate classification over the same adapters
 │       └── sports/
 │           ├── football/            # NFL FOOTBALL PLUGIN (Phase 6)
 │           │   ├── adapter.py       # FootballAdapter implementing SportAdapter
@@ -256,11 +284,16 @@ sports-analytics-ml/
 │                   └── predictor.py     # Unified two-stage matchup inference service
 └── tests/
     ├── conftest.py                  # Synthetic multi-season NHL fixtures (deterministic Polars DataFrames)
-    ├── core/
-    │   ├── test_temporal_leakage.py # Property tests proving future mutations never alter past features
-    │   ├── test_ratings.py          # Elo update, HFA, OT handling & offseason regression tests
-    │   ├── test_schedule.py         # B2B, rest, travel distance & boundary tests
-    │   └── test_validation.py       # Walk-forward chronological split tests
+    ├── core/                        # Mirrors src/sports_ml/core/ subpackages
+    │   ├── features/
+    │   │   ├── test_temporal_leakage.py # Property tests proving future mutations never alter past features
+    │   │   ├── test_ratings.py      # Elo update, HFA, OT handling & offseason regression tests
+    │   │   └── test_schedule.py     # B2B, rest, travel distance & boundary tests
+    │   ├── modeling/
+    │   │   └── test_validation.py   # Walk-forward chronological split tests
+    │   ├── market/
+    │   ├── data/
+    │   └── watchlist/
     └── sports/
         └── hockey/
             ├── test_ingestion.py    # Schema normalization & ID reconciliation tests
@@ -347,7 +380,7 @@ The watchlist is one feature split across three layers, each with a single respo
 
 | Layer | Location | Owns |
 | :--- | :--- | :--- |
-| Agnostic engine | `core/watchlist.py`, `core/watchlist_today.py`, `core/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
+| Agnostic engine | `core/watchlist/watchlist.py`, `core/watchlist/watchlist_today.py`, `core/watchlist/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
 | Sport hooks | `sports/<sport>/watchlist.py` | The sport's `TeamResolver` and `build_watchlist_adapter(...)` over its predictor (`predict_team_next_games`, `predict_matchup`). Exposed to the CLI only through `SportPlugin.team_resolver` / `SportPlugin.build_watchlist_adapter`. |
 | Composition and UI | `sports/watchlist.py`, `cli/watchlist.py`, `cli/watchlist_render.py` | `sports/watchlist.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
 
@@ -444,11 +477,11 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
 ## 9. Operational Guardrails, Reproducibility & Auditability
 
 ### 9.1 Model Artifact Fingerprinting (`metadata.json` Checksums)
-To prevent silent feature-schema drift between training and daily inference, `core/registry.py` writes a `metadata.json` alongside every saved model bundle (`artifacts/<sport>/<version>/metadata.json`) containing:
+To prevent silent feature-schema drift between training and daily inference, `core/modeling/registry.py` writes a `metadata.json` alongside every saved model bundle (`artifacts/<sport>/<version>/metadata.json`) containing:
 * Exact ordered list of Stage 1 and Stage 2 feature column names, Polars dtypes, and a SHA-256 schema fingerprint.
 * Training data coverage (`min_event_date`, `max_event_date`, total events) and git commit SHA.
 * Walk-forward validation metrics (`log_loss`, `brier_score`, `ece`) recorded at training time.
-* Before `predict` executes, `registry.py` validates that the live input DataFrame matches the saved schema fingerprint and raises an actionable error if retraining is required.
+* Before `predict` executes, `core/modeling/registry.py` validates that the live input DataFrame matches the saved schema fingerprint and raises an actionable error if retraining is required.
 
 ### 9.2 Append-Only Live Prediction Ledger (`data/predictions/`)
 Every invocation of `sports-ml predict` automatically appends the generated pre-game predictions (`predicted_at_utc`, `event_id`, `model_version`, `home_win_prob`, `away_win_prob`, confidence flags, and optional Stage 2 player projections) to `data/predictions/<sport>_predictions.parquet`.

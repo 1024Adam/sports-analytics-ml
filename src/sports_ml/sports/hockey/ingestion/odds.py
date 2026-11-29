@@ -28,14 +28,14 @@ from typing import Any, Final
 import httpx
 import polars as pl
 
-from sports_ml.core.cache import (
+from sports_ml.core.data.cache import (
     read_cached_bytes,
     resolve_cache_read_path,
     write_cached_json,
     write_gzip_bytes,
 )
-from sports_ml.core.market import american_to_decimal, devig_probabilities
-from sports_ml.core.odds import iter_event_markets, parse_commence_date
+from sports_ml.core.market.market import american_to_decimal, devig_probabilities
+from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 from sports_ml.sports.hockey.constants import NHL_TEAMS_32, normalize_tricode
 
 THE_ODDS_API_BASE_URL: Final[str] = "https://api.the-odds-api.com/v4/sports/icehockey_nhl/odds"

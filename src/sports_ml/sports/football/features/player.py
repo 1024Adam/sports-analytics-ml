@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 
 import polars as pl
 
-from sports_ml.core.shrinkage import shrink_scalar
+from sports_ml.core.features.shrinkage import shrink_scalar
 from sports_ml.sports.football.constants import (
     POSITION_PRIORS,
     STAGE2_SHRINK_K,

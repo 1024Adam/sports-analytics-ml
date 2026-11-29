@@ -6,7 +6,7 @@ from datetime import date
 
 import polars as pl
 
-from sports_ml.core.ratings import compute_elo_1x2_probabilities
+from sports_ml.core.features.ratings import compute_elo_1x2_probabilities
 
 
 def synthesize_matchup_row_if_missing(

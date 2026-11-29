@@ -138,7 +138,7 @@ All Silver tables are stored under `data/silver/baseball/` and strictly sorted b
 
 ### 4.1 Strict Sub-Day Doubleheader Ordering (`event_seq = 1, 2`)
 Baseball features frequent same-day doubleheaders (`event_seq = 1` for Game 1, `event_seq = 2` for Game 2).
-* All rolling, EWMA, Elo, and bullpen workload windows enforce `.shift(1)` over `(start_time_utc, event_seq, game_id)` via `src/sports_ml/core/temporal.py`.
+* All rolling, EWMA, Elo, and bullpen workload windows enforce `.shift(1)` over `(start_time_utc, event_seq, game_id)` via `src/sports_ml/core/features/temporal.py`.
 * **Zero Leakage Guarantee**: Game 1 of a doubleheader cannot see any pitches, runs, or bullpen usage from Game 1 or Game 2; Game 2 only sees completed games with timestamp $< T_{\text{G2}}$ (and when predicting pre-day doubleheaders before Game 1 starts, both games use strictly pre-doubleheader state).
 
 ### 4.2 Exposure Normalization (`pregame_exposure_rate`)

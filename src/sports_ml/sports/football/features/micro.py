@@ -2,9 +2,10 @@
 
 Each metric is an exposure-weighted rate `sum(num) / sum(den)` over the team's previous
 `ROLL_WINDOW` games of the season (`shift(1)` inside `[team, season]`, via
-`core.temporal.pregame_exposure_rate`), shrunk toward a prior that blends last season's team rate
-with last season's league rate (`PRIOR_TEAM_WEIGHT`) using `core.shrinkage.bayesian_shrinkage`
-with the number of games that actually carry the metric's exposure. Metrics without any exposure
+`core.features.temporal.pregame_exposure_rate`), shrunk toward a prior that blends last
+season's team rate with last season's league rate (`PRIOR_TEAM_WEIGHT`) using
+`core.features.shrinkage.bayesian_shrinkage` with the number of games that actually carry the
+metric's exposure. Metrics without any exposure
 (for example Next Gen Stats before 2016) therefore resolve to the league prior with no NaN, and
 `ngs_is_imputed` / `micro_is_imputed` flag the rows that have no history at all.
 
@@ -20,9 +21,9 @@ from typing import Final, NamedTuple
 
 import polars as pl
 
-from sports_ml.core.frames import safe_ratio as _safe_ratio
-from sports_ml.core.shrinkage import bayesian_shrinkage
-from sports_ml.core.temporal import pregame_exposure_rate
+from sports_ml.core.data.frames import safe_ratio as _safe_ratio
+from sports_ml.core.features.shrinkage import bayesian_shrinkage
+from sports_ml.core.features.temporal import pregame_exposure_rate
 from sports_ml.sports.football.constants import TEAM_MICRO_NGS_COLUMNS, TEAM_MICRO_PBP_COLUMNS
 
 K_MICRO_GAMES: Final[float] = 8.0

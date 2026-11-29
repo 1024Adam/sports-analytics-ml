@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import polars as pl
 
-from sports_ml.core.market import american_to_decimal, devig_probabilities
+from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.football.adapter import gsis_id_to_int
 from sports_ml.sports.football.constants import (
     FOOTBALL_STADIUMS,

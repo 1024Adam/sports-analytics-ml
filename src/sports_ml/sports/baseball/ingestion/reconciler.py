@@ -14,7 +14,7 @@ from pathlib import Path
 
 import polars as pl
 
-from sports_ml.core.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
 from sports_ml.sports.baseball.constants import (
     SILVER_BASEBALL_BATTER_LOGS_SCHEMA,
     SILVER_BASEBALL_GAMES_SCHEMA,

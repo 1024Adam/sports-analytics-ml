@@ -7,7 +7,7 @@ from datetime import date
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from sports_ml.core.registry import ModelMetadata, ModelRegistry
+from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.soccer.features.goalkeeper import resolve_team_starting_gk_features
 from sports_ml.sports.soccer.ingestion.lineups import ResolvedSoccerTeamLineup
 from sports_ml.sports.soccer.models.stage2_player import Stage2SoccerPlayerModel

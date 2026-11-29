@@ -9,7 +9,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from sports_ml.core.contracts import StarterModifierHook, VenueModifierHook
-from sports_ml.core.ratings import compute_winner_perspective_mov_multiplier
+from sports_ml.core.features.ratings import compute_winner_perspective_mov_multiplier
 from sports_ml.sports.football.constants import FOOTBALL_ELO_CONFIG
 from sports_ml.sports.football.features import (
     FootballQBEloHook,

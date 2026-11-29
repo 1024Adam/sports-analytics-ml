@@ -18,7 +18,7 @@ from lightgbm import LGBMRegressor
 from numpy.typing import NDArray
 
 from sports_ml.config import RANDOM_SEED
-from sports_ml.core.market import is_forbidden_market_column
+from sports_ml.core.market.market import is_forbidden_market_column
 
 SOCCER_STAGE2_OUTFIELD_FEATURE_COLS: Final[tuple[str, ...]] = (
     "rolling_minutes",
