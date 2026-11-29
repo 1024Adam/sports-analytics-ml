@@ -1,0 +1,215 @@
+"""Reproducible local baseline for ingestion, prediction and refresh timings.
+
+Every run starts from a fresh copy of the lakehouse (`data/{raw,silver,gold,bronze}` and
+`artifacts/`, timestamps preserved) under a temporary root, so production ledgers and models are
+never touched and mutating commands (`ingest`, `refresh`) start from identical inputs. Each
+command runs in its own process; elapsed time, the process's peak RSS (`wait4`), exit code and
+raw-cache files changed (a cache-file count, not an HTTP request count) are recorded with the
+environment and written as JSON with per-scenario medians.
+
+    uv run python benchmarks/baseline.py --runs 3 --output /tmp/baseline.json
+    uv run python benchmarks/baseline.py --scenarios watched_nhl_next --runs 5
+
+Offline scenarios are replayable from the copied snapshot. `refresh` (`--include-live`) contacts
+external services and is observational only. Page-cache coldness is not controlled.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LAKE_DIRS = ("data/raw", "data/silver", "data/gold", "data/bronze", "artifacts")
+NHL_WATCH = (("hockey", "COL"), ("hockey", "BOS"), ("hockey", "TOR"))
+MULTI_WATCH = (
+    *NHL_WATCH,
+    ("soccer", "ARS"),
+    ("soccer", "MCI"),
+    ("baseball", "LAD"),
+    ("football", "KC"),
+    ("football", "BUF"),
+)
+CLI = "from sports_ml.cli import app; app()"
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    args: tuple[str, ...]
+    watch: tuple[tuple[str, str], ...] = ()
+    live: bool = False
+
+
+def _next_hockey_game(silver: Path) -> tuple[str, str, str]:
+    """`(date, away, home)` of the first not-yet-final NHL game in the snapshot."""
+    games = pl.read_parquet(silver / "hockey" / "games.parquet")
+    upcoming = games.filter(pl.col("game_state") != "FINAL").sort("game_date", "start_time_utc")
+    row = (upcoming if not upcoming.is_empty() else games.tail(1)).row(0, named=True)
+    day: date = row["game_date"]
+    return day.isoformat(), str(row["away_team"]), str(row["home_team"])
+
+
+def build_scenarios(silver: Path) -> list[Scenario]:
+    day, away, home = _next_hockey_game(silver)
+    nhl = ("predict", "--offline", "--sport", "hockey", "--date", day)
+    watched = ("predict", "--offline", "--watched")
+    return [
+        Scenario("nhl_one_game", (*nhl, "--matchup", f"{away}@{home}")),
+        Scenario("nhl_slate", nhl),
+        Scenario("nhl_slate_players", (*nhl, "--include-players")),
+        Scenario("watched_nhl_next", watched, NHL_WATCH),
+        Scenario("watched_nhl_next_players", (*watched, "--include-players"), NHL_WATCH),
+        Scenario("watched_multi_sport", watched, MULTI_WATCH),
+        Scenario("ingest_hockey_offline", ("ingest", "--sport", "hockey", "--offline")),
+        Scenario("ingest_soccer_offline", ("ingest", "--sport", "soccer", "--offline")),
+        Scenario("refresh_all", ("refresh",), live=True),
+    ]
+
+
+def copy_lake(source: Path, target: Path) -> None:
+    for rel in LAKE_DIRS:
+        src = source / rel
+        if src.exists():
+            shutil.copytree(src, target / rel, copy_function=shutil.copy2, dirs_exist_ok=True)
+    (target / "data" / "predictions").mkdir(parents=True, exist_ok=True)
+
+
+def _files(path: Path) -> list[Path]:
+    return [p for p in path.rglob("*") if p.is_file()] if path.exists() else []
+
+
+def _mtimes(path: Path) -> dict[str, int]:
+    return {str(p): p.stat().st_mtime_ns for p in _files(path)}
+
+
+def _read_text(path: str) -> str | None:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def environment(source: Path) -> dict[str, Any]:
+    import lightgbm  # noqa: PLC0415
+
+    rev = subprocess.run(
+        ["git", "describe", "--always", "--dirty"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    snapshot = {
+        rel: {"files": len(files), "bytes": sum(p.stat().st_size for p in files)}
+        for rel in LAKE_DIRS
+        for files in [_files(source / rel)]
+    }
+    return {
+        "git_revision": rev,
+        "python": platform.python_version(),
+        "polars": pl.__version__,
+        "lightgbm": lightgbm.__version__,
+        "cpu_count": os.cpu_count(),
+        "cgroup_cpu_max": _read_text("/sys/fs/cgroup/cpu.max"),
+        "cgroup_memory_max": _read_text("/sys/fs/cgroup/memory.max"),
+        "worker_settings": "sequential defaults (no worker options exist yet)",
+        "snapshot": snapshot,
+    }
+
+
+def run_once(scenario: Scenario, source: Path) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="sports-ml-bench-") as tmp:
+        root = Path(tmp)
+        copy_lake(source, root)
+        watchlist = root / "config" / "watchlist.toml"
+        watchlist.parent.mkdir(parents=True, exist_ok=True)
+        watchlist.write_text(
+            "".join(f'[[watched]]\nsport = "{s}"\nteam = "{t}"\n\n' for s, t in scenario.watch)
+        )
+        env = {k: v for k, v in os.environ.items() if k != "THE_ODDS_API_KEY"}
+        env["SPORTS_ML_ROOT_DIR"] = str(root)
+        env["SPORTS_ML_WATCHLIST_FILE"] = str(watchlist)
+        log_path = root / "run.log"
+        before = _mtimes(root / "data" / "raw")
+        started = time.perf_counter()
+        with log_path.open("w") as log:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", CLI, *scenario.args],
+                env=env,
+                cwd=REPO_ROOT,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+            # wait4 (unlike Popen.wait) returns this process tree's peak RSS.
+            _, status, usage = os.wait4(proc.pid, 0)
+        elapsed = time.perf_counter() - started
+        after = _mtimes(root / "data" / "raw")
+        return {
+            "elapsed_s": round(elapsed, 2),
+            "exit_code": os.waitstatus_to_exitcode(status),
+            "peak_rss_kib": usage.ru_maxrss,
+            "raw_cache_files_changed": sum(1 for k, v in after.items() if before.get(k) != v),
+            "output_tail": log_path.read_text().strip().splitlines()[-3:],
+        }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--scenarios", nargs="*", help="Scenario names (default: all offline)")
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--include-live", action="store_true")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be >= 1")
+
+    scenarios = build_scenarios(args.source_root / "data" / "silver")
+    unknown = set(args.scenarios or ()) - {s.name for s in scenarios}
+    if unknown:
+        parser.error(f"unknown scenarios {sorted(unknown)}")
+    selected = [
+        s
+        for s in scenarios
+        if (s.name in args.scenarios if args.scenarios else (args.include_live or not s.live))
+    ]
+
+    report: dict[str, Any] = {"environment": environment(args.source_root), "scenarios": {}}
+    failed = False
+    for scenario in selected:
+        runs = [run_once(scenario, args.source_root) for _ in range(args.runs)]
+        elapsed = [r["elapsed_s"] for r in runs]
+        failed = failed or any(r["exit_code"] != 0 for r in runs)
+        report["scenarios"][scenario.name] = {
+            "args": list(scenario.args),
+            "watchlist": [list(w) for w in scenario.watch],
+            "live": scenario.live,
+            "median_elapsed_s": round(statistics.median(elapsed), 2),
+            "runs": runs,
+        }
+        print(f"{scenario.name}: median {statistics.median(elapsed):.2f}s over {elapsed}")
+    text = json.dumps(report, indent=2, default=str)
+    if args.output:
+        args.output.write_text(text)
+    else:
+        print(text)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

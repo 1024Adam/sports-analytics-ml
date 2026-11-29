@@ -13,6 +13,7 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.tables import locked_table_update, write_parquet_atomic
 from sports_ml.sports.soccer.constants import (
     SILVER_CLUB_ALL_COMPETITIONS_SCHEDULE_SCHEMA,
     SILVER_GK_MATCH_LOGS_SCHEMA,
@@ -87,6 +88,7 @@ class SoccerSilverReconciler:
             )
         return combined.unique(subset=unique_keys, keep="last").sort(sort_keys)
 
+    @locked_table_update("matches_path")
     def reconcile_matches(
         self,
         matches_df: pl.DataFrame,
@@ -158,9 +160,10 @@ class SoccerSilverReconciler:
             )
 
         if persist:
-            merged.write_parquet(self.matches_path, compression="zstd")
+            write_parquet_atomic(merged, self.matches_path)
         return merged
 
+    @locked_table_update("team_logs_path")
     def reconcile_team_match_logs(
         self,
         matches_df: pl.DataFrame,
@@ -205,9 +208,10 @@ class SoccerSilverReconciler:
             schema=SILVER_TEAM_MATCH_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.team_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.team_logs_path)
         return merged
 
+    @locked_table_update("outfield_logs_path")
     def reconcile_outfield_match_logs(
         self,
         fpl_outfield_df: pl.DataFrame,
@@ -286,9 +290,10 @@ class SoccerSilverReconciler:
             schema=SILVER_OUTFIELD_MATCH_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.outfield_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.outfield_logs_path)
         return merged
 
+    @locked_table_update("gk_logs_path")
     def reconcile_gk_match_logs(
         self,
         fpl_gk_df: pl.DataFrame,
@@ -341,9 +346,10 @@ class SoccerSilverReconciler:
             schema=SILVER_GK_MATCH_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.gk_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.gk_logs_path)
         return merged
 
+    @locked_table_update("all_competitions_schedule_path")
     def reconcile_all_competitions_schedule(
         self,
         non_league_df: pl.DataFrame,
@@ -385,9 +391,10 @@ class SoccerSilverReconciler:
             schema=SILVER_CLUB_ALL_COMPETITIONS_SCHEDULE_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.all_competitions_schedule_path, compression="zstd")
+            write_parquet_atomic(merged, self.all_competitions_schedule_path)
         return merged
 
+    @locked_table_update("team_shot_micro_logs_path")
     def reconcile_team_shot_micro_logs(
         self,
         shot_micro_df: pl.DataFrame,
@@ -417,5 +424,5 @@ class SoccerSilverReconciler:
             schema=SILVER_TEAM_SHOT_MICRO_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.team_shot_micro_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.team_shot_micro_logs_path)
         return merged

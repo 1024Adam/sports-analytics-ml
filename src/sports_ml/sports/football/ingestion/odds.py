@@ -35,6 +35,8 @@ import httpx
 import polars as pl
 
 from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_cached_json
+from sports_ml.core.data.locks import file_lock
+from sports_ml.core.data.tables import write_parquet_atomic
 from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 from sports_ml.sports.football.constants import (
@@ -317,10 +319,16 @@ class FootballOddsIngestor:
         path = silver_dir / "games.parquet"
         if not path.exists():
             return 0
-        games = pl.read_parquet(path)
-        merged = self.apply_to_games(games, offline=offline)
-        if not merged.equals(games):
-            merged.write_parquet(path, compression="zstd")
+        # Fetch before locking so a slow provider never holds the Silver table lock.
+        historical = self.load_historical_odds()
+        live = self.fetch_live_odds_snapshot(offline=offline)
+        with file_lock(path):
+            games = pl.read_parquet(path)
+            merged = merge_odds_into_games(
+                merge_odds_into_games(games, historical), live, only_unfinished=True
+            )
+            if not merged.equals(games):
+                write_parquet_atomic(merged, path)
         return int(merged["market_prob_home"].is_not_null().sum())
 
 

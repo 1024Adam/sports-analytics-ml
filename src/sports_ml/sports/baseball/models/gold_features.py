@@ -8,6 +8,7 @@ from typing import Any, Final
 import polars as pl
 
 from sports_ml.config import Settings
+from sports_ml.core.data.tables import write_gold_tables
 from sports_ml.sports.baseball.features.player import (
     build_baseball_stage2_batter_features,
     build_baseball_stage2_pitcher_features,
@@ -119,14 +120,11 @@ def _build_and_persist_baseball_gold_features(
         else pl.DataFrame()
     )
 
-    stage1_df.write_parquet(gold_dir / "stage1_game_features.parquet", compression="zstd")
+    gold_tables = {"stage1_game_features.parquet": stage1_df}
     if not stage2_batters_df.is_empty():
-        stage2_batters_df.write_parquet(
-            gold_dir / "stage2_batter_features.parquet", compression="zstd"
-        )
+        gold_tables["stage2_batter_features.parquet"] = stage2_batters_df
     if not stage2_pitchers_df.is_empty():
-        stage2_pitchers_df.write_parquet(
-            gold_dir / "stage2_pitcher_features.parquet", compression="zstd"
-        )
+        gold_tables["stage2_pitcher_features.parquet"] = stage2_pitchers_df
+    write_gold_tables(gold_dir, gold_tables)
 
     return stage1_df, stage2_batters_df, stage2_pitchers_df

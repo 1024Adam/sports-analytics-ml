@@ -15,6 +15,7 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.config import Settings
+from sports_ml.core.data.tables import write_gold_tables
 from sports_ml.core.modeling.predictor import ScheduleMatchupPredictor, ScheduleSpec
 from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.hockey.constants import normalize_tricode
@@ -102,9 +103,10 @@ def build_and_persist_gold_features(
         else pl.DataFrame()
     )
 
-    stage1_df.write_parquet(gold_dir / "stage1_game_features.parquet", compression="zstd")
+    gold_tables = {"stage1_game_features.parquet": stage1_df}
     if not stage2_df.is_empty():
-        stage2_df.write_parquet(gold_dir / "stage2_player_features.parquet", compression="zstd")
+        gold_tables["stage2_player_features.parquet"] = stage2_df
+    write_gold_tables(gold_dir, gold_tables)
 
     return stage1_df, stage2_df, team_feat_df, goalie_feat_df
 

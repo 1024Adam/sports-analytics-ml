@@ -272,6 +272,9 @@ sports-analytics-ml/
 │       │   │   ├── cache.py         # Transparent .csv.gz / .json.gz cache I/O, legacy fallback & in-place compaction
 │       │   │   ├── http.py          # HTTP retry predicates for `tenacity` clients
 │       │   │   ├── frames.py        # Polars/NumPy frame and UTC timestamp helpers
+│       │   │   ├── locks.py         # Cross-process `file_lock` (flock) for shared writes
+│       │   │   ├── tables.py        # Atomic Silver/Gold Parquet writes, per-table update lock, Gold write lock
+│       │   │   ├── concurrency.py   # Opt-in `ConcurrencyLimits` validation + shared `ExecutionBudget` (not yet wired to commands)
 │       │   │   └── health.py        # Upstream data source health check result type
 │       │   └── watchlist/           # Cross-sport watchlist engine
 │       │       ├── watchlist.py     # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
@@ -373,7 +376,7 @@ sports-analytics-ml/
     │   │   └── test_schedule.py     # B2B, rest, travel distance & boundary tests
     │   ├── modeling/                # test_validation, test_predictor, test_context, test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
     │   ├── market/                  # test_market
-    │   ├── data/                    # test_cache_compaction
+    │   ├── data/                    # test_cache_compaction, test_tables (atomic/locked Silver & Gold writes), test_concurrency (limits + execution budget)
     │   ├── watchlist/               # test_watchlist
     │   ├── test_formatting.py
     │   └── test_shared_helpers.py

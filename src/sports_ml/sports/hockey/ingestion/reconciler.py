@@ -11,6 +11,7 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.tables import locked_table_update, write_parquet_atomic
 from sports_ml.sports.hockey.constants import (
     SILVER_GAMES_SCHEMA,
     SILVER_GOALIE_GAME_LOGS_SCHEMA,
@@ -278,6 +279,7 @@ class HockeySilverReconciler:
             )
         return combined.unique(subset=unique_keys, keep="last").sort(sort_keys)
 
+    @locked_table_update("games_path")
     def reconcile_games(
         self,
         nhl_games_df: pl.DataFrame,
@@ -322,9 +324,10 @@ class HockeySilverReconciler:
             merged = _join_external_market_odds(merged, odds_df)
 
         if persist:
-            merged.write_parquet(self.games_path, compression="zstd")
+            write_parquet_atomic(merged, self.games_path)
         return merged
 
+    @locked_table_update("team_logs_path")
     def reconcile_team_game_logs(
         self,
         nhl_team_logs_df: pl.DataFrame,
@@ -363,9 +366,10 @@ class HockeySilverReconciler:
             schema=SILVER_TEAM_GAME_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.team_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.team_logs_path)
         return merged
 
+    @locked_table_update("skater_logs_path")
     def reconcile_skater_game_logs(
         self,
         nhl_skater_logs_df: pl.DataFrame,
@@ -441,9 +445,10 @@ class HockeySilverReconciler:
             schema=SILVER_SKATER_GAME_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.skater_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.skater_logs_path)
         return merged
 
+    @locked_table_update("goalie_logs_path")
     def reconcile_goalie_game_logs(
         self,
         nhl_goalie_logs_df: pl.DataFrame,
@@ -492,9 +497,10 @@ class HockeySilverReconciler:
             schema=SILVER_GOALIE_GAME_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.goalie_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.goalie_logs_path)
         return merged
 
+    @locked_table_update("team_pbp_micro_logs_path")
     def reconcile_team_pbp_micro_logs(
         self,
         team_micro_df: pl.DataFrame,
@@ -524,9 +530,10 @@ class HockeySilverReconciler:
             schema=SILVER_TEAM_PBP_MICRO_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.team_pbp_micro_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.team_pbp_micro_logs_path)
         return merged
 
+    @locked_table_update("skater_pbp_micro_logs_path")
     def reconcile_skater_pbp_micro_logs(
         self,
         skater_micro_df: pl.DataFrame,
@@ -558,5 +565,5 @@ class HockeySilverReconciler:
             schema=SILVER_SKATER_PBP_MICRO_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.skater_pbp_micro_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.skater_pbp_micro_logs_path)
         return merged
