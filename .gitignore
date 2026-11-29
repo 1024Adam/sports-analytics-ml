@@ -37,3 +37,6 @@ htmlcov/
 
 # Personal watchlist (see config/watchlist.example.toml)
 config/watchlist.toml
+
+# Implementation documentation
+docs/features/

@@ -41,7 +41,8 @@ pytest --cov=sports_ml --cov-fail-under=90
 ```
 
 ### Step 5: Update `docs/roadmap.md` & Summarize
-1. Once all four checks in Step 4 exit with code `0`, edit `./docs/roadmap.md` to:
+1. Use `/update-documentation` to review and update directly affected documentation, or explain why no documentation change is needed.
+2. Once all four checks in Step 4 exit with code `0`, edit `./docs/roadmap.md` to:
    - Mark the milestone's **Status** as `` `[x] Completed` ``.
    - Check off `- [x]` every completed deliverable and verification item in that milestone.
-2. Report a concise summary of created/updated files, test coverage results, and which milestone is next.
+3. Report a concise summary of created/updated files, test coverage results, and which milestone is next. Report failed or unrun checks rather than claiming completion.

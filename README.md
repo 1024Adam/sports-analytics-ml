@@ -190,6 +190,7 @@ next_games = predictor.predict_team_next_games("COL", n_games=3, include_players
 ### Engineering & Architecture Skills
 - `/implement-feature` ([SKILL.md](./.github/skills/implement-feature/SKILL.md)): Implement and verify a standalone feature or enhancement directly from a prompt description.
 - `/implement-milestone` ([SKILL.md](./.github/skills/implement-milestone/SKILL.md)): Execute and verify roadmap milestones.
+- `/update-documentation` ([SKILL.md](./.github/skills/update-documentation/SKILL.md)): Review development changes and update directly affected documentation.
 - `/leak-free-feature-audit` ([SKILL.md](./.github/skills/leak-free-feature-audit/SKILL.md)): Audit temporal window functions and run future-mutation invariance tests.
 - `/nhl-data-integration` ([SKILL.md](./.github/skills/nhl-data-integration/SKILL.md)): Reference for Official NHL Web API v1, MoneyPuck CSV/ZIPs, and 2-Tier pre-game lineups.
 - `/onboard-sport-plugin` ([SKILL.md](./.github/skills/onboard-sport-plugin/SKILL.md)): Playbook for adding MLB Baseball or PGA Golf plugins.
