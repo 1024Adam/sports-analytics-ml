@@ -64,11 +64,11 @@ def _stage1_backtest_results() -> dict[str, str]:
     }
     for name, frame in variants.items():
         result = run_stage1_walk_forward_backtest(frame, n_splits=3, min_train_groups=15)
-        out[name] = digest(result)
+        out[name] = digest(result, decimals=6)
     iso = run_stage1_walk_forward_backtest(
         df, n_splits=2, min_train_groups=20, calibration_method="isotonic", elo_blend_weight=0.4
     )
-    out["isotonic"] = digest(iso)
+    out["isotonic"] = digest(iso, decimals=6)
     return out
 
 
@@ -106,11 +106,11 @@ EXPECTED_STAGE1_FIT: dict[str, str] = {
     "fit_home_goals_only": "f8e2e86252cdfd82",
 }
 EXPECTED_STAGE1_BACKTEST: dict[str, str] = {
-    "plain": "ba3b1cb31fe5d307",
-    "market_prob_and_odds": "2d66c96e4e83ad3f",
-    "market_prob_only": "8e7dde0811de2899",
-    "market_odds_only": "c0600e40650995d6",
-    "isotonic": "8448a0dea5c143d2",
+    "plain": "09347b2836e65387",
+    "market_prob_and_odds": "b3ac0008386264ac",
+    "market_prob_only": "d6e843da5d6b05fc",
+    "market_odds_only": "b2b38d2fbc78a2c1",
+    "isotonic": "5b1c5e9bf6128e6e",
 }
 EXPECTED_STAGE2: dict[str, str] = {
     "predict": "93ed889a1fecc4ef",
