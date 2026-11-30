@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -334,6 +335,98 @@ def test_cache_invalidates_when_builder_source_changes(
     builder.write_text("# changed builder")
     _predictor(cache_root).prediction_inputs()
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("source", ["schedule", "completed_game", "boxscore", "moneypuck"])
+def test_source_corrections_reconcile_and_invalidate_warm_cache(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    settings = get_settings(root_dir=cache_root)
+    raw = settings.paths.raw_dir
+    mp_path = raw / "moneypuck" / "teams_2024.csv"
+    mp_path.write_text(
+        "gameId,team,situation,xGoalsFor,xGoalsAgainst,shotAttemptsFor,shotAttemptsAgainst,"
+        "unblockedShotAttemptsFor,unblockedShotAttemptsAgainst,highDangerxGoalsFor,"
+        "highDangerxGoalsAgainst,iceTime,goalsFor,goalsAgainst\n"
+        "2024020001,BOS,5on5,2.75,1.85,55,44,41,32,1.20,0.75,2940,3,1\n"
+    )
+    run_hockey_ingestion(settings, offline=True)
+    calls = _count_builds(monkeypatch)
+    before = _predictor(cache_root).prediction_inputs()
+    _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 1
+
+    expected: int | float | str
+    if source in {"schedule", "completed_game"}:
+        path = raw / "nhl_api" / "schedules" / "club_COL_20242025.json"
+        payload = json.loads(path.read_text())
+        game = payload["games"][0]
+        if source == "schedule":
+            game["startTimeUTC"] = "2024-10-22T22:00:00Z"
+            table, column, game_id, expected = "games", "start_time_utc", 2024020010, 22
+        else:
+            game["gameState"] = "FINAL"
+            game["homeTeam"]["score"] = 3
+            game["awayTeam"]["score"] = 2
+            game["gameOutcome"] = {"lastPeriodType": "REG"}
+            table, column, game_id, expected = "games", "game_state", 2024020010, "FINAL"
+        path.write_text(json.dumps(payload))
+    elif source == "boxscore":
+        path = raw / "nhl_api" / "boxscores" / "2024020001.json"
+        payload = json.loads(path.read_text())
+        payload["playerByGameStats"]["homeTeam"]["forwards"][0]["sog"] = 9
+        path.write_text(json.dumps(payload))
+        table, column, game_id, expected = "skater_game_logs", "sog", 2024020001, 9
+    else:
+        mp_path.write_text(mp_path.read_text().replace("2.75,1.85", "7.75,1.85"))
+        table, column, game_id, expected = "team_game_logs", "xgf_5v5", 2024020001, 7.75
+
+    run_hockey_ingestion(settings, offline=True)
+    row = pl.read_parquet(settings.paths.silver_dir / "hockey" / f"{table}.parquet").filter(
+        pl.col("game_id") == game_id
+    )
+    if source == "schedule":
+        assert row[column][0].hour == expected
+    elif source == "boxscore":
+        assert row.filter(pl.col("player_id") == 8477956)[column][0] == expected
+    elif source == "moneypuck":
+        assert row.filter(pl.col("team") == "BOS")[column][0] == expected
+    else:
+        assert row[column][0] == expected
+
+    cached_predictor = _predictor(cache_root)
+    changed = cached_predictor.prediction_inputs()
+    assert len(calls) == 2
+    assert any(not left.equals(right) for left, right in zip(before, changed, strict=True))
+    cached_prediction = cached_predictor.predict_matchup(
+        "BOS", "COL", date(2024, 10, 22), include_players=True, **_KW
+    )
+    monkeypatch.setenv("SPORTS_ML_HOCKEY_PREDICTION_CACHE", "0")
+    cold_predictor = _predictor(cache_root)
+    cold = cold_predictor.prediction_inputs()
+    assert len(calls) == 3
+    for cached, rebuilt in zip(changed, cold, strict=True):
+        assert_frame_equal(cached, rebuilt)
+    cold_prediction = cold_predictor.predict_matchup(
+        "BOS", "COL", date(2024, 10, 22), include_players=True, **_KW
+    )
+    assert digest(cached_prediction.model_dump()) == digest(cold_prediction.model_dump())
+
+
+def test_removed_silver_input_invalidates_warm_cache(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _count_builds(monkeypatch)
+    original = _predictor(cache_root).prediction_inputs()
+    assert not original[1].is_empty()
+    (cache_root / "data" / "silver" / "hockey" / "skater_game_logs.parquet").unlink()
+    changed = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 2
+    assert changed[1].is_empty()
+    monkeypatch.setenv("SPORTS_ML_HOCKEY_PREDICTION_CACHE", "0")
+    cold = _predictor(cache_root).prediction_inputs()
+    for cached, rebuilt in zip(changed, cold, strict=True):
+        assert_frame_equal(cached, rebuilt)
 
 
 def _publish_with_pause(root: str, started: Any, release: Any, result: Any) -> None:
