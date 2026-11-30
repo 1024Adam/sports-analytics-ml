@@ -15,6 +15,7 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.tables import locked_table_update, write_parquet_atomic
 from sports_ml.sports.baseball.constants import (
     SILVER_BASEBALL_BATTER_LOGS_SCHEMA,
     SILVER_BASEBALL_GAMES_SCHEMA,
@@ -68,6 +69,7 @@ class BaseballSilverReconciler:
             )
         return combined.unique(subset=unique_keys, keep="last").sort(sort_keys)
 
+    @locked_table_update("games_path")
     def reconcile_games(
         self,
         games_df: pl.DataFrame,
@@ -129,9 +131,10 @@ class BaseballSilverReconciler:
             )
 
         if persist:
-            merged.write_parquet(self.games_path, compression="zstd")
+            write_parquet_atomic(merged, self.games_path)
         return merged
 
+    @locked_table_update("team_logs_path")
     def reconcile_team_logs(
         self,
         team_logs_df: pl.DataFrame,
@@ -185,9 +188,10 @@ class BaseballSilverReconciler:
             schema=SILVER_BASEBALL_TEAM_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.team_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.team_logs_path)
         return merged
 
+    @locked_table_update("pitcher_logs_path")
     def reconcile_pitcher_logs(
         self,
         pitcher_logs_df: pl.DataFrame,
@@ -245,9 +249,10 @@ class BaseballSilverReconciler:
             schema=SILVER_BASEBALL_PITCHER_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.pitcher_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.pitcher_logs_path)
         return merged
 
+    @locked_table_update("batter_logs_path")
     def reconcile_batter_logs(
         self,
         batter_logs_df: pl.DataFrame,
@@ -305,5 +310,5 @@ class BaseballSilverReconciler:
             schema=SILVER_BASEBALL_BATTER_LOGS_SCHEMA,
         )
         if persist:
-            merged.write_parquet(self.batter_logs_path, compression="zstd")
+            write_parquet_atomic(merged, self.batter_logs_path)
         return merged

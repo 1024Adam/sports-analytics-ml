@@ -8,6 +8,7 @@ import typer
 
 from sports_ml.cli import context
 from sports_ml.config import get_settings
+from sports_ml.core.data.concurrency import MAX_PROVIDER_REQUESTS, ConcurrencyLimits
 from sports_ml.sports.plugin import IngestRequest
 from sports_ml.sports.registry import get_plugin
 
@@ -59,16 +60,28 @@ def ingest_command(
         bool,
         typer.Option("--offline", help="Reconcile from cached raw files without network calls."),
     ] = False,
+    max_concurrent_requests: Annotated[
+        int,
+        typer.Option(
+            "--max-concurrent-requests",
+            help=(
+                f"Opt-in: allow up to this many simultaneous requests per data provider "
+                f"(1-{MAX_PROVIDER_REQUESTS}). 1 keeps the sequential default."
+            ),
+        ),
+    ] = 1,
 ) -> None:
     """Download, cache, and reconcile raw sport feeds into Silver Parquet tables."""
-    request = IngestRequest(
-        league=league,
-        seasons=seasons,
-        from_year=from_year,
-        current_season=current_season,
-        start_date=start_date,
-        end_date=end_date,
-        offline=offline,
-    )
     with context.usage_errors(ValueError):
+        # Validated before any network or disk work.
+        request = IngestRequest(
+            league=league,
+            seasons=seasons,
+            from_year=from_year,
+            current_season=current_season,
+            start_date=start_date,
+            end_date=end_date,
+            offline=offline,
+            concurrency=ConcurrencyLimits(provider_requests=max_concurrent_requests),
+        )
         get_plugin(sport).ingest(get_settings(), request, context.console)

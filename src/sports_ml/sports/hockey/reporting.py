@@ -16,9 +16,9 @@ from sports_ml.sports.hockey.models.predictor import MatchupPrediction, PlayerMa
 
 def _game_table(predictions: Sequence[MatchupPrediction], *, verbose: bool) -> Table:
     game_table = Table(title="Stage 1 — Calibrated Game Win Probabilities")
-    game_table.add_column("Date", style="cyan", no_wrap=True)
-    game_table.add_column("Matchup", style="bold", no_wrap=True)
-    game_table.add_column("Prediction", justify="center", style="bold")
+    game_table.add_column("Date", style="white", no_wrap=True)
+    game_table.add_column("Matchup", style="cyan", no_wrap=True)
+    game_table.add_column("Prediction", justify="center")
     game_table.add_column("P(Away)", justify="right")
     game_table.add_column("P(Home)", justify="right")
     if verbose:

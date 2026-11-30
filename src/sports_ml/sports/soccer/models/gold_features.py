@@ -6,6 +6,7 @@ import polars as pl
 
 from sports_ml.config import Settings
 from sports_ml.core.data.cache import resolve_cache_read_path
+from sports_ml.core.data.tables import write_gold_tables
 from sports_ml.sports.soccer.features.goalkeeper import build_goalkeeper_rolling_features
 from sports_ml.sports.soccer.features.player import build_soccer_stage2_player_features
 from sports_ml.sports.soccer.features.team import (
@@ -76,6 +77,8 @@ def build_and_persist_soccer_gold_features(
         gk_logs_df if not gk_logs_df.is_empty() else None,
         all_comp_schedule_df=all_comp_df,
         team_shot_micro_logs=shot_micro_df,
+        team_rolling_features=team_feat_df,
+        gk_rolling_features=gk_feat_df,
     )
     stage2_df = (
         build_soccer_stage2_player_features(
@@ -88,8 +91,9 @@ def build_and_persist_soccer_gold_features(
         else pl.DataFrame()
     )
 
-    stage1_df.write_parquet(gold_dir / "stage1_match_features.parquet", compression="zstd")
+    gold_tables = {"stage1_match_features.parquet": stage1_df}
     if not stage2_df.is_empty():
-        stage2_df.write_parquet(gold_dir / "stage2_player_features.parquet", compression="zstd")
+        gold_tables["stage2_player_features.parquet"] = stage2_df
+    write_gold_tables(gold_dir, gold_tables)
 
     return stage1_df, stage2_df, team_feat_df, gk_feat_df

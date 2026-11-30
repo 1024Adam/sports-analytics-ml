@@ -9,6 +9,7 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.core.data.cache import list_cached_files, read_cached_json
+from sports_ml.core.data.concurrency import prefetch
 from sports_ml.orchestration.refresh import IngestionReport
 from sports_ml.sports.hockey.constants import NHL_TEAMS_32, SILVER_TEAM_GAME_LOGS_SCHEMA
 from sports_ml.sports.hockey.ingestion.nhl_api import (
@@ -27,11 +28,14 @@ def _fetch_missing_boxscores(
     *,
     max_games_per_run: int | None = None,
     failures: dict[int, Exception] | None = None,
+    workers: int = 1,
 ) -> tuple[list[pl.DataFrame], list[pl.DataFrame], list[pl.DataFrame]]:
     """Fetch and parse boxscores for completed FINAL games not yet cached.
 
     When `failures` is provided, per-game fetch/parse errors are recorded there and the remaining
-    games are still processed; otherwise the first error propagates.
+    games are still processed; otherwise the first error propagates. With `workers > 1` the
+    boxscores are downloaded concurrently first, then parsed and recorded in game order, so the
+    selection, results and failures match the sequential run.
     """
     final_ids = [
         int(gid)
@@ -45,9 +49,15 @@ def _fetch_missing_boxscores(
     skater_frames: list[pl.DataFrame] = []
     goalie_frames: list[pl.DataFrame] = []
 
+    fetch = prefetch(
+        nhl_client.fetch_game_boxscore,
+        final_ids,
+        workers=workers,
+        stop_on_error=failures is None,
+    )
     for gid in final_ids:
         try:
-            box = nhl_client.fetch_game_boxscore(gid)
+            box = fetch(gid)
             t_df, s_df, g_df = parse_boxscore_payload(box)
         except Exception as exc:
             if failures is None:
@@ -80,6 +90,7 @@ class _IngestState:
     active_season_games: pl.DataFrame | None = None
     boxscore_failures: dict[int, Exception] = field(default_factory=dict)
     boxscores_fetched: int = 0
+    workers: int = 1
 
     def add_boxscores(
         self,
@@ -101,6 +112,7 @@ class _IngestState:
                 games_df,
                 self.seen_boxscore_ids,
                 max_games_per_run=self.max_boxscores,
+                workers=self.workers,
             )
         )
 
@@ -151,14 +163,16 @@ def _fetch_season_schedule(
     club_ttl = 0.0 if refresh is not None and is_act_s else 900.0
     season_sched_parts: list[pl.DataFrame] = []
     failed_clubs: dict[str, Exception] = {}
+    fetch_club = prefetch(
+        lambda team: state.nhl_client.fetch_club_schedule_season(
+            team, season_int, is_active_season=is_act_s, ttl_seconds=club_ttl
+        ),
+        list(NHL_TEAMS_32),
+        workers=state.workers,
+    )
     for team_code in NHL_TEAMS_32:
         try:
-            club_payload = state.nhl_client.fetch_club_schedule_season(
-                team_code,
-                season_int,
-                is_active_season=is_act_s,
-                ttl_seconds=club_ttl,
-            )
+            club_payload = fetch_club(team_code)
             c_df = parse_schedule_payload(club_payload)
             if not c_df.is_empty():
                 season_sched_parts.append(c_df)
@@ -212,6 +226,7 @@ def _ingest_target_seasons(state: _IngestState, plan: _LivePlan) -> None:
                 state.seen_boxscore_ids,
                 max_games_per_run=state.max_boxscores,
                 failures=state.boxscore_failures if state.refresh is not None else None,
+                workers=state.workers,
             )
         )
         state.boxscores_fetched += len(state.seen_boxscore_ids) - known_before

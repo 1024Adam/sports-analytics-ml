@@ -1,6 +1,6 @@
 # Stage 2 Model Training & Feature Importance
 
-> **Related Documents**: [Stage 1 Model Training & Feature Importance](./stage1-model-training.md) | [System Architecture Blueprint](./architecture.md) | [Data & Feature Specification](./hockey-data-and-features.md) | [Phased Implementation Roadmap](./roadmap.md)
+> **Related Documents**: [Stage 1 Model Training & Feature Importance](./stage1-model-training.md) | [System Architecture Blueprint](./architecture.md) | [Data & Feature Specification](./hockey-data-and-features.md)
 
 This document explains **how the Stage 2 Player Matchup Projection pipeline is actually trained** (`src/sports_ml/sports/hockey/models/stage2_player.py`), and reports **which input variables currently drive each skater projection the most**, as a reference for prioritizing future feature engineering work.
 

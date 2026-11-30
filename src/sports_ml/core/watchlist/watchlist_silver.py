@@ -7,7 +7,7 @@ entry points; nothing here knows about a particular sport.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
@@ -167,6 +167,37 @@ def predict_matchup_event(
     )
 
 
+def team_has_upcoming(
+    path: Path,
+    team: str,
+    n_games: int,
+    *,
+    fut_only: bool = False,
+    sort_cols: Sequence[str] = ("game_date", "start_time_utc", "game_id"),
+) -> bool:
+    """Whether a team's next-games selection could contain an unfinished game.
+
+    Mirrors the predictors' selection: any game that is not FINAL qualifies (baseball, with
+    `fut_only`, requires a `FUT` game, else falls back to the last `n_games`, which may include a
+    game in progress). When it is False the selection is only finished games, which the watchlist
+    would discard after predicting them.
+    """
+    if not path.exists():
+        return True  # let the normal path report the missing table
+    cols = ["home_team", "away_team", "game_state", *(sort_cols if fut_only else ())]
+    df = pl.read_parquet(path, columns=list(dict.fromkeys(cols)))
+    games = df.filter((pl.col("home_team") == team) | (pl.col("away_team") == team))
+    if games.is_empty():
+        return True  # an unknown team is reported by the predictor as before
+    pending = pl.col("game_state").str.to_uppercase() != "FINAL"
+    if not fut_only:
+        return not games.filter(pending).is_empty()
+    if not games.filter(pl.col("game_state") == "FUT").is_empty():
+        return True
+    tail = games.sort(list(sort_cols)).tail(max(1, n_games))
+    return not tail.filter(pending).is_empty()
+
+
 def build_silver_adapter(
     settings: Settings,
     *,
@@ -184,6 +215,9 @@ def build_silver_adapter(
     event_seq: bool = False,
     locate: Callable[[Any], GameSlot] | None = None,
     saved_players: Callable[[ScheduledEvent, dict[str, Any]], Any] | None = None,
+    parallel_safe: bool = True,
+    fut_only: bool = False,
+    sort_cols: Sequence[str] = ("game_date", "start_time_utc", "game_id"),
 ) -> WatchlistSportAdapter:
     """Assemble a `WatchlistSportAdapter` over `silver/<sport>/<table>` + `<sport>_predictions`."""
     table_path = settings.paths.silver_dir / sport / table
@@ -207,4 +241,8 @@ def build_silver_adapter(
         load_ledger=lambda: read_ledger(ledger_path),
         ledger_spec=ledger_spec,
         saved_players=saved_players,
+        parallel_safe=parallel_safe,
+        has_upcoming=lambda entry, n: team_has_upcoming(
+            table_path, entry.team, n, fut_only=fut_only, sort_cols=sort_cols
+        ),
     )

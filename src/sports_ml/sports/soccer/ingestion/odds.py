@@ -21,6 +21,11 @@ from typing import Any, Final
 import httpx
 import polars as pl
 
+from sports_ml.core.data.concurrency import (
+    active_budget,
+    async_pool_size,
+    async_provider_slot,
+)
 from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.soccer.constants import EPL_CLUBS, normalize_soccer_club
 
@@ -124,14 +129,15 @@ async def _fetch_espn_epl_odds_async(
     *,
     timeout_seconds: float = 12.0,
 ) -> pl.DataFrame:
-    sem = asyncio.Semaphore(16)
+    budget = active_budget()
+    sem = asyncio.Semaphore(async_pool_size(16, budget))
     async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=True) as client:
 
         async def _fetch_board(token: str | None) -> list[tuple[str, date, str, str]]:
             params: dict[str, Any] = {"limit": 200}
             if token:
                 params["dates"] = token
-            async with sem:
+            async with sem, async_provider_slot(budget, "odds"):
                 try:
                     resp = await client.get(ESPN_EPL_SCOREBOARD_URL, params=params)
                     if resp.status_code != 200:
@@ -187,7 +193,7 @@ async def _fetch_espn_epl_odds_async(
             ev_id: str, m_date: date, h_code: str, a_code: str
         ) -> dict[str, Any] | None:
             url = f"{ESPN_EPL_CORE_EVENTS_URL}/{ev_id}/competitions/{ev_id}/odds"
-            async with sem:
+            async with sem, async_provider_slot(budget, "odds"):
                 try:
                     resp = await client.get(url)
                     if resp.status_code != 200:

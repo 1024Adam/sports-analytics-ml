@@ -19,6 +19,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import ExecutionBudget
 from sports_ml.core.formatting import format_outcome_probabilities
 from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
@@ -133,11 +134,11 @@ def render_watchlist_table(
     """Single chronological table: date, sport, league, matchup, prediction and probabilities."""
     has_draw = any(r.draw for r in rows)
     table = Table(title=title)
-    table.add_column("Date", style="cyan", no_wrap=True)
+    table.add_column("Date", style="white", no_wrap=True)
     table.add_column("Sport", no_wrap=True)
     table.add_column("League", no_wrap=True)
-    table.add_column("Matchup", style="bold", no_wrap=True)
-    table.add_column("Prediction", justify="center", style="bold", min_width=10)
+    table.add_column("Matchup", style="cyan", no_wrap=True)
+    table.add_column("Prediction", justify="center", min_width=10)
     table.add_column("P(Away)", justify="right", min_width=7)
     if has_draw:
         table.add_column("P(Draw)", justify="right", min_width=7)
@@ -206,6 +207,7 @@ def run_watchlist_command(
     show_warnings: bool = False,
     debug: bool = False,
     verbose: bool = False,
+    budget: ExecutionBudget | None = None,
 ) -> int:
     """Run `predict --watched`; returns the process exit code (non-zero only if all failed).
 
@@ -222,6 +224,7 @@ def run_watchlist_command(
         adapters,
         n_games=n_games,
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
+        budget=budget,
     )
     render_watchlist_overview(console, result, show_warnings=show_warnings, verbose=verbose)
     # Per-sport extras only (warnings, Stage 2 players, QB cards): the table is unified above.
@@ -324,6 +327,7 @@ def run_watchlist_today_command(
     show_warnings: bool = False,
     debug: bool = False,
     verbose: bool = False,
+    budget: ExecutionBudget | None = None,
 ) -> int:
     """Run `predict --watched --today`; returns the process exit code."""
     if not config.teams:
@@ -337,6 +341,7 @@ def run_watchlist_today_command(
         adapters,
         clock=lambda: utc_now(),
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
+        budget=budget,
     )
     if offline:
         result.warnings.append("offline mode: schedules come from cached data and may be stale.")

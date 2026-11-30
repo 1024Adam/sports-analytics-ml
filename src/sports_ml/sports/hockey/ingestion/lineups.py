@@ -19,6 +19,7 @@ import httpx
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
+from sports_ml.core.data.concurrency import ambient_provider_slot
 from sports_ml.sports.hockey.constants import NHL_TEAMS_32, normalize_tricode
 from sports_ml.sports.hockey.ingestion.nhl_api import parse_roster_payload
 
@@ -57,12 +58,15 @@ def fetch_dailyfaceoff_starting_goalies(
         )
     }
     try:
-        with httpx.Client(
-            timeout=timeout_seconds,
-            follow_redirects=True,
-            transport=transport,
-            headers=headers,
-        ) as client:
+        with (
+            ambient_provider_slot("dailyfaceoff"),
+            httpx.Client(
+                timeout=timeout_seconds,
+                follow_redirects=True,
+                transport=transport,
+                headers=headers,
+            ) as client,
+        ):
             resp = client.get(url)
             resp.raise_for_status()
             html = resp.text

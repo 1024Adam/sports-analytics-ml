@@ -1,6 +1,6 @@
 # MLB & NPB Baseball Data Contracts & Feature Engineering Specification
 
-> **Related Documents**: [System Architecture Blueprint](./architecture.md) | [Hockey Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md) | [Implementation Roadmap](./roadmap.md)
+> **Related Documents**: [System Architecture Blueprint](./architecture.md) | [Hockey Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md)
 
 ## 1. Unified Multi-League Baseball Architecture (`MLB` + `NPB`)
 

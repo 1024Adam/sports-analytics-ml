@@ -20,6 +20,8 @@ import polars as pl
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path, write_gzip_bytes
+from sports_ml.core.data.concurrency import ExecutionBudget, provider_slot
+from sports_ml.core.data.http import retry_after_wait
 from sports_ml.core.market.market import devig_probabilities
 from sports_ml.sports.soccer.constants import SILVER_MATCHES_SCHEMA, normalize_soccer_club
 from sports_ml.sports.soccer.ingestion.fpl_api import make_canonical_match_id
@@ -335,28 +337,33 @@ class FootballDataClient:
         base_url: str = FOOTBALL_DATA_BASE_URL,
         timeout_seconds: float = 20.0,
         transport: httpx.BaseTransport | None = None,
+        budget: ExecutionBudget | None = None,
     ) -> None:
         self.cache_dir = cache_dir
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.transport = transport
+        self.budget = budget
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     @retry(
         reraise=True,
         stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=0.5, min=0.5, max=4.0),
+        wait=retry_after_wait(wait_exponential(multiplier=0.5, min=0.5, max=4.0)),
         retry=retry_if_exception_type((httpx.TransportError, httpx.HTTPStatusError)),
     )
     def _download_csv_text(self, season_code: str) -> str:
         url = f"{self.base_url}/{season_code}/E0.csv"
         headers = {"User-Agent": DEFAULT_USER_AGENT}
-        with httpx.Client(
-            timeout=self.timeout_seconds,
-            follow_redirects=True,
-            transport=self.transport,
-            headers=headers,
-        ) as client:
+        with (
+            provider_slot(self.budget, "football-data"),
+            httpx.Client(
+                timeout=self.timeout_seconds,
+                follow_redirects=True,
+                transport=self.transport,
+                headers=headers,
+            ) as client,
+        ):
             resp = client.get(url)
             resp.raise_for_status()
             return resp.text

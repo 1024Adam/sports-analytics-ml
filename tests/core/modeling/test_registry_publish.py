@@ -114,6 +114,9 @@ def test_publication_failure_restores_versioned_and_latest(
         assert loaded.stage2_model.tag == "s2"
     assert _no_staging_left(registry)
 
+    _save(registry, "recovered", stage2=_Model("s2-recovered"))
+    assert _latest_tag(registry) == "recovered"
+
 
 def test_require_stage2_refuses_stage1_only_and_keeps_previous(tmp_path: Path) -> None:
     registry = ModelRegistry(tmp_path)

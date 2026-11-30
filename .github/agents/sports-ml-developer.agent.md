@@ -34,11 +34,11 @@ For every feature generator, rating system, or model pipeline you build, write `
 3. **End-to-End Smoke Test**: Verify that walk-forward training and prediction produce valid, calibrated probabilities in $(0, 1)$ where $P(\text{Home Win}) + P(\text{Away Win}) = 1$.
 
 ## Approach
-1. **Read the Plan**: Check `docs/` (e.g., `docs/architecture.md`, `docs/roadmap.md`) and inspect existing code to understand the target milestone.
+1. **Read the Design Context**: Check `docs/` (especially `docs/architecture.md` and the relevant sport specification) and inspect existing code. Use `docs/roadmap.md` only if it exists; do not infer milestone scope or status from stale references.
 2. **Track Tasks**: Break the milestone into concrete implementation and testing steps using `#tool:todo`.
 3. **Implement Incrementally**: Write clean, modular code following the `core/` vs. `sports/<sport>/` boundary (`core` <- `sports/<sport>` <- `cli`).
 4. **Verify Thoroughly**: Run `ruff check .`, `ruff format --check .`, `mypy src tests`, and `pytest --cov=sports_ml --cov-fail-under=90` via `#tool:execute`. Fix all test failures, type issues, or lint warnings before finishing.
-5. **Update Status**: Check off completed milestone items in `docs/roadmap.md` (if present) and summarize what was built, verified, and what is ready for the next milestone.
+5. **Update Documentation**: Use the `/update-documentation` skill for every development task to review and update directly affected documentation; explain when no documentation change is needed. Check off milestone items in `docs/roadmap.md` only if present and actually completed and verified, then summarize what was built, verified, and what is ready for the next milestone.
 
 ## Output Format
 When completing an implementation turn:

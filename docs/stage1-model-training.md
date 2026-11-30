@@ -1,6 +1,6 @@
 # Stage 1 Model Training & Feature Importance
 
-> **Related Documents**: [System Architecture Blueprint](./architecture.md) | [Data & Feature Specification](./hockey-data-and-features.md) | [Phased Implementation Roadmap](./roadmap.md)
+> **Related Documents**: [System Architecture Blueprint](./architecture.md) | [Data & Feature Specification](./hockey-data-and-features.md)
 
 This document explains **how the Stage 1 Game Outcome Model is actually trained** (`src/sports_ml/sports/hockey/models/stage1_game.py`), and reports **which input variables currently drive its win-probability predictions the most**, as a reference for prioritizing future feature engineering work.
 

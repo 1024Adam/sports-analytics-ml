@@ -11,6 +11,7 @@ import typer
 from rich.table import Table
 
 from sports_ml.config import get_settings
+from sports_ml.core.data.concurrency import ConcurrencyLimits, make_budget
 from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
     WatchlistConfigError,
@@ -118,6 +119,7 @@ def run_watchlist_predict(
     show_warnings: bool = False,
     debug: bool = False,
     today: bool = False,
+    concurrency: ConcurrencyLimits | None = None,
 ) -> None:
     from sports_ml.cli import context
     from sports_ml.cli.render.watchlist import run_watchlist_command, run_watchlist_today_command
@@ -126,6 +128,7 @@ def run_watchlist_predict(
     console = context.console
     settings = get_settings()
     _path, config = _load_watchlist()
+    budget = make_budget(concurrency or ConcurrencyLimits())
 
     plugins = [get_plugin(slug) for slug in available_sports()]
     sync: dict[str, Callable[[], None]] = {
@@ -154,6 +157,7 @@ def run_watchlist_predict(
             show_warnings=show_warnings,
             debug=debug,
             verbose=verbose,
+            budget=budget,
         )
     else:
         code = run_watchlist_command(
@@ -168,6 +172,7 @@ def run_watchlist_predict(
             show_warnings=show_warnings,
             debug=debug,
             verbose=verbose,
+            budget=budget,
         )
     if code != 0:
         raise typer.Exit(code=code)

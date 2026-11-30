@@ -59,6 +59,8 @@ def build_watchlist_adapter(
             id_key="game_id", date_key="game_date", seq_key="event_seq", league_key="league"
         ),
         event_seq=True,
+        fut_only=True,
+        sort_cols=("game_date", "start_time_utc", "event_seq", "game_id"),
         sync=sync,
         load_predictor=lambda path: BaseballMatchupPredictor.from_artifacts(
             path, settings=settings

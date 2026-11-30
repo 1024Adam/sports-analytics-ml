@@ -44,5 +44,5 @@ uv run pytest --cov=sports_ml --cov-fail-under=90
 ```
 
 ### Step 5: Update Documentation & Summarize
-1. Once all four checks in Step 4 exit with code `0`, update any directly affected documentation (such as `./README.md`, `./docs/architecture.md`, `./docs/hockey-data-and-features.md`, or `./docs/soccer-data-and-features.md`) if CLI options, schemas, or feature definitions changed.
-2. Report a concise summary of created/updated files, how the prompt's feature requirements were satisfied, and test/verification results.
+1. Use `/update-documentation` to review and update directly affected documentation, or explain why no documentation change is needed.
+2. Report a concise summary of created/updated files, how the prompt's feature requirements were satisfied, and test/verification results. Report failed or unrun checks rather than claiming completion.

@@ -1,5 +1,5 @@
 # Data Lakehouse & Model Artifacts (never commit raw/processed data or binaries)
-data/
+/data/
 artifacts/
 *.parquet
 *.pkl
@@ -37,3 +37,6 @@ htmlcov/
 
 # Personal watchlist (see config/watchlist.example.toml)
 config/watchlist.toml
+
+# Implementation documentation
+docs/features/

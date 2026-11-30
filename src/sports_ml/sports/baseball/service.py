@@ -10,12 +10,14 @@ import polars as pl
 from rich.console import Console
 
 from sports_ml.config import RANDOM_SEED, Settings
+from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.modeling.evaluation import (
     evaluate_multiclass_probabilities,
     evaluate_probabilities,
 )
+from sports_ml.core.modeling.predictor import matchup_concurrency
 from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.orchestration.refresh import (
     IngestionReport,
@@ -96,6 +98,7 @@ def run_baseball_ingestion(
     offline: bool = False,
     refresh: IngestionReport | None = None,
     console: Console | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> pl.DataFrame:
     """Execute hybrid MLB StatsAPI + Statcast + NPB ingestion and reconcile into Silver tables.
 
@@ -131,6 +134,7 @@ def run_baseball_ingestion(
         offline=offline,
         refresh=refresh,
         console=out,
+        budget=budget,
     )
     frames = _IngestFrames()
 
@@ -169,6 +173,7 @@ def ingest_baseball(settings: Settings, request: IngestRequest, console: Console
         end_date=request.end_date,
         offline=request.offline,
         console=console,
+        budget=make_budget(request.concurrency),
     )
     console.print(
         f"[bold green]Ingestion complete[/bold green] for sport='baseball' "
@@ -388,25 +393,26 @@ def predict_baseball(settings: Settings, request: PredictRequest, console: Conso
         )
     b_predictor = BaseballMatchupPredictor.from_artifacts(artifact_dir, settings=settings)
     b_predictions: list[BaseballMatchupPrediction]
-    if request.team:
-        b_predictions = b_predictor.predict_team_next_games(
-            request.team,
-            n_games=request.n_games if request.n_games is not None else 1,
-            from_date=request.game_date,
-            include_players=request.include_players,
-            offline=request.offline,
-            persist_ledger=True,
-        )
-    else:
-        b_predictions = b_predictor.predict_date(
-            target_date,
-            league=lg_mode,
-            include_players=request.include_players,
-            matchup_filter=request.matchup,
-            event_seq=request.game_seq,
-            offline=request.offline,
-            persist_ledger=True,
-        )
+    with matchup_concurrency(b_predictor, request.concurrency):
+        if request.team:
+            b_predictions = b_predictor.predict_team_next_games(
+                request.team,
+                n_games=request.n_games if request.n_games is not None else 1,
+                from_date=request.game_date,
+                include_players=request.include_players,
+                offline=request.offline,
+                persist_ledger=True,
+            )
+        else:
+            b_predictions = b_predictor.predict_date(
+                target_date,
+                league=lg_mode,
+                include_players=request.include_players,
+                matchup_filter=request.matchup,
+                event_seq=request.game_seq,
+                offline=request.offline,
+                persist_ledger=True,
+            )
     render_baseball_predictions(
         console, b_predictions, verbose=request.verbose, show_warnings=request.show_warnings
     )

@@ -16,11 +16,14 @@ snap logs) and `availability.py` (as-of snapshots); the package re-exports every
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 
 import polars as pl
 
 from sports_ml.core.data.frames import cast_to_schema as _cast_to_schema
+from sports_ml.core.data.locks import file_lock
+from sports_ml.core.data.tables import write_parquet_atomic
 from sports_ml.sports.football.constants import (
     SILVER_FOOTBALL_AVAILABILITY_SCHEMA,
     SILVER_FOOTBALL_GAMES_SCHEMA,
@@ -119,16 +122,17 @@ class FootballSilverReconciler:
         persist: bool,
     ) -> pl.DataFrame:
         incoming_typed = _cast_to_schema(incoming, schema)
-        if path.exists():
-            existing = _cast_to_schema(pl.read_parquet(path), schema)
-            combined = pl.concat([existing, incoming_typed], how="vertical")
-        else:
-            combined = incoming_typed
-        merged = combined.unique(subset=unique_keys, keep="last", maintain_order=True).sort(
-            sort_keys
-        )
-        if persist:
-            merged.write_parquet(path, compression="zstd")
+        with file_lock(path) if persist else nullcontext():
+            if path.exists():
+                existing = _cast_to_schema(pl.read_parquet(path), schema)
+                combined = pl.concat([existing, incoming_typed], how="vertical")
+            else:
+                combined = incoming_typed
+            merged = combined.unique(subset=unique_keys, keep="last", maintain_order=True).sort(
+                sort_keys
+            )
+            if persist:
+                write_parquet_atomic(merged, path)
         return merged
 
     def read_games(self) -> pl.DataFrame:

@@ -1,6 +1,6 @@
 # NFL Football Data Contracts & Feature Engineering Specification
 
-> **Related Documents**: [System Architecture Blueprint](./architecture.md) | [Hockey Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md) | [MLB & NPB Baseball Data & Feature Specification](./baseball-data-and-features.md) | [Implementation Roadmap](./roadmap.md)
+> **Related Documents**: [System Architecture Blueprint](./architecture.md) | [Hockey Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md) | [MLB & NPB Baseball Data & Feature Specification](./baseball-data-and-features.md)
 
 The football plugin (`src/sports_ml/sports/football/`, `--sport football --league nfl`) models the **National Football League** under the shared two-stage architecture. `nfl` is the only implemented league and the default; the `league` column and league-partitioned registries keep `ncaaf` reserved (the adapter rejects it as unimplemented) so a college plugin can be added without restructuring.
 

@@ -15,6 +15,8 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import LoadOnceCache
+from sports_ml.core.data.tables import write_gold_tables
 from sports_ml.core.modeling.predictor import ScheduleMatchupPredictor, ScheduleSpec
 from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.hockey.constants import normalize_tricode
@@ -88,6 +90,8 @@ def build_and_persist_gold_features(
         skater_logs_df if not skater_logs_df.is_empty() else None,
         goalie_logs_df if not goalie_logs_df.is_empty() else None,
         team_pbp_micro_logs=team_micro_df,
+        team_rolling_features=team_feat_df,
+        goalie_rolling_features=goalie_feat_df if not goalie_feat_df.is_empty() else None,
     )
     stage2_df = (
         build_stage2_player_features(
@@ -100,9 +104,10 @@ def build_and_persist_gold_features(
         else pl.DataFrame()
     )
 
-    stage1_df.write_parquet(gold_dir / "stage1_game_features.parquet", compression="zstd")
+    gold_tables = {"stage1_game_features.parquet": stage1_df}
     if not stage2_df.is_empty():
-        stage2_df.write_parquet(gold_dir / "stage2_player_features.parquet", compression="zstd")
+        gold_tables["stage2_player_features.parquet"] = stage2_df
+    write_gold_tables(gold_dir, gold_tables)
 
     return stage1_df, stage2_df, team_feat_df, goalie_feat_df
 
@@ -135,7 +140,7 @@ class HockeyMatchupPredictor(
             stage2_model=stage2_model,
             settings=settings,
         )
-        self._live_odds_cache: dict[date, pl.DataFrame] = {}
+        self._live_odds_cache: LoadOnceCache[date, pl.DataFrame] = LoadOnceCache()
 
     def _append_to_prediction_ledger(self, prediction: MatchupPrediction) -> Path:
         """Append prediction record to `data/predictions/hockey_predictions.parquet`."""
@@ -159,9 +164,7 @@ class HockeyMatchupPredictor(
         away_code = normalize_tricode(away_team)
 
         stage1_df, stage2_df, team_feat_df, goalie_feat_df = (
-            _gold_bundle
-            if _gold_bundle is not None
-            else build_and_persist_gold_features(self.settings)
+            _gold_bundle if _gold_bundle is not None else self.prediction_inputs()
         )
 
         matchup_row_df = synthesize_matchup_row_if_missing(

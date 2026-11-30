@@ -22,6 +22,8 @@ registry and only forecast rows are used for forecast seasons.
 from __future__ import annotations
 
 import io
+import os
+import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -36,7 +38,9 @@ import httpx
 import polars as pl
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from sports_ml.core.data.concurrency import ExecutionBudget, provider_slot
 from sports_ml.core.data.http import is_retryable
+from sports_ml.core.data.locks import file_lock
 from sports_ml.sports.football.constants import (
     COVERED_ROOF_TYPES,
     FOOTBALL_STADIUMS,
@@ -283,9 +287,16 @@ class OpenMeteoForecastClient:
     def _write(path: Path, frame: pl.DataFrame) -> None:
         buf = io.BytesIO()
         frame.write_parquet(buf, compression="zstd")
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_bytes(buf.getvalue())
-        tmp.replace(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with file_lock(path):
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as tmp_file:
+                    tmp_file.write(buf.getvalue())
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     def load_cached(self) -> pl.DataFrame:
         """Return every cached hourly forecast row (empty frame if none)."""
@@ -316,8 +327,15 @@ def sync_football_forecasts(
     now: datetime | None = None,
     first_season: int = FORECAST_FIRST_SEASON,
     max_workers: int = SYNC_MAX_WORKERS,
+    budget: ExecutionBudget | None = None,
 ) -> ForecastSyncReport:
-    """Fetch or load cached forecasts per outdoor venue-season; API errors are recorded."""
+    """Fetch or load cached forecasts per outdoor venue-season; API errors are recorded.
+
+    Under an opt-in `budget` the pool is capped at the per-provider request limit and each job
+    holds a provider slot; without one the standalone `max_workers` behavior is unchanged.
+    """
+    if budget is not None:
+        max_workers = min(max_workers, budget.limits.provider_requests)
     now = now or datetime.now(tz=UTC)
     report = ForecastSyncReport()
     historical: dict[tuple[str, int], list[date]] = defaultdict(list)
@@ -372,7 +390,8 @@ def sync_football_forecasts(
     def run(job: tuple[str, Callable[[], tuple[pl.DataFrame, bool]]]) -> tuple[str, bool, str]:
         label, call = job
         try:
-            _frame, cached = call()
+            with provider_slot(budget, "open-meteo"):
+                _frame, cached = call()
         except (httpx.HTTPError, ForecastUnavailableError, ValueError) as exc:
             return label, False, str(exc)
         return label, cached, ""

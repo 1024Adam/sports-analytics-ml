@@ -24,12 +24,12 @@ Every sport plugin executes a unified **Two-Stage Prediction Pipeline** built on
 
 ## Documentation
 
+- [Agent Guidance](./AGENTS.md)
 - [System Architecture Blueprint](./docs/architecture.md)
 - [NHL Data Contracts & Feature Specification](./docs/hockey-data-and-features.md)
 - [EPL Soccer Data Contracts & Feature Specification](./docs/soccer-data-and-features.md)
 - [MLB & NPB Baseball Data Contracts & Feature Specification](./docs/baseball-data-and-features.md)
 - [NFL Football Data Contracts & Feature Specification](./docs/football-data-and-features.md)
-- [Phased Implementation Roadmap](./docs/roadmap.md)
 - [Contributing & Anti-Leakage Guidelines](./CONTRIBUTING.md)
 - [Security Policy](./SECURITY.md)
 - [MIT License](./LICENSE)
@@ -68,6 +68,9 @@ uv run sports-ml predict --sport hockey --verbose --show-warnings
 # 1. Backfill all EPL seasons from a starting year through the active season (FPL + Understat + Football-Data)
 uv run sports-ml ingest --sport soccer --from-year 2023
 
+# Optional: up to 4 simultaneous requests per provider (default 1, sequential); same Silver output
+uv run sports-ml ingest --sport soccer --current-season --max-concurrent-requests 4
+
 # 2. Train Stage 1 (3-Way 1X2 + Goals) and Stage 2 (Outfield & GK Projections)
 uv run sports-ml train --sport soccer --include-stage2
 
@@ -91,16 +94,20 @@ uv run sports-ml score-predictions --sport football
 ### Refresh Current-Season Data & Retrain (all sports or one)
 ```bash
 # Catch up the active season for hockey, soccer, baseball (MLB + NPB) and football (NFL),
-# rebuild Gold features, and retrain Stage 1 + Stage 2 for each sport (sequentially)
+# rebuild Gold features, and retrain Stage 1 + Stage 2 for each sport (up to four sports at once by default)
 uv run sports-ml refresh
 
 # One sport (baseball also accepts --league mlb|npb|all; --version sets the artifact tag, default v1)
 uv run sports-ml refresh --sport hockey
 uv run sports-ml refresh --sport baseball --league npb
+
+# Sports refresh up to four at once by default (each still ingests, checks, trains and publishes in order); force sequential:
+uv run sports-ml refresh --max-concurrent-sports 1
 ```
 - **Training scope**: retraining uses *all* eligible completed history already in Silver (not just the current season) and always includes Stage 2. A bundle is published only if both stages train; the previous `artifacts/<sport>/latest` stays intact otherwise. Bundles are staged, validated, then swapped in, so a failed write never leaves a mixed old/new bundle (a Stage 1-only save also no longer leaves an old `stage2_model.pkl` behind).
 - **Catch-up scope**: only the active season is refreshed, and active-season feeds are force-revalidated instead of trusting short TTLs. Hockey re-fetches every club schedule and fetches *every* completed game without a cached boxscore (no 14-day or 120-game limit; future fixtures are ignored). Soccer refreshes the FPL and Football-Data season feeds (the CLI date options are not used). Baseball refreshes MLB and NPB through their own sources and reports each league separately, and also downloads every missing completed MLB boxscore for the active season (cached permanently; the first run is ~2,400 requests) so Stage 2 has player logs. The NPB source provides no boxscore feed, so NPB gets Stage 1 data only (reported as a warning). Football re-syncs the nflverse active-season assets. Completeness is judged per game ID / asset, never by the newest date.
 - **Failures vs. warnings**: a required source failing (NHL schedule or boxscores, Football-Data, FPL, MLB/NPB schedule, nflverse schedule/play-by-play/player stats, or a stale-cache fallback for them) fails that sport and it is *not* retrained. Optional feeds (MoneyPuck, Understat, FPL player summaries, odds, weather, snap counts, injuries, Next Gen Stats) and delayed upstream data only produce visible warnings. Not every upstream offers date-granular incremental downloads; the summary never claims more than was verified.
+- **Concurrent sports (default `min(4, CPU count)`)**: `--max-concurrent-sports N` (1-4) refreshes that many sports at the same time (live: 283 s sequential, 193 s with 2, 168 s with 4, at roughly 2.3 GiB vs 3.2 GiB peak memory; `1` forces sequential); `--max-concurrent-requests N` (1-4) bounds simultaneous requests per provider. Each sport runs its own full pipeline and publishes only its own bundle, a failing sport never affects another, the summary keeps the requested sport order, and a refresh of a sport that is already being refreshed (for example from another terminal) is rejected instead of interleaved. `--max-concurrent-requests` stays at 1 by default.
 - **Summary & exit code**: a per-sport table (ingestion outcome, warnings, training date coverage and bundle path, or the failure) is printed, remaining sports still run after a failure, and the exit code is non-zero if any requested sport failed. A run with no new games still retrains.
 - **First run**: refresh never guesses a historical start year. With no usable history it syncs the active season and stops with guidance such as `uv run sports-ml ingest --sport hockey --from-year 2023`; run that backfill once, then `refresh`.
 
@@ -119,6 +126,8 @@ uv run sports-ml predict --watched                  # alias: uv run sports-ml pr
 uv run sports-ml predict --watched --games 3 --include-players --offline
 uv run sports-ml predict --watched --verbose --show-warnings
 uv run sports-ml predict --watched --debug          # also stream sync/timing progress (-d works on any predict)
+uv run sports-ml predict --watched --include-players --max-concurrent-matchups 1   # matchups run up to 4 at once by default; 1 forces sequential
+uv run sports-ml predict --watched --max-concurrent-sports 1                       # sports sync/predict up to 4 at once by default; 1 forces sequential
 uv run sports-ml predict --watched --today          # alias: predict watched --today
 uv run sports-ml predict --watched --today --include-players --offline
 ```
@@ -131,6 +140,17 @@ The list lives in `config/watchlist.toml` (git-ignored; see `config/watchlist.ex
 - **Started, finished, postponed, cancelled or ambiguous**: status only, never a new prediction. The latest ledger row recorded strictly before kickoff is shown, labelled `saved <timestamp> (historical)`, but only if it can be verified (matched by real event ID, plus league/`event_seq` for baseball; placeholder `-1` IDs are never treated as IDs, and a date/teams match is used only when unambiguous). Otherwise it prints `no verified pregame prediction`. Soccer's ledger de-duplicates per match, so an earlier pregame row may already have been overwritten.
 - **Player projections** for started games are shown only if actually stored and verifiably tied to the saved row (football's player ledger); otherwise the output says they are unavailable.
 - **Outcomes**: a day with no watched-team games is a successful empty result. Status-only games are not failures. A missing model or schedule for a game that needs a prediction is shown as `SKIPPED` and the exit code is non-zero only if errors occurred and no prediction could be produced. A failed live sync always prints a warning that cached schedules may be incomplete (also when no games are found); `--offline` uses cached Silver schedules, which can be stale.
+
+### Concurrency Controls & Returning to Sequential
+
+| Command | Option | Range | Default |
+| --- | --- | --- | --- |
+| `predict` | `--max-concurrent-matchups N` | 1-4 | `min(4, CPU count)` |
+| `predict --watched` | `--max-concurrent-sports N` | 1-4 | `min(4, CPU count)` |
+| `refresh` | `--max-concurrent-sports N` | 1-4 | `min(4, CPU count)` |
+| `refresh`, `ingest` | `--max-concurrent-requests N` | 1-4 | 1 (provider requests are serial unless raised) |
+
+Output, Silver tables, prediction-ledger rows and published bundles are identical at any setting (football matchups always run sequentially); only timing and memory change. Set the sport and matchup options to `1` to return to the original sequential behaviour, for example `uv run sports-ml refresh --max-concurrent-sports 1` or `uv run sports-ml predict --watched --max-concurrent-matchups 1 --max-concurrent-sports 1`. Invalid values are rejected before any work starts. Measured on this repository's 20-CPU snapshot (medians; the live refresh is two runs): `predict --watched` for three NHL teams 40 s originally and 12 s now, the multi-sport `--watched` run 117 s and 24 s, and the all-sport `refresh` 266 s sequentially and 169 s by default, which raises peak memory from about 2.4 to 3.0 GiB. Reproduce with `uv run python benchmarks/baseline.py --help`; details are in `docs/features/parallel-workflows.md` (a local, git-ignored plan).
 
 ### 3. Developer & Audit Commands
 ```bash
@@ -190,6 +210,7 @@ next_games = predictor.predict_team_next_games("COL", n_games=3, include_players
 ### Engineering & Architecture Skills
 - `/implement-feature` ([SKILL.md](./.github/skills/implement-feature/SKILL.md)): Implement and verify a standalone feature or enhancement directly from a prompt description.
 - `/implement-milestone` ([SKILL.md](./.github/skills/implement-milestone/SKILL.md)): Execute and verify roadmap milestones.
+- `/update-documentation` ([SKILL.md](./.github/skills/update-documentation/SKILL.md)): Review development changes and update directly affected documentation.
 - `/leak-free-feature-audit` ([SKILL.md](./.github/skills/leak-free-feature-audit/SKILL.md)): Audit temporal window functions and run future-mutation invariance tests.
 - `/nhl-data-integration` ([SKILL.md](./.github/skills/nhl-data-integration/SKILL.md)): Reference for Official NHL Web API v1, MoneyPuck CSV/ZIPs, and 2-Tier pre-game lineups.
 - `/onboard-sport-plugin` ([SKILL.md](./.github/skills/onboard-sport-plugin/SKILL.md)): Playbook for adding MLB Baseball or PGA Golf plugins.

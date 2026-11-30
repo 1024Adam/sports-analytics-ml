@@ -19,6 +19,7 @@ from typing import Final
 import polars as pl
 
 from sports_ml.config import Settings
+from sports_ml.core.data.tables import write_gold_tables
 from sports_ml.sports.football.adapter import FootballAdapter
 from sports_ml.sports.football.features.availability import (
     AVAILABILITY_FEATURE_COLUMNS,
@@ -369,8 +370,7 @@ def build_and_persist_football_gold_features(
     )
     if persist:
         gold = settings.paths.gold_dir / "football"
-        gold.mkdir(parents=True, exist_ok=True)
-        features.write_parquet(gold / "stage1_features.parquet", compression="zstd")
+        write_gold_tables(gold, {"stage1_features.parquet": features})
     return features
 
 
@@ -413,6 +413,5 @@ def build_and_persist_football_stage2_features(
     )
     if persist:
         gold = settings.paths.gold_dir / "football"
-        gold.mkdir(parents=True, exist_ok=True)
-        frame.write_parquet(gold / "stage2_features.parquet", compression="zstd")
+        write_gold_tables(gold, {"stage2_features.parquet": frame})
     return frame

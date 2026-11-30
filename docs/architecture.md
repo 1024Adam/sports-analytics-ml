@@ -1,10 +1,10 @@
 # System Architecture Blueprint
 
-> **Related Documents**: [NHL Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md) | [MLB & NPB Baseball Data & Feature Specification](./baseball-data-and-features.md) | [NFL Football Data & Feature Specification](./football-data-and-features.md) | [Implementation Roadmap](./roadmap.md)
+> **Related Documents**: [NHL Data & Feature Specification](./hockey-data-and-features.md) | [EPL Soccer Data & Feature Specification](./soccer-data-and-features.md) | [MLB & NPB Baseball Data & Feature Specification](./baseball-data-and-features.md) | [NFL Football Data & Feature Specification](./football-data-and-features.md)
 
 ## 1. Executive Summary & Design Goals
 
-`sports-analytics-ml` is a modular, leak-free machine learning platform built in **Python 3.11+** using **Polars** and **PyArrow**. Supporting **NHL Hockey (`--sport hockey`)**, **EPL Soccer (`--sport soccer`)**, **MLB & NPB Baseball (`--sport baseball --league mlb|npb|all`, Phase 5 Roadmap)**, and **NFL Football (`--sport football --league nfl`, Phase 6 Roadmap)**, the system ingests historical and daily schedule, roster, play-by-play/shot-quality/pitch-tracking, and specialist (goaltending/goalkeeping/starting pitching) data, engineers strictly pre-game temporal features, and executes a **Two-Stage Prediction Pipeline**:
+`sports-analytics-ml` is a modular, leak-free machine learning platform built in **Python 3.11+** using **Polars** and **PyArrow**. It supports **NHL Hockey (`--sport hockey`)**, **EPL Soccer (`--sport soccer`)**, **MLB & NPB Baseball (`--sport baseball --league mlb|npb|all`)**, and **NFL Football (`--sport football --league nfl`)**. The system ingests historical and daily schedule, roster, play-by-play/shot-quality/pitch-tracking, and specialist (goaltending/goalkeeping/starting pitching) data, engineers strictly pre-game temporal features, and executes a **Two-Stage Prediction Pipeline**:
 
 1. **Stage 1 — Game Outcome Model (Mandatory)**: Produces calibrated win probabilities $P(\text{Home Win})$ and $P(\text{Away Win}) = 1 - P(\text{Home Win})$, alongside expected team scoring pace context, evaluated via walk-forward time-series backtesting (**Log Loss**, **Brier Score**, and Expected Calibration Error).
 2. **Stage 2 — Player Matchup Stat Projections (Optional)**: On-demand per-player predictions for both teams' active rosters in a matchup (Skaters: expected goals, assists, points, shots on goal, TOI, and point/goal probabilities; Goalies: expected shots against, saves, goals against, save %), conditioned on Stage 1 game environment and opponent strength.
@@ -176,6 +176,10 @@ Every sport is reached through one `SportPlugin` (a `runtime_checkable` `Protoco
 
 ## 5. Repository Directory Structure
 
+This is a representative map of the current repository, not a complete file inventory.
+There is no maintained `docs/roadmap.md`; milestone work needs a current roadmap or a
+self-contained user-provided specification.
+
 ```text
 sports-analytics-ml/
 ├── .github/
@@ -199,21 +203,21 @@ sports-analytics-ml/
 │   │   │   └── SKILL.md             # Playbook for adding MLB Baseball & PGA Golf plugins
 │   │   ├── predict-matchup/
 │   │   │   └── SKILL.md             # /predict-matchup Stage 1 & Stage 2 CLI workflow
-│   │   └── train-models/
-│   │       └── SKILL.md             # /train-models Gold feature build & model bundle fit
+│   │   ├── train-models/
+│   │   │   └── SKILL.md             # /train-models Gold feature build & model bundle fit
+│   │   └── update-documentation/
+│   │       └── SKILL.md             # Review and synchronize directly affected documentation
 │   └── workflows/
 │       ├── ci.yml                   # Fast offline CI gate (ruff, mypy, pytest)
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
 ├── docs/
 │   ├── architecture.md              # This system architecture blueprint
-│   ├── roadmap.md                   # Phased implementation milestones & test gates
 │   ├── hockey-data-and-features.md  # NHL schemas, data sources & feature specs
 │   ├── soccer-data-and-features.md  # EPL schemas, data sources & feature specs
 │   ├── baseball-data-and-features.md # MLB/NPB schemas, data sources & feature specs
 │   ├── football-data-and-features.md # NFL schemas, data sources & feature specs
 │   ├── stage1-model-training.md     # Hockey Stage 1 training notes & feature importance
 │   ├── stage2-model-training.md     # Hockey Stage 2 training notes & feature importance
-│   └── refactor-plan.md             # Structure & modularity remediation plan (phases 0-7)
 ├── data/                            # Git-ignored local data lakehouse (Parquet + Gzip raw cache)
 │   ├── raw/                         # Gzip-compressed (.csv.gz, .json.gz) HTTP caches + .meta.json sidecars
 │   ├── bronze/                      # Normalized typed Parquet tables
@@ -223,6 +227,7 @@ sports-analytics-ml/
 ├── artifacts/                       # Git-ignored trained model bundles + metadata.json fingerprints
 ├── .gitignore                       # Blocks data/, artifacts/, .venv/, and caches from git
 ├── .python-version                  # Pins local uv/Python environment to 3.11 (matching CI)
+├── AGENTS.md                        # Shared agent guidance and links to detailed repository rules
 ├── README.md                        # Quickstart guide, CLI examples & skill catalog
 ├── pyproject.toml                   # Dependencies, ruff, mypy, and pytest configuration
 ├── uv.lock                          # Reproducible transitive dependency lockfile
@@ -238,7 +243,7 @@ sports-analytics-ml/
 │       │   └── render/
 │       │       └── watchlist.py     # Watchlist run Rich rendering
 │       ├── orchestration/
-│       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
+│       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation + refresh lock, optional concurrent sports, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
 │       ├── core/                    # SPORT-AGNOSTIC ML ENGINE
 │       │   ├── __init__.py          # Package marker only (no re-exports; import the real module)
@@ -257,6 +262,8 @@ sports-analytics-ml/
 │       │   │   ├── validation.py    # Walk-forward expanding & sliding window time-series splitters
 │       │   │   ├── evaluation.py    # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
 │       │   │   ├── registry.py      # Artifact serialization, metadata & model registry
+│       │   │   ├── context.py       # Run-scoped PredictionContext: shared Gold/Silver inputs, rebuilt when input files change
+│       │   │   ├── ledger.py        # Prediction-ledger appends; captured/replayed writes and ordered concurrent matchups (`run_matchups`)
 │       │   │   └── predictor.py     # Shared two-stage matchup predictor template
 │       │   ├── market/              # Evaluation-only market math (never feeds features)
 │       │   │   ├── market.py        # Odds conversion, de-vigging, edge/ROI evaluation & market-column firewall
@@ -264,13 +271,17 @@ sports-analytics-ml/
 │       │   │   └── odds.py          # The-Odds-API payload traversal helpers
 │       │   ├── data/                # Data plumbing
 │       │   │   ├── cache.py         # Transparent .csv.gz / .json.gz cache I/O, legacy fallback & in-place compaction
-│       │   │   ├── http.py          # HTTP retry predicates for `tenacity` clients
+│       │   │   ├── http.py          # HTTP retry predicates and `Retry-After`-aware backoff for `tenacity` clients
 │       │   │   ├── frames.py        # Polars/NumPy frame and UTC timestamp helpers
+│       │   │   ├── locks.py         # Cross-process `file_lock` (flock) for shared writes
+│       │   │   ├── tables.py        # Atomic Silver/Gold Parquet writes, per-table update lock, Gold write lock
+│       │   │   ├── concurrency.py   # Opt-in `ConcurrencyLimits` validation, shared `ExecutionBudget`, ordered `map_ordered` / `prefetch` helpers (used by `ingest --max-concurrent-requests`)
 │       │   │   └── health.py        # Upstream data source health check result type
 │       │   └── watchlist/           # Cross-sport watchlist engine
 │       │       ├── watchlist.py     # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
-│       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator)
-│       │       └── watchlist_today.py  # `--today` slate classification over the same adapters
+│       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator, upcoming-game preflight)
+│       │       ├── watchlist_saved.py  # Latest verifiable pregame ledger row for started/finished games
+│       │       └── watchlist_today.py  # `--today` slate classification, concurrent per-sport/per-game runs over the same adapters
 │       └── sports/
 │           ├── plugin.py            # `SportPlugin` protocol + `IngestRequest` / `PredictRequest`
 │           ├── registry.py          # `get_plugin` / `register_plugin` / `available_sports`; `BUILTIN_SPORTS`
@@ -349,7 +360,8 @@ sports-analytics-ml/
 │           └── soccer/              # EPL SOCCER PLUGIN
 │               ├── plugin.py        # SoccerPlugin: the `SportPlugin` implementation (`PLUGIN`)
 │               ├── adapter.py       # SoccerAdapter implementing SportAdapter
-│               ├── service.py       # Per-sport orchestration (incl. the ingestion steps)
+│               ├── service.py       # Per-sport orchestration (ingest / features / train / predict)
+│               ├── ingestion_steps.py # Ingest state and live-feed fetching (overlapping providers, concurrent FPL summaries)
 │               ├── watchlist.py     # Soccer team resolver + watchlist adapter
 │               ├── reporting.py     # Rich renderers for predictions and reports
 │               ├── constants.py     # EPL teams, aliases, Silver schemas
@@ -365,19 +377,20 @@ sports-analytics-ml/
     │   │   ├── test_temporal_leakage.py # Property tests proving future mutations never alter past features
     │   │   ├── test_ratings.py      # Elo update, HFA, OT handling & offseason regression tests
     │   │   └── test_schedule.py     # B2B, rest, travel distance & boundary tests
-    │   ├── modeling/                # test_validation, test_predictor, test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
+    │   ├── modeling/                # test_validation, test_predictor, test_context, test_ledger (captured ledger writes, ordered concurrent matchups), test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
     │   ├── market/                  # test_market
-    │   ├── data/                    # test_cache_compaction
+    │   ├── data/                    # test_cache_compaction, test_tables (atomic/locked Silver & Gold writes), test_concurrency (limits + execution budget)
     │   ├── watchlist/               # test_watchlist
     │   ├── test_formatting.py
     │   └── test_shared_helpers.py
+    ├── fixtures/                    # Shared test data; `providers.py` is a thread-safe fake HTTP provider (latency, rendezvous overlap proof, failure injection)
     ├── golden/                      # Golden-digest regression tests for the Phase 5 function splits (+ `digest.py` helper)
     ├── orchestration/               # test_refresh
     └── sports/
         ├── baseball/ football/ hockey/ soccer/   # one folder per sport, same shape:
         │   ├── models/              # test_stage1_model, test_stage2_player
         │   ├── features/            # Sport feature tests (rolling, Elo, schedule, micro, ...)
-        │   ├── ingestion/           # Parser, schema normalization & ID reconciliation tests
+        │   ├── ingestion/           # Parser, schema normalization & ID reconciliation tests; hockey/soccer `test_parallel_ingestion.py` (sequential-vs-concurrent equivalence, in-flight caps, retries)
         │   └── test_*_cli_e2e.py, test_*odds_firewall.py, adapter/constants tests at the sport root
         └── football/synthetic*.py   # Shared synthetic NFL fixtures
 ```
@@ -392,7 +405,7 @@ Built with `typer` and `rich`. The CLI is designed around two workflows: a **str
 #### A. Streamlined Daily & Setup Workflow
 You do **not** need to manually run `features build` or `backtest` just to train a model or predict tonight's games:
 * `sports-ml train` automatically builds/updates the Gold feature tables from your Silver data if they are missing or stale before fitting the model.
-* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command.
+* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command. `--max-concurrent-matchups N` (1-4, default 4 capped at the CPU count; `1` forces sequential) predicts matchups concurrently, and with `--watched` `--max-concurrent-sports N` (1-4, default 4 capped at the CPU count) syncs and predicts sports at the same time, both with identical output and ledger rows (football's matchups always run sequentially).
 
 ```bash
 # First-Time Setup (or periodic monthly retrain):
@@ -416,7 +429,7 @@ Used when experimenting with new features, auditing data, or measuring out-of-sa
 
 | Command | Purpose | Required for Daily Predictions? |
 | :--- | :--- | :--- |
-| `sports-ml ingest` | Downloads/caches raw NHL API & MoneyPuck data into Silver Parquet tables. | Automatic during `predict` |
+| `sports-ml ingest` | Downloads/caches raw NHL API & MoneyPuck data into Silver Parquet tables. `--max-concurrent-requests N` (1-4, default 1) opts in to bounded concurrent provider requests with identical output. | Automatic during `predict` |
 | `sports-ml features build` | Recomputes pre-game rolling windows, Elo, goalie GSAx, and roster weights into Gold Parquet tables without hitting the network. | Automatic during `train` and `predict` |
 | `sports-ml backtest` | **"Time Machine" Evaluator**: Simulates training and predicting across historical seasons month-by-month to score Log Loss, Brier Score, and calibration against baselines. | **No** (Evaluation / R&D only) |
 | `sports-ml train` | Fits the production LightGBM + Calibrator bundle on all completed games and saves to `artifacts/` with a `metadata.json` schema fingerprint. | Run once initially, then periodically (e.g., weekly/monthly) |
@@ -585,5 +598,6 @@ Live pre-game predictions surface explicit confidence indicators in the `Predict
 * **Git SHA is audit-only.** `git_commit_sha` is recorded for traceability and is not enforced.
 * **What the hashes do not cover.** They protect against corruption, partial writes, and swapping a pickle alone, **not** against someone who can rewrite both the pickle and `metadata.json`.
 * **Atomic publication.** A bundle is written to a staging directory, loaded back and validated, and only then swapped into place, so a failed publish never leaves a half-written bundle (the previous bundle is restored on failure).
+* **Process-shared writes.** Raw Gzip and NFL Parquet/weather caches and prediction-ledger updates use per-target POSIX file locks with a 30-second timeout; model bundle publication is serialized per sport. Lock files are retained under the user's system temporary directory so processes cannot bypass a lock by racing to recreate an unlinked lock file. This is local-host coordination, not distributed locking; lock timeout errors are surfaced to the caller.
 
 

@@ -10,11 +10,15 @@ appends to `data/predictions/baseball_predictions.parquet`, and scores the live 
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import polars as pl
 
+from sports_ml.core.modeling.context import silver_parquet_inputs
+from sports_ml.core.modeling.ledger import run_matchups
 from sports_ml.core.modeling.predictor import (
     BaseMatchupPredictor,
     append_ledger_row,
@@ -58,10 +62,38 @@ def _read_silver_table(silver_dir: Path, name: str) -> pl.DataFrame:
     return pl.read_parquet(path) if path.exists() else pl.DataFrame()
 
 
+class BaseballPredictionInputs(NamedTuple):
+    """Gold frames plus the Silver tables read for pregame lineup resolution."""
+
+    stage1_df: pl.DataFrame
+    stage2_bat_df: pl.DataFrame
+    stage2_pit_df: pl.DataFrame
+    games_df: pl.DataFrame
+    pitcher_logs_df: pl.DataFrame
+    batter_logs_df: pl.DataFrame
+
+
 class BaseballMatchupPredictor(
     BaseMatchupPredictor[Stage1BaseballGameModel, Stage2BaseballPlayerModel]
 ):
     """Unified two-stage inference service for MLB & NPB baseball matchups."""
+
+    def _build_prediction_inputs(self) -> BaseballPredictionInputs:
+        stage1_df, stage2_bat_df, stage2_pit_df = build_and_persist_baseball_gold_features(
+            self.settings, league="all"
+        )
+        silver_dir = self.settings.paths.silver_dir / "baseball"
+        return BaseballPredictionInputs(
+            stage1_df,
+            stage2_bat_df,
+            stage2_pit_df,
+            _read_silver_table(silver_dir, "games.parquet"),
+            _read_silver_table(silver_dir, "pitcher_game_logs.parquet"),
+            _read_silver_table(silver_dir, "batter_game_logs.parquet"),
+        )
+
+    def _prediction_input_paths(self) -> Iterable[Path]:
+        return silver_parquet_inputs(self.settings.paths.silver_dir / "baseball")
 
     def _synthesize_matchup_row_if_missing(
         self,
@@ -130,13 +162,15 @@ class BaseballMatchupPredictor(
             else "MLB"
         )
 
-        stage1_df, stage2_bat_df, stage2_pit_df = build_and_persist_baseball_gold_features(
-            self.settings, league="all"
+        inputs: BaseballPredictionInputs = self.prediction_inputs()
+        stage1_df, stage2_bat_df, stage2_pit_df = (
+            inputs.stage1_df,
+            inputs.stage2_bat_df,
+            inputs.stage2_pit_df,
         )
-        silver_dir = self.settings.paths.silver_dir / "baseball"
-        games_df = _read_silver_table(silver_dir, "games.parquet")
-        pitcher_logs_df = _read_silver_table(silver_dir, "pitcher_game_logs.parquet")
-        batter_logs_df = _read_silver_table(silver_dir, "batter_game_logs.parquet")
+        games_df = inputs.games_df
+        pitcher_logs_df = inputs.pitcher_logs_df
+        batter_logs_df = inputs.batter_logs_df
 
         match_row_df = self._synthesize_matchup_row_if_missing(
             stage1_df,
@@ -248,21 +282,43 @@ class BaseballMatchupPredictor(
         if event_seq is not None:
             games_df = games_df.filter(pl.col("event_seq") == int(event_seq))
 
-        results: list[BaseballMatchupPrediction] = []
-        for r in games_df.sort(["start_time_utc", "event_seq", "game_id"]).iter_rows(named=True):
-            results.append(
-                self.predict_matchup(
-                    home_team=str(r["home_team"]),
-                    away_team=str(r["away_team"]),
-                    game_date=game_date,
-                    league=str(r["league"]),
-                    event_seq=int(r.get("event_seq") or 1),
-                    include_players=include_players,
-                    offline=offline,
-                    persist_ledger=persist_ledger,
-                )
+        return self._predict_games(
+            games_df.sort(["start_time_utc", "event_seq", "game_id"]),
+            include_players=include_players,
+            offline=offline,
+            persist_ledger=persist_ledger,
+        )
+
+    def _predict_games(
+        self,
+        games: pl.DataFrame,
+        *,
+        include_players: bool,
+        offline: bool,
+        persist_ledger: bool,
+        game_date: date | None = None,
+    ) -> list[BaseballMatchupPrediction]:
+        """Predict each Silver game row in order; matchups may run concurrently (opt-in)."""
+
+        def predict(r: dict[str, Any]) -> BaseballMatchupPrediction:
+            return self.predict_matchup(
+                home_team=str(r["home_team"]),
+                away_team=str(r["away_team"]),
+                game_date=game_date or r["game_date"],
+                league=str(r["league"]),
+                event_seq=int(r.get("event_seq") or 1),
+                include_players=include_players,
+                offline=offline,
+                persist_ledger=persist_ledger,
             )
-        return results
+
+        rows = list(games.iter_rows(named=True))
+        if self.matchup_workers > 1 and len(rows) > 1:
+            self.prediction_inputs()  # one shared build before the workers start
+            return self.ordered_matchups(
+                run_matchups(predict, rows, workers=self.matchup_workers, budget=self.budget)
+            )
+        return [predict(r) for r in rows]
 
     def predict_team_next_games(
         self,
@@ -293,17 +349,9 @@ class BaseballMatchupPredictor(
             fut = team_games.filter(pl.col("game_state") == "FUT")
             upcoming = fut if not fut.is_empty() else team_games.tail(n_games)
 
-        selected = upcoming.head(max(1, n_games))
-        return [
-            self.predict_matchup(
-                home_team=str(r["home_team"]),
-                away_team=str(r["away_team"]),
-                game_date=r["game_date"],
-                league=str(r["league"]),
-                event_seq=int(r.get("event_seq") or 1),
-                include_players=include_players,
-                offline=offline,
-                persist_ledger=persist_ledger,
-            )
-            for r in selected.iter_rows(named=True)
-        ]
+        return self._predict_games(
+            upcoming.head(max(1, n_games)),
+            include_players=include_players,
+            offline=offline,
+            persist_ledger=persist_ledger,
+        )

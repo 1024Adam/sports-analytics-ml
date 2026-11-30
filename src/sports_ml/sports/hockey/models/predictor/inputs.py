@@ -10,6 +10,7 @@ import polars as pl
 
 from sports_ml.config import Settings
 from sports_ml.core.data.cache import read_cached_json
+from sports_ml.core.data.concurrency import LoadOnceCache, active_budget
 from sports_ml.core.features.ratings import compute_elo_win_probability
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, compare_against_baselines
 from sports_ml.core.modeling.predictor import append_ledger_row, coalesce_right_columns
@@ -201,7 +202,7 @@ def append_to_prediction_ledger(
 
 def resolve_matchup_market_odds(
     settings: Settings,
-    live_odds_cache: dict[date, pl.DataFrame],
+    live_odds_cache: LoadOnceCache[date, pl.DataFrame],
     s1_row: dict[str, object],
     home_code: str,
     away_code: str,
@@ -222,17 +223,18 @@ def resolve_matchup_market_odds(
     if offline:
         return (None, None, None, None)
 
-    if game_date not in live_odds_cache:
-        ing = NHLOddsIngestor(cache_dir=settings.paths.raw_dir / "odds")
+    def load_day_odds() -> pl.DataFrame:
+        # Each request inside the ingestor holds its own "odds" provider slot.
+        ing = NHLOddsIngestor(cache_dir=settings.paths.raw_dir / "odds", budget=active_budget())
         espn_df = ing.fetch_espn_date_odds(game_date, offline=False)
         live_df = ing.fetch_live_odds_snapshot(offline=False)
-        live_odds_cache[game_date] = (
+        return (
             pl.concat([espn_df, live_df], how="vertical")
             if not espn_df.is_empty() and not live_df.is_empty()
             else (espn_df if not espn_df.is_empty() else live_df)
         )
 
-    day_odds = live_odds_cache[game_date]
+    day_odds = live_odds_cache.get_or_load(game_date, load_day_odds)
     if day_odds.is_empty():
         return (None, None, None, None)
 
