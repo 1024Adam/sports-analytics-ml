@@ -13,6 +13,9 @@ from sports_ml.core.data.concurrency import (
     MAX_SPORT_WORKERS,
     ConcurrencyLimits,
     ExecutionBudget,
+    make_budget,
+    map_ordered,
+    prefetch,
 )
 from sports_ml.core.errors import UserInputError
 
@@ -99,3 +102,49 @@ def test_nested_slots_release_after_an_error() -> None:
     with budget.sport_slot(), budget.matchup_slot(), budget.provider_request("nhl"):
         pass
     assert budget.snapshot().acquired["sport"] == 2
+
+
+def _double(value: int) -> int:
+    if value == 3:
+        raise ValueError("three")
+    return value * 2
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_map_ordered_returns_outcomes_in_input_order(workers: int) -> None:
+    outcomes = map_ordered(_double, [1, 2, 3, 4, 5], workers=workers)
+
+    assert [o.value for o in outcomes] == [2, 4, None, 8, 10]
+    assert isinstance(outcomes[2].error, ValueError)
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_map_ordered_stop_on_error_ends_at_the_first_failure(workers: int) -> None:
+    outcomes = map_ordered(_double, [1, 2, 3, 4, 5], workers=workers, stop_on_error=True)
+
+    assert [o.value for o in outcomes[:2]] == [2, 4]
+    assert len(outcomes) == 3 and isinstance(outcomes[2].error, ValueError)
+
+
+def test_prefetch_with_one_worker_is_the_function_itself() -> None:
+    assert prefetch(_double, [1, 2], workers=1) is _double
+
+
+def test_prefetch_computes_each_distinct_item_once_and_replays_errors() -> None:
+    calls: list[int] = []
+
+    def fn(value: int) -> int:
+        calls.append(value)
+        return _double(value)
+
+    get = prefetch(fn, [1, 2, 2, 3, 1], workers=3)
+
+    assert sorted(calls) == [1, 2, 3]
+    assert [get(1), get(2), get(2), get(1)] == [2, 4, 4, 2]
+    with pytest.raises(ValueError, match="three"):
+        get(3)
+
+
+def test_make_budget_is_none_for_the_sequential_default() -> None:
+    assert make_budget(ConcurrencyLimits()) is None
+    assert make_budget(ConcurrencyLimits(provider_requests=2)) is not None

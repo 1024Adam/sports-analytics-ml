@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import numpy as np
 import polars as pl
 import pytest
 
+from sports_ml.core.data.concurrency import ConcurrencyLimits, ExecutionBudget
 from sports_ml.sports.football.constants import (
     COVERED_ROOF_TYPES,
     make_football_game_id,
@@ -831,3 +833,51 @@ def test_snap_logs_keep_all_positions_and_depth_charts_keep_all_formations() -> 
     kickoff = games.filter(pl.col("game_id") == gid)["start_time_utc"][0]
     assert (modern["as_of_time_utc"] < kickoff).all()
     assert modern.filter(pl.col("position") == "QB")["depth_rank"][0] == 1
+
+
+def _peak_tracking_sync(
+    tmp_path: Path, silver: SyntheticSilver, budget: ExecutionBudget | None
+) -> tuple[int, int]:
+    lock = threading.Lock()
+    in_flight = peak = requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak, requests
+        with lock:
+            in_flight += 1
+            requests += 1
+            peak = max(peak, in_flight)
+        try:
+            threading.Event().wait(0.05)
+        finally:
+            with lock:
+                in_flight -= 1
+        return httpx.Response(200, json=_hourly_payload("_previous_day1", 50.0, 6.0, None))
+
+    client = OpenMeteoForecastClient(
+        tmp_path / "wx", transport=httpx.MockTransport(handler), retry_attempts=1
+    )
+    sync_football_forecasts(
+        silver.games, client, now=datetime(2024, 3, 1, tzinfo=UTC), budget=budget
+    )
+    return peak, requests
+
+
+def test_forecast_pool_keeps_its_default_workers_without_a_budget(
+    tmp_path: Path, silver: SyntheticSilver
+) -> None:
+    peak, requests = _peak_tracking_sync(tmp_path, silver, None)
+
+    assert requests > 2 and peak > 2
+
+
+@pytest.mark.parametrize("cap", [1, 2])
+def test_forecast_pool_obeys_an_opt_in_budget(
+    tmp_path: Path, silver: SyntheticSilver, cap: int
+) -> None:
+    budget = ExecutionBudget(ConcurrencyLimits(provider_requests=cap))
+
+    peak, requests = _peak_tracking_sync(tmp_path, silver, budget)
+
+    assert requests > 2 and peak == cap
+    assert budget.snapshot().peak_in_flight["provider:open-meteo"] == cap

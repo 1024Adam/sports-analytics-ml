@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx
 import numpy as np
 import polars as pl
 from rich.console import Console
@@ -18,6 +16,7 @@ from sports_ml.core.data.cache import (
     read_cached_bytes,
     read_cached_json,
 )
+from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.features.seasons import expand_target_seasons
 from sports_ml.core.modeling.evaluation import evaluate_multiclass_probabilities
@@ -47,6 +46,11 @@ from sports_ml.sports.soccer.ingestion import (
     parse_understat_player_matches_payload,
     parse_understat_team_matches_payload,
 )
+from sports_ml.sports.soccer.ingestion_steps import (
+    _Feeds,
+    _fetch_live_feeds,
+    _IngestState,
+)
 from sports_ml.sports.soccer.models import (
     SoccerMatchupPrediction,
     SoccerMatchupPredictor,
@@ -65,34 +69,6 @@ from sports_ml.sports.soccer.reporting import (
 SLUG = "soccer"
 
 
-@dataclass
-class _IngestState:
-    """Frames and FPL lookups accumulated while ingesting from caches and the network."""
-
-    match_frames: list[pl.DataFrame] = field(default_factory=list)
-    fd_box_frames: list[pl.DataFrame] = field(default_factory=list)
-    us_team_frames: list[pl.DataFrame] = field(default_factory=list)
-    us_player_frames: list[pl.DataFrame] = field(default_factory=list)
-    outfield_frames: list[pl.DataFrame] = field(default_factory=list)
-    gk_frames: list[pl.DataFrame] = field(default_factory=list)
-    teams_map: dict[int, str] = field(default_factory=dict)
-    squad_df: pl.DataFrame = field(default_factory=pl.DataFrame)
-    fd_final_count: int | None = None
-    fpl_final_count: int | None = None
-
-
-@dataclass(frozen=True)
-class _Feeds:
-    """Upstream clients and their raw cache directories."""
-
-    fpl: FPLAPIClient
-    understat: UnderstatClient
-    football_data: FootballDataClient
-    raw_fpl_dir: Path
-    raw_us_dir: Path
-    raw_fd_dir: Path
-
-
 def run_soccer_ingestion(
     settings: Settings,
     *,
@@ -103,8 +79,13 @@ def run_soccer_ingestion(
     max_player_summaries_per_team: int = 25,
     refresh: IngestionReport | None = None,
     console: Console | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> pl.DataFrame:
     """Execute hybrid FPL + Understat + Football-Data ingestion and reconcile into Silver tables.
+
+    A `budget` (opt-in, see `core.data.concurrency`) overlaps the independent provider requests
+    and downloads FPL player summaries concurrently, bounded per provider; results are applied to
+    the ingestion state in the sequential order, and `None` keeps the sequential path.
 
     With `refresh`, the active-season feeds are force-revalidated and failures are recorded on
     `refresh` (Football-Data and FPL are required; Understat and player summaries are optional).
@@ -120,9 +101,9 @@ def run_soccer_ingestion(
 
     reconciler = SoccerSilverReconciler(silver_dir=silver_dir)
     feeds = _Feeds(
-        fpl=FPLAPIClient(cache_dir=raw_fpl_dir),
-        understat=UnderstatClient(cache_dir=raw_us_dir),
-        football_data=FootballDataClient(cache_dir=raw_fd_dir),
+        fpl=FPLAPIClient(cache_dir=raw_fpl_dir, budget=budget),
+        understat=UnderstatClient(cache_dir=raw_us_dir, budget=budget),
+        football_data=FootballDataClient(cache_dir=raw_fd_dir, budget=budget),
         raw_fpl_dir=raw_fpl_dir,
         raw_us_dir=raw_us_dir,
         raw_fd_dir=raw_fd_dir,
@@ -150,6 +131,7 @@ def run_soccer_ingestion(
             active_season=active_season,
             refresh=refresh,
             max_player_summaries_per_team=max_player_summaries_per_team,
+            workers=budget.limits.provider_requests if budget is not None else 1,
         )
     _load_cached_element_summaries(state, feeds, active_season)
 
@@ -211,111 +193,6 @@ def _load_cached_fpl(state: _IngestState, feeds: _Feeds, active_season: int) -> 
         fx_df = parse_fixtures_payload(fixtures_cached, state.teams_map, season=active_season)
         if not fx_df.is_empty():
             state.match_frames.append(fx_df)
-
-
-def _fetch_live_feeds(
-    state: _IngestState,
-    feeds: _Feeds,
-    *,
-    target_seasons: set[int],
-    active_season: int,
-    refresh: IngestionReport | None,
-    max_player_summaries_per_team: int,
-) -> None:
-    _fetch_season_feeds(state, feeds, target_seasons, active_season, refresh)
-    fpl_ready = _fetch_fpl_bootstrap_and_fixtures(state, feeds, active_season, refresh)
-    if fpl_ready and not state.squad_df.is_empty():
-        _fetch_player_summaries(state, feeds, max_player_summaries_per_team, refresh)
-
-
-def _fetch_season_feeds(
-    state: _IngestState,
-    feeds: _Feeds,
-    target_seasons: set[int],
-    active_season: int,
-    refresh: IngestionReport | None,
-) -> None:
-    for s_int in sorted(target_seasons):
-        is_act = s_int >= active_season
-        force_fresh = refresh is not None and is_act
-        try:
-            m_df, b_df = feeds.football_data.fetch_season_csv(
-                s_int, is_active_season=is_act, ttl_seconds=0.0 if force_fresh else 21600.0
-            )
-            if not m_df.is_empty():
-                state.match_frames.append(m_df)
-                if is_act:
-                    state.fd_final_count = m_df.filter(pl.col("game_state") == "FINAL").height
-            if not b_df.is_empty():
-                state.fd_box_frames.append(b_df)
-        except Exception as exc:
-            if refresh is not None and _is_not_published(exc):
-                refresh.warn(f"Football-Data {s_int} season CSV is not published yet", exc)
-            elif refresh is not None:
-                refresh.fail(f"Football-Data {s_int} season CSV refresh failed", exc)
-        try:
-            us_df = feeds.understat.fetch_season_team_matches(
-                s_int, ttl_seconds=0.0 if force_fresh else 21600.0
-            )
-            if not us_df.is_empty():
-                state.us_team_frames.append(us_df)
-        except Exception as exc:
-            if refresh is not None:
-                refresh.warn(
-                    f"Understat {s_int} team xG refresh failed; xG features may be stale", exc
-                )
-
-
-def _fetch_fpl_bootstrap_and_fixtures(
-    state: _IngestState,
-    feeds: _Feeds,
-    active_season: int,
-    refresh: IngestionReport | None,
-) -> bool:
-    """Fetch FPL bootstrap and fixtures; returns whether both succeeded."""
-    try:
-        bootstrap = feeds.fpl.fetch_bootstrap_static(
-            ttl_seconds=0.0 if refresh is not None else 3600.0
-        )
-        state.teams_map = parse_bootstrap_teams_map(bootstrap)
-        state.squad_df = parse_bootstrap_squad_df(bootstrap)
-        fixtures_raw = feeds.fpl.fetch_fixtures(ttl_seconds=0.0 if refresh is not None else 1800.0)
-        fx_df = parse_fixtures_payload(fixtures_raw, state.teams_map, season=active_season)
-        if not fx_df.is_empty():
-            state.match_frames.append(fx_df)
-            state.fpl_final_count = fx_df.filter(pl.col("game_state") == "FINAL").height
-        return True
-    except Exception as exc:
-        if refresh is not None:
-            refresh.fail("FPL bootstrap/fixtures refresh failed", exc)
-        return False
-
-
-def _fetch_player_summaries(
-    state: _IngestState,
-    feeds: _Feeds,
-    max_player_summaries_per_team: int,
-    refresh: IngestionReport | None,
-) -> None:
-    top_players = (
-        state.squad_df.filter(pl.col("season_minutes") > 0)
-        .sort(["team", "season_minutes"], descending=[False, True])
-        .group_by("team", maintain_order=True)
-        .head(max_player_summaries_per_team)
-    )
-    summary_failures: list[Exception] = []
-    for p_row in top_players.iter_rows(named=True):
-        pid = int(p_row["player_id"])
-        try:
-            feeds.fpl.fetch_element_summary(pid)
-        except Exception as exc:
-            summary_failures.append(exc)
-    if refresh is not None and summary_failures:
-        refresh.warn(
-            f"{len(summary_failures)} FPL player summaries failed to refresh; "
-            "Stage 2 player logs may be stale for those players",
-            summary_failures[0],
-        )
 
 
 def _load_cached_element_summaries(state: _IngestState, feeds: _Feeds, active_season: int) -> None:
@@ -405,11 +282,6 @@ def _reconcile_auxiliary_tables(
         reconciler.reconcile_team_shot_micro_logs(t_shot_micro_df)
 
 
-def _is_not_published(exc: BaseException) -> bool:
-    """True when an HTTP source answered 404, i.e. the asset is not published (yet)."""
-    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404
-
-
 def _report_soccer_coverage(
     reconciler: SoccerSilverReconciler,
     active_season: int,
@@ -451,6 +323,7 @@ def ingest_soccer(settings: Settings, request: IngestRequest, console: Console) 
         current_season=request.current_season,
         offline=request.offline,
         console=console,
+        budget=make_budget(request.concurrency),
     )
     seasons_note = (
         f", seasons={','.join(str(s) for s in resolved_seasons)}" if resolved_seasons else ""

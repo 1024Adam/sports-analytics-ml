@@ -17,6 +17,7 @@ from sports_ml.core.data.cache import (
     list_cached_files,
     read_cached_json,
 )
+from sports_ml.core.data.concurrency import ExecutionBudget, provider_slot
 from sports_ml.core.features.seasons import parse_start_year_token
 from sports_ml.orchestration.refresh import IngestionReport
 from sports_ml.sports.baseball.ingestion import (
@@ -63,6 +64,7 @@ class _IngestContext:
     offline: bool
     refresh: IngestionReport | None
     console: Console
+    budget: ExecutionBudget | None = None
 
 
 def _resolve_target_years(
@@ -217,6 +219,7 @@ def _ingest_mlb(
             seasons=ctx.target_years,
             report=ctx.refresh,
             console=ctx.console,
+            budget=ctx.budget,
         )
 
     active_yr = ctx.active_year
@@ -359,11 +362,16 @@ def _download_mlb_boxscores(
     report: IngestionReport,
     max_workers: int = 8,
     console: Console | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> None:
     """Download every missing completed-game MLB boxscore for `seasons` (cached permanently).
 
-    Boxscores feed Stage 2 player logs only, so failures warn rather than fail the sport.
+    Boxscores feed Stage 2 player logs only, so failures warn rather than fail the sport. Under an
+    opt-in `budget` the pool is capped at the per-provider request limit and each download holds a
+    provider slot; without one the standalone `max_workers` behavior is unchanged.
     """
+    if budget is not None:
+        max_workers = min(max_workers, budget.limits.provider_requests)
     if games.is_empty():
         return
     out = console if console is not None else Console()
@@ -385,7 +393,8 @@ def _download_mlb_boxscores(
 
     def fetch(game_id: int) -> Exception | None:
         try:
-            client.fetch_boxscore(game_id, is_final=True)
+            with provider_slot(budget, "mlb"):
+                client.fetch_boxscore(game_id, is_final=True)
         except Exception as exc:
             return exc
         return None

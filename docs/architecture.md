@@ -270,11 +270,11 @@ sports-analytics-ml/
 │       │   │   └── odds.py          # The-Odds-API payload traversal helpers
 │       │   ├── data/                # Data plumbing
 │       │   │   ├── cache.py         # Transparent .csv.gz / .json.gz cache I/O, legacy fallback & in-place compaction
-│       │   │   ├── http.py          # HTTP retry predicates for `tenacity` clients
+│       │   │   ├── http.py          # HTTP retry predicates and `Retry-After`-aware backoff for `tenacity` clients
 │       │   │   ├── frames.py        # Polars/NumPy frame and UTC timestamp helpers
 │       │   │   ├── locks.py         # Cross-process `file_lock` (flock) for shared writes
 │       │   │   ├── tables.py        # Atomic Silver/Gold Parquet writes, per-table update lock, Gold write lock
-│       │   │   ├── concurrency.py   # Opt-in `ConcurrencyLimits` validation + shared `ExecutionBudget` (not yet wired to commands)
+│       │   │   ├── concurrency.py   # Opt-in `ConcurrencyLimits` validation, shared `ExecutionBudget`, ordered `map_ordered` / `prefetch` helpers (used by `ingest --max-concurrent-requests`)
 │       │   │   └── health.py        # Upstream data source health check result type
 │       │   └── watchlist/           # Cross-sport watchlist engine
 │       │       ├── watchlist.py     # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
@@ -358,7 +358,8 @@ sports-analytics-ml/
 │           └── soccer/              # EPL SOCCER PLUGIN
 │               ├── plugin.py        # SoccerPlugin: the `SportPlugin` implementation (`PLUGIN`)
 │               ├── adapter.py       # SoccerAdapter implementing SportAdapter
-│               ├── service.py       # Per-sport orchestration (incl. the ingestion steps)
+│               ├── service.py       # Per-sport orchestration (ingest / features / train / predict)
+│               ├── ingestion_steps.py # Ingest state and live-feed fetching (overlapping providers, concurrent FPL summaries)
 │               ├── watchlist.py     # Soccer team resolver + watchlist adapter
 │               ├── reporting.py     # Rich renderers for predictions and reports
 │               ├── constants.py     # EPL teams, aliases, Silver schemas
@@ -380,13 +381,14 @@ sports-analytics-ml/
     │   ├── watchlist/               # test_watchlist
     │   ├── test_formatting.py
     │   └── test_shared_helpers.py
+    ├── fixtures/                    # Shared test data; `providers.py` is a thread-safe fake HTTP provider (latency, rendezvous overlap proof, failure injection)
     ├── golden/                      # Golden-digest regression tests for the Phase 5 function splits (+ `digest.py` helper)
     ├── orchestration/               # test_refresh
     └── sports/
         ├── baseball/ football/ hockey/ soccer/   # one folder per sport, same shape:
         │   ├── models/              # test_stage1_model, test_stage2_player
         │   ├── features/            # Sport feature tests (rolling, Elo, schedule, micro, ...)
-        │   ├── ingestion/           # Parser, schema normalization & ID reconciliation tests
+        │   ├── ingestion/           # Parser, schema normalization & ID reconciliation tests; hockey/soccer `test_parallel_ingestion.py` (sequential-vs-concurrent equivalence, in-flight caps, retries)
         │   └── test_*_cli_e2e.py, test_*odds_firewall.py, adapter/constants tests at the sport root
         └── football/synthetic*.py   # Shared synthetic NFL fixtures
 ```
@@ -425,7 +427,7 @@ Used when experimenting with new features, auditing data, or measuring out-of-sa
 
 | Command | Purpose | Required for Daily Predictions? |
 | :--- | :--- | :--- |
-| `sports-ml ingest` | Downloads/caches raw NHL API & MoneyPuck data into Silver Parquet tables. | Automatic during `predict` |
+| `sports-ml ingest` | Downloads/caches raw NHL API & MoneyPuck data into Silver Parquet tables. `--max-concurrent-requests N` (1-4, default 1) opts in to bounded concurrent provider requests with identical output. | Automatic during `predict` |
 | `sports-ml features build` | Recomputes pre-game rolling windows, Elo, goalie GSAx, and roster weights into Gold Parquet tables without hitting the network. | Automatic during `train` and `predict` |
 | `sports-ml backtest` | **"Time Machine" Evaluator**: Simulates training and predicting across historical seasons month-by-month to score Log Loss, Brier Score, and calibration against baselines. | **No** (Evaluation / R&D only) |
 | `sports-ml train` | Fits the production LightGBM + Calibrator bundle on all completed games and saves to `artifacts/` with a `metadata.json` schema fingerprint. | Run once initially, then periodically (e.g., weekly/monthly) |

@@ -79,6 +79,19 @@ def build_scenarios(silver: Path) -> list[Scenario]:
     day, away, home = _next_hockey_game(silver)
     nhl = ("predict", "--offline", "--sport", "hockey", "--date", day)
     watched = ("predict", "--offline", "--watched")
+    hockey_ingest = ("ingest", "--sport", "hockey", "--current-season")
+    soccer_ingest = ("ingest", "--sport", "soccer", "--current-season")
+    replayed = [
+        Scenario("ingest_hockey_cold_replay", hockey_ingest, replay=True, cold=("nhl_api",)),
+        Scenario("ingest_hockey_warm_replay", hockey_ingest, replay=True),
+        Scenario(
+            "ingest_soccer_cold_replay",
+            soccer_ingest,
+            replay=True,
+            cold=("fpl_api", "football_data", "understat"),
+        ),
+        Scenario("ingest_soccer_warm_replay", soccer_ingest, replay=True),
+    ]
     return [
         Scenario("nhl_one_game", (*nhl, "--matchup", f"{away}@{home}")),
         Scenario("nhl_slate", nhl),
@@ -88,28 +101,18 @@ def build_scenarios(silver: Path) -> list[Scenario]:
         Scenario("watched_multi_sport", watched, MULTI_WATCH),
         Scenario("ingest_hockey_offline", ("ingest", "--sport", "hockey", "--offline")),
         Scenario("ingest_soccer_offline", ("ingest", "--sport", "soccer", "--offline")),
-        Scenario(
-            "ingest_hockey_cold_replay",
-            ("ingest", "--sport", "hockey", "--current-season"),
-            replay=True,
-            cold=("nhl_api",),
-        ),
-        Scenario(
-            "ingest_hockey_warm_replay",
-            ("ingest", "--sport", "hockey", "--current-season"),
-            replay=True,
-        ),
-        Scenario(
-            "ingest_soccer_cold_replay",
-            ("ingest", "--sport", "soccer", "--current-season"),
-            replay=True,
-            cold=("fpl_api", "football_data", "understat"),
-        ),
-        Scenario(
-            "ingest_soccer_warm_replay",
-            ("ingest", "--sport", "soccer", "--current-season"),
-            replay=True,
-        ),
+        *replayed,
+        # The same replays with opt-in bounded concurrency.
+        *[
+            Scenario(
+                f"{base.name}_c{n}",
+                (*base.args, "--max-concurrent-requests", str(n)),
+                replay=True,
+                cold=base.cold,
+            )
+            for base in replayed
+            for n in (2, 4)
+        ],
         Scenario("refresh_all", ("refresh",), live=True),
     ]
 

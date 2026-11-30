@@ -38,6 +38,7 @@ import httpx
 import polars as pl
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from sports_ml.core.data.concurrency import ExecutionBudget, provider_slot
 from sports_ml.core.data.http import is_retryable
 from sports_ml.core.data.locks import file_lock
 from sports_ml.sports.football.constants import (
@@ -326,8 +327,15 @@ def sync_football_forecasts(
     now: datetime | None = None,
     first_season: int = FORECAST_FIRST_SEASON,
     max_workers: int = SYNC_MAX_WORKERS,
+    budget: ExecutionBudget | None = None,
 ) -> ForecastSyncReport:
-    """Fetch or load cached forecasts per outdoor venue-season; API errors are recorded."""
+    """Fetch or load cached forecasts per outdoor venue-season; API errors are recorded.
+
+    Under an opt-in `budget` the pool is capped at the per-provider request limit and each job
+    holds a provider slot; without one the standalone `max_workers` behavior is unchanged.
+    """
+    if budget is not None:
+        max_workers = min(max_workers, budget.limits.provider_requests)
     now = now or datetime.now(tz=UTC)
     report = ForecastSyncReport()
     historical: dict[tuple[str, int], list[date]] = defaultdict(list)
@@ -382,7 +390,8 @@ def sync_football_forecasts(
     def run(job: tuple[str, Callable[[], tuple[pl.DataFrame, bool]]]) -> tuple[str, bool, str]:
         label, call = job
         try:
-            _frame, cached = call()
+            with provider_slot(budget, "open-meteo"):
+                _frame, cached = call()
         except (httpx.HTTPError, ForecastUnavailableError, ValueError) as exc:
             return label, False, str(exc)
         return label, cached, ""

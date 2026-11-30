@@ -22,6 +22,7 @@ from sports_ml.core.data.cache import (
     read_cached_bytes,
     resolve_cache_read_path,
 )
+from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.features.seasons import expand_target_seasons
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, evaluate_probabilities
@@ -241,6 +242,7 @@ def run_hockey_ingestion(
     team: str | None = None,
     refresh: IngestionReport | None = None,
     console: Console | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> pl.DataFrame:
     """Execute hybrid NHL Web API + MoneyPuck ingestion and reconcile into Silver tables.
 
@@ -248,6 +250,9 @@ def run_hockey_ingestion(
     every completed game without a cached boxscore is fetched (no tail limit), and failures are
     recorded on `refresh` instead of being suppressed. Ingestion prints nothing; `console` exists
     for signature parity with the other sports.
+
+    A `budget` (opt-in, see `core.data.concurrency`) lets club schedules and boxscores download
+    concurrently, bounded per provider; `None` keeps the sequential path.
     """
     settings.paths.ensure_dirs(sport="hockey")
     raw_nhl_dir = settings.paths.raw_dir / "nhl_api"
@@ -255,7 +260,7 @@ def run_hockey_ingestion(
     silver_dir = settings.paths.silver_dir / "hockey"
 
     reconciler = HockeySilverReconciler(silver_dir=silver_dir)
-    nhl_client = NHLWebAPIClient(cache_dir=raw_nhl_dir)
+    nhl_client = NHLWebAPIClient(cache_dir=raw_nhl_dir, budget=budget)
     mp_client = (
         MoneyPuckClient(cache_dir=raw_mp_dir, ttl_seconds=0.0)
         if refresh is not None
@@ -275,7 +280,12 @@ def run_hockey_ingestion(
         current_season or (from_year is not None) or (active_s in target_seasons)
     )
 
-    state = _IngestState(nhl_client=nhl_client, max_boxscores=max_boxscores, refresh=refresh)
+    state = _IngestState(
+        nhl_client=nhl_client,
+        max_boxscores=max_boxscores,
+        refresh=refresh,
+        workers=budget.limits.provider_requests if budget is not None else 1,
+    )
     _load_cached_nhl(state, raw_nhl_dir)
 
     # Online runs query live endpoints when a date range, seasons, current season or team is set.
@@ -301,7 +311,7 @@ def run_hockey_ingestion(
         refresh=refresh,
     )
 
-    odds_ingestor = NHLOddsIngestor(cache_dir=settings.paths.raw_dir / "odds")
+    odds_ingestor = NHLOddsIngestor(cache_dir=settings.paths.raw_dir / "odds", budget=budget)
     nhl_odds_df = odds_ingestor.load_all_odds(offline=offline)
 
     reconciled_games_df = _reconcile_games(reconciler, state.schedule_frames, nhl_odds_df)
@@ -338,6 +348,7 @@ def ingest_hockey(settings: Settings, request: IngestRequest, console: Console) 
         start_date=request.start_date,
         end_date=request.end_date,
         offline=request.offline,
+        budget=make_budget(request.concurrency),
     )
     seasons_note = (
         f", seasons={','.join(str(s) for s in resolved_seasons)}" if resolved_seasons else ""

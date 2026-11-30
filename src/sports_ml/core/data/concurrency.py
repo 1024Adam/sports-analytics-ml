@@ -22,12 +22,16 @@ from __future__ import annotations
 
 import threading
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Generic, TypeVar
 
 from sports_ml.core.errors import UserInputError
+
+T = TypeVar("T")
+R = TypeVar("R")
 
 MAX_PROVIDER_REQUESTS: Final[int] = 4
 MAX_MATCHUP_WORKERS: Final[int] = 4
@@ -124,3 +128,97 @@ class ExecutionBudget:
     def snapshot(self) -> BudgetSnapshot:
         with self._lock:
             return BudgetSnapshot(dict(self._acquired), dict(self._peak))
+
+
+def provider_slot(budget: ExecutionBudget | None, provider: str) -> AbstractContextManager[None]:
+    """A provider request slot when a budget is active, else a no-op (legacy unmanaged path)."""
+    return budget.provider_request(provider) if budget is not None else nullcontext()
+
+
+def make_budget(limits: ConcurrencyLimits) -> ExecutionBudget | None:
+    """The run's budget, or `None` for the sequential default so legacy pools stay untouched."""
+    return None if limits.is_sequential else ExecutionBudget(limits)
+
+
+@dataclass(frozen=True)
+class Outcome(Generic[R]):
+    """Result of one task: its value, or the exception it raised."""
+
+    value: R | None = None
+    error: Exception | None = None
+
+
+def map_ordered(
+    fn: Callable[[T], R],
+    items: Sequence[T],
+    *,
+    workers: int,
+    stop_on_error: bool = False,
+) -> list[Outcome[R]]:
+    """Apply `fn` to `items`, returning one `Outcome` per item in input order.
+
+    `workers == 1` runs sequentially on the caller's thread. With `stop_on_error`, outcomes end at
+    the first failure (later items are not started sequentially; pending ones are cancelled in
+    parallel runs), mirroring a loop that raises on its first error. Workers only compute and
+    return; the caller applies results to shared state in order.
+    """
+    if workers <= 1 or len(items) <= 1:
+        outcomes: list[Outcome[R]] = []
+        for item in items:
+            try:
+                outcomes.append(Outcome(value=fn(item)))
+            except Exception as exc:
+                outcomes.append(Outcome(error=exc))
+                if stop_on_error:
+                    break
+        return outcomes
+
+    outcomes = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(fn, item) for item in items]
+        for index, future in enumerate(futures):
+            try:
+                outcomes.append(Outcome(value=future.result()))
+            except Exception as exc:
+                outcomes.append(Outcome(error=exc))
+                if stop_on_error:
+                    for pending in futures[index + 1 :]:
+                        pending.cancel()
+                    break
+    return outcomes
+
+
+def prefetch(
+    fn: Callable[[T], R],
+    items: Sequence[T],
+    *,
+    workers: int,
+    stop_on_error: bool = False,
+) -> Callable[[T], R]:
+    """Return a getter equivalent to `fn`, backed by concurrent pre-fetching when `workers > 1`.
+
+    With one worker the getter *is* `fn`, so the caller's loop keeps its exact sequential
+    interleaving and side effects. With more, each distinct item is computed once (duplicates
+    never repeat a request); the getter returns the stored value or re-raises the stored error, so
+    the caller's in-order loop applies results and handles failures exactly as before.
+    """
+    if workers <= 1:
+        return fn
+    distinct = list(dict.fromkeys(items))
+    outcomes = dict(
+        zip(
+            distinct,
+            map_ordered(fn, distinct, workers=workers, stop_on_error=stop_on_error),
+            strict=False,
+        )
+    )
+
+    def get(item: T) -> R:
+        outcome = outcomes.get(item)
+        if outcome is None:
+            raise RuntimeError(f"{item!r} was not fetched after an earlier failure.")
+        if outcome.error is not None:
+            raise outcome.error
+        return outcome.value  # type: ignore[return-value]
+
+    return get

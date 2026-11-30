@@ -8,6 +8,7 @@ import polars as pl
 from rich.console import Console
 
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.features.seasons import parse_iso_date
@@ -56,6 +57,7 @@ def run_football_ingestion(
     verbose: bool = True,
     refresh: IngestionReport | None = None,
     console: Console | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> FootballIngestionReport:
     """Sync nflverse assets into Silver.
 
@@ -89,6 +91,7 @@ def run_football_ingestion(
                 verbose=verbose,
                 refresh=refresh,
                 console=console,
+                budget=budget,
             )
         except Exception as exc:
             if refresh is None:
@@ -180,6 +183,7 @@ def _sync_football_forecasts(
     verbose: bool = True,
     refresh: IngestionReport | None = None,
     console: Console | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> None:
     """Cache Open-Meteo forecasts for outdoor venues; weather is optional, so failures only warn."""
     from sports_ml.sports.football.ingestion.weather import (
@@ -194,7 +198,7 @@ def _sync_football_forecasts(
             "[dim]Syncing forecast weather (the first run downloads ~150 venue-seasons; "
             "later runs reuse the cache)...[/dim]"
         )
-    sync = sync_football_forecasts(games, client)
+    sync = sync_football_forecasts(games, client, budget=budget)
     if verbose:
         console.print(
             f"Forecast weather: {sync.windows_requested} venue windows "
@@ -221,6 +225,7 @@ def ingest_football(settings: Settings, request: IngestRequest, console: Console
         end_date=request.end_date,
         offline=request.offline,
         console=console,
+        budget=make_budget(request.concurrency),
     )
     console.print(
         f"[bold green]Ingestion complete[/bold green] for sport='football' "

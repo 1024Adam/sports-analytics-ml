@@ -16,6 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 from rich.console import Console
 
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import ConcurrencyLimits
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.watchlist.watchlist import TeamResolver, WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
@@ -32,6 +33,8 @@ class IngestRequest:
     start_date: str | None = None
     end_date: str | None = None
     offline: bool = False
+    # Opt-in bounded concurrency for provider requests; the default is the sequential path.
+    concurrency: ConcurrencyLimits = ConcurrencyLimits()
 
 
 @dataclass(frozen=True)

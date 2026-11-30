@@ -292,3 +292,23 @@ def test_watched_teams_work_for_a_fake_plugin_without_cli_edits(
     assert result.exit_code == 0, result.output
     assert "golf" in result.output and "TW" in result.output
     assert ("render", 1) in golf.calls
+
+
+def test_ingest_concurrency_is_opt_in_and_validated_before_any_work(golf: FakePlugin) -> None:
+    assert runner.invoke(app, ["ingest", "--sport", "golf"]).exit_code == 0
+    assert golf.calls[-1][1].concurrency.is_sequential
+
+    assert (
+        runner.invoke(
+            app, ["ingest", "--sport", "golf", "--max-concurrent-requests", "3"]
+        ).exit_code
+        == 0
+    )
+    assert golf.calls[-1][1].concurrency.provider_requests == 3
+
+    calls_before = len(golf.calls)
+    for bad in ("0", "5", "-2"):
+        result = runner.invoke(app, ["ingest", "--sport", "golf", "--max-concurrent-requests", bad])
+        assert result.exit_code == 2, (bad, result.output)
+        assert "provider_requests must be between 1 and 4" in result.output
+    assert len(golf.calls) == calls_before  # the plugin was never reached

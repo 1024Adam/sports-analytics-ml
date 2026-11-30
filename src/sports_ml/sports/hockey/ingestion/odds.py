@@ -34,6 +34,7 @@ from sports_ml.core.data.cache import (
     write_cached_json,
     write_gzip_bytes,
 )
+from sports_ml.core.data.concurrency import ExecutionBudget
 from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 from sports_ml.sports.hockey.constants import NHL_TEAMS_32, normalize_tricode
@@ -337,11 +338,13 @@ class NHLOddsIngestor:
         api_key: str | None = None,
         timeout_seconds: float = 15.0,
         transport: httpx.BaseTransport | None = None,
+        budget: ExecutionBudget | None = None,
     ) -> None:
         self.cache_dir = cache_dir
         self.api_key = api_key if api_key is not None else os.environ.get("THE_ODDS_API_KEY")
         self.timeout_seconds = timeout_seconds
         self.transport = transport
+        self.budget = budget
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -354,7 +357,12 @@ class NHLOddsIngestor:
         *,
         max_concurrency: int = 40,
     ) -> pl.DataFrame:
-        """Fetch historical NHL closing moneylines concurrently from ESPN Public Core API."""
+        """Fetch historical NHL closing moneylines concurrently from ESPN Public Core API.
+
+        Under an opt-in execution budget this pool is capped at the per-provider request limit.
+        """
+        if self.budget is not None:
+            max_concurrency = min(max_concurrency, self.budget.limits.provider_requests)
         sem = asyncio.Semaphore(max_concurrency)
         limits = httpx.Limits(max_connections=max_concurrency, max_keepalive_connections=20)
 

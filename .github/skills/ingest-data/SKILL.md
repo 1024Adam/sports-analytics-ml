@@ -31,6 +31,8 @@ Choose the appropriate ingestion mode based on the user's request:
    - Downloads/caches the specified seasons or season range and reconciles them into Silver tables.
 6. **Offline Cache Reconciliation (`--offline`)**:
    - Re-parses and reconciles existing raw JSON and CSV files into Silver Parquet tables without making network requests.
+7. **Bounded Concurrent Requests (`--max-concurrent-requests N`, opt-in)**:
+   - Allows up to `N` (1-4) simultaneous requests per data provider; the default `1` keeps the sequential path. Hockey downloads club schedules and boxscores concurrently; soccer overlaps Football-Data/Understat/FPL and downloads FPL player summaries concurrently. Results, Silver tables and failure reporting are the same as a sequential run, and `Retry-After` is honored. The option also caps the existing football weather and MLB boxscore pools. Values outside 1-4 are rejected before any work starts. `refresh` is still sequential.
 
 ### Step 2: Run `sports-ml check-sources` or `sports-ml ingest`
 Execute the appropriate command via bash:
@@ -58,6 +60,9 @@ uv run sports-ml ingest --sport soccer --seasons 20232024,20242025 --current-sea
 # Reconcile local raw cache into Silver tables offline
 uv run sports-ml ingest --sport hockey --offline
 uv run sports-ml ingest --sport soccer --offline
+
+# Opt in to bounded concurrent provider requests (1-4 per provider; default 1 = sequential)
+uv run sports-ml ingest --sport soccer --current-season --max-concurrent-requests 4
 ```
 
 ### Refresh shortcut (ingest current season + retrain)

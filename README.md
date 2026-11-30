@@ -68,6 +68,9 @@ uv run sports-ml predict --sport hockey --verbose --show-warnings
 # 1. Backfill all EPL seasons from a starting year through the active season (FPL + Understat + Football-Data)
 uv run sports-ml ingest --sport soccer --from-year 2023
 
+# Optional: up to 4 simultaneous requests per provider (default 1, sequential); same Silver output
+uv run sports-ml ingest --sport soccer --current-season --max-concurrent-requests 4
+
 # 2. Train Stage 1 (3-Way 1X2 + Goals) and Stage 2 (Outfield & GK Projections)
 uv run sports-ml train --sport soccer --include-stage2
 

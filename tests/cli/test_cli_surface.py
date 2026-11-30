@@ -28,6 +28,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
             "--end-date",
             "--from-year",
             "--league",
+            "--max-concurrent-requests",
             "--offline",
             "--seasons",
             "--since",

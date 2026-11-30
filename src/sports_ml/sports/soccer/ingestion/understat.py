@@ -18,6 +18,8 @@ import polars as pl
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from sports_ml.core.data.cache import read_cached_json, write_cached_json
+from sports_ml.core.data.concurrency import ExecutionBudget, provider_slot
+from sports_ml.core.data.http import retry_after_wait
 from sports_ml.sports.soccer.constants import normalize_soccer_club
 
 UNDERSTAT_BASE_URL: Final[str] = "https://understat.com"
@@ -282,17 +284,19 @@ class UnderstatClient:
         base_url: str = UNDERSTAT_BASE_URL,
         timeout_seconds: float = 20.0,
         transport: httpx.BaseTransport | None = None,
+        budget: ExecutionBudget | None = None,
     ) -> None:
         self.cache_dir = cache_dir
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.transport = transport
+        self.budget = budget
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     @retry(
         reraise=True,
         stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=0.5, min=0.5, max=4.0),
+        wait=retry_after_wait(wait_exponential(multiplier=0.5, min=0.5, max=4.0)),
         retry=retry_if_exception_type((httpx.TransportError, httpx.HTTPStatusError)),
     )
     def _fetch_league_json(self, season_start_year: int) -> dict[str, Any]:
@@ -301,12 +305,15 @@ class UnderstatClient:
             "User-Agent": DEFAULT_USER_AGENT,
             "X-Requested-With": "XMLHttpRequest",
         }
-        with httpx.Client(
-            timeout=self.timeout_seconds,
-            follow_redirects=True,
-            transport=self.transport,
-            headers=headers,
-        ) as client:
+        with (
+            provider_slot(self.budget, "understat"),
+            httpx.Client(
+                timeout=self.timeout_seconds,
+                follow_redirects=True,
+                transport=self.transport,
+                headers=headers,
+            ) as client,
+        ):
             resp = client.get(url)
             resp.raise_for_status()
             try:

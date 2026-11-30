@@ -10,6 +10,7 @@ import polars as pl
 from rich.console import Console
 
 from sports_ml.config import RANDOM_SEED, Settings
+from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.modeling.evaluation import (
@@ -96,6 +97,7 @@ def run_baseball_ingestion(
     offline: bool = False,
     refresh: IngestionReport | None = None,
     console: Console | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> pl.DataFrame:
     """Execute hybrid MLB StatsAPI + Statcast + NPB ingestion and reconcile into Silver tables.
 
@@ -131,6 +133,7 @@ def run_baseball_ingestion(
         offline=offline,
         refresh=refresh,
         console=out,
+        budget=budget,
     )
     frames = _IngestFrames()
 
@@ -169,6 +172,7 @@ def ingest_baseball(settings: Settings, request: IngestRequest, console: Console
         end_date=request.end_date,
         offline=request.offline,
         console=console,
+        budget=make_budget(request.concurrency),
     )
     console.print(
         f"[bold green]Ingestion complete[/bold green] for sport='baseball' "

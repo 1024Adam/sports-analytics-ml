@@ -18,6 +18,8 @@ import polars as pl
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from sports_ml.core.data.cache import read_cached_json, write_cached_json
+from sports_ml.core.data.concurrency import ExecutionBudget, provider_slot
+from sports_ml.core.data.http import retry_after_wait
 from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.hockey.constants import (
     SILVER_GAMES_SCHEMA,
@@ -278,6 +280,7 @@ class NHLWebAPIClient:
         base_url: str = NHL_WEB_API_BASE_URL,
         timeout_seconds: float = 20.0,
         transport: httpx.BaseTransport | None = None,
+        budget: ExecutionBudget | None = None,
     ) -> None:
         if "statsapi.web.nhl.com" in base_url:
             raise ValueError(
@@ -288,23 +291,28 @@ class NHLWebAPIClient:
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.transport = transport
+        self.budget = budget
 
         for sub in ("schedules", "boxscores", "landings", "rosters"):
             (self.cache_dir / sub).mkdir(parents=True, exist_ok=True)
 
     @retry(
         retry=retry_if_exception_type((httpx.TransportError, httpx.HTTPStatusError)),
-        wait=wait_exponential(multiplier=0.5, min=0.5, max=8.0),
+        wait=retry_after_wait(wait_exponential(multiplier=0.5, min=0.5, max=8.0)),
         stop=stop_after_attempt(3),
         reraise=True,
     )
     def _get_json(self, endpoint: str) -> dict[str, Any]:
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
-        with httpx.Client(
-            timeout=self.timeout_seconds,
-            follow_redirects=True,
-            transport=self.transport,
-        ) as client:
+        # The slot covers one attempt only, never the backoff sleep between retries.
+        with (
+            provider_slot(self.budget, "nhl"),
+            httpx.Client(
+                timeout=self.timeout_seconds,
+                follow_redirects=True,
+                transport=self.transport,
+            ) as client,
+        ):
             response = client.get(url)
             response.raise_for_status()
             data: dict[str, Any] = response.json()
