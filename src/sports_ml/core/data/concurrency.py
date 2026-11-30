@@ -13,6 +13,9 @@ Rules the budget relies on:
   another slot, so nested pools cannot deadlock on them.
 * A pool that already exists (MLB boxscores, football weather, odds) must take a provider slot per
   request instead of sizing itself independently when it runs under a parallel budget.
+* Leaf code that cannot be handed a budget (live lookups deep in a predictor) takes provider slots
+  from the *ambient* budget installed with `use_budget`; it is a context variable that
+  `map_ordered` propagates into its worker threads, and it is unset (no limits) by default.
 * The budget is per process. Separate processes would each need an explicit share of the caps
   (their sum must not exceed the configured limits); cross-process write safety comes from
   `core.data.locks.file_lock`, not from the budget.
@@ -20,6 +23,8 @@ Rules the budget relies on:
 
 from __future__ import annotations
 
+import contextvars
+import os
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -36,6 +41,11 @@ R = TypeVar("R")
 MAX_PROVIDER_REQUESTS: Final[int] = 4
 MAX_MATCHUP_WORKERS: Final[int] = 4
 MAX_SPORT_WORKERS: Final[int] = 2
+
+
+def default_matchup_workers() -> int:
+    """Default for `predict --max-concurrent-matchups`: up to four, never more than the CPUs."""
+    return max(1, min(MAX_MATCHUP_WORKERS, os.cpu_count() or 1))
 
 
 def _check(name: str, value: int, cap: int) -> int:
@@ -86,6 +96,10 @@ class ExecutionBudget:
         self._peak: Counter[str] = Counter()
         self._acquired: Counter[str] = Counter()
 
+    @property
+    def matchup_workers(self) -> int:
+        return self.limits.matchup_workers
+
     @classmethod
     def sequential(cls) -> ExecutionBudget:
         return cls(ConcurrencyLimits())
@@ -135,6 +149,30 @@ def provider_slot(budget: ExecutionBudget | None, provider: str) -> AbstractCont
     return budget.provider_request(provider) if budget is not None else nullcontext()
 
 
+_AMBIENT_BUDGET: contextvars.ContextVar[ExecutionBudget | None] = contextvars.ContextVar(
+    "sports_ml_ambient_budget", default=None
+)
+
+
+@contextmanager
+def use_budget(budget: ExecutionBudget | None) -> Iterator[None]:
+    """Install `budget` as the ambient budget for this context (and `map_ordered` workers)."""
+    token = _AMBIENT_BUDGET.set(budget)
+    try:
+        yield
+    finally:
+        _AMBIENT_BUDGET.reset(token)
+
+
+def active_budget() -> ExecutionBudget | None:
+    return _AMBIENT_BUDGET.get()
+
+
+def ambient_provider_slot(provider: str) -> AbstractContextManager[None]:
+    """A `provider` request slot from the ambient budget; a no-op when none is installed."""
+    return provider_slot(_AMBIENT_BUDGET.get(), provider)
+
+
 def make_budget(limits: ConcurrencyLimits) -> ExecutionBudget | None:
     """The run's budget, or `None` for the sequential default so legacy pools stay untouched."""
     return None if limits.is_sequential else ExecutionBudget(limits)
@@ -175,7 +213,8 @@ def map_ordered(
 
     outcomes = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(fn, item) for item in items]
+        # Each task runs in a copy of the caller's context so the ambient budget carries over.
+        futures = [pool.submit(contextvars.copy_context().run, fn, item) for item in items]
         for index, future in enumerate(futures):
             try:
                 outcomes.append(Outcome(value=future.result()))
@@ -222,3 +261,21 @@ def prefetch(
         return outcome.value  # type: ignore[return-value]
 
     return get
+
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+
+class LoadOnceCache(Generic[K, V]):
+    """Thread-safe get-or-load cache: each key's loader runs at most once, under the lock."""
+
+    def __init__(self) -> None:
+        self._values: dict[K, V] = {}
+        self._lock = threading.Lock()
+
+    def get_or_load(self, key: K, loader: Callable[[], V]) -> V:
+        with self._lock:
+            if key not in self._values:
+                self._values[key] = loader()
+            return self._values[key]

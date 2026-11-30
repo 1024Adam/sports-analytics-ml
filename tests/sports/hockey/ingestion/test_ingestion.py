@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,12 @@ import polars as pl
 import pytest
 
 from sports_ml.core.contracts import SportAdapter
+from sports_ml.core.data.concurrency import (
+    ConcurrencyLimits,
+    ExecutionBudget,
+    map_ordered,
+    use_budget,
+)
 from sports_ml.sports.hockey import (
     NHL_TEAMS_32,
     SILVER_GAMES_SCHEMA,
@@ -34,6 +42,7 @@ from sports_ml.sports.hockey.ingestion import (
     parse_schedule_payload,
     parse_toi_minutes,
 )
+from sports_ml.sports.hockey.ingestion.lineups import fetch_dailyfaceoff_starting_goalies
 from tests.fixtures.hockey import sample_boxscore_payload, sample_schedule_payload
 
 
@@ -542,3 +551,32 @@ def test_moneypuck_shared_teams_all_cache_and_gzip_storage(tmp_path: Path) -> No
     _ = nhl_client.fetch_game_boxscore(2024020001)
     assert (nhl_dir / "schedules" / "schedule_2024-10-10.json.gz").exists()
     assert (nhl_dir / "boxscores" / "2024020001.json.gz").exists()
+
+
+def test_live_goalie_lookups_share_the_ambient_provider_cap() -> None:
+    lock = threading.Lock()
+    in_flight = peak = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak
+        with lock:
+            in_flight += 1
+            peak = max(peak, in_flight)
+        time.sleep(0.02)
+        with lock:
+            in_flight -= 1
+        return httpx.Response(200, text="<html></html>")
+
+    transport = httpx.MockTransport(handler)
+    budget = ExecutionBudget(ConcurrencyLimits(provider_requests=2, matchup_workers=4))
+    with use_budget(budget):
+        map_ordered(
+            lambda day: fetch_dailyfaceoff_starting_goalies(
+                date(2026, 1, day), transport=transport
+            ),
+            list(range(1, 9)),
+            workers=4,
+        )
+
+    assert peak == 2
+    assert budget.snapshot().acquired["provider:dailyfaceoff"] == 8

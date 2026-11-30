@@ -46,6 +46,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
             "--include-players",
             "--league",
             "--matchup",
+            "--max-concurrent-matchups",
             "--no-include-players",
             "--offline",
             "--season",

@@ -22,6 +22,7 @@ and is observational only. Page-cache coldness is not controlled.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -75,6 +76,88 @@ def _next_hockey_game(silver: Path) -> tuple[str, str, str]:
     return day.isoformat(), str(row["away_team"]), str(row["home_team"])
 
 
+def _busiest_day(silver: Path, sport: str, table: str, date_col: str) -> str:
+    """The date with the most not-yet-final games (else, off-season, the latest busiest date)."""
+    games = pl.read_parquet(silver / sport / table)
+    upcoming = games.filter(pl.col("game_state") != "FINAL")
+    pool = upcoming if not upcoming.is_empty() else games
+    counts = pool.group_by(date_col).len().sort(["len", date_col], descending=[True, True])
+    return str(counts[date_col][0])
+
+
+NHL_ALL = tuple(
+    ("hockey", team)
+    for team in [
+        "ANA",
+        "BOS",
+        "BUF",
+        "CAR",
+        "CBJ",
+        "CGY",
+        "CHI",
+        "COL",
+        "DAL",
+        "DET",
+        "EDM",
+        "FLA",
+        "LAK",
+        "MIN",
+        "MTL",
+        "NJD",
+        "NSH",
+        "NYI",
+        "NYR",
+        "OTT",
+        "PHI",
+        "PIT",
+        "SEA",
+        "SJS",
+        "STL",
+        "TBL",
+        "TOR",
+        "UTA",
+        "VAN",
+        "VGK",
+        "WPG",
+        "WSH",
+    ]
+)
+
+
+def _matchup_scenarios(silver: Path) -> list[Scenario]:
+    """Slates and watched runs with players at 1, 2 and 4 concurrent matchups."""
+    slates = {
+        "hockey": ("games.parquet", "game_date"),
+        "soccer": ("matches.parquet", "match_date"),
+        "baseball": ("games.parquet", "game_date"),
+    }
+    base: list[Scenario] = []
+    for sport, (table, col) in slates.items():
+        day = _busiest_day(silver, sport, table, col)
+        base.append(
+            Scenario(
+                f"{sport}_busiest_slate_players",
+                ("predict", "--offline", "--sport", sport, "--date", day, "--include-players"),
+            )
+        )
+    base.append(
+        Scenario(
+            "watched_nhl32_next2_players",
+            ("predict", "--offline", "--watched", "--games", "2", "--include-players"),
+            NHL_ALL,
+        )
+    )
+    return [
+        Scenario(
+            f"{b.name}_m{n}" if n > 1 else b.name,
+            (*b.args, *(("--max-concurrent-matchups", str(n)) if n > 1 else ())),
+            b.watch,
+        )
+        for b in base
+        for n in (1, 2, 4)
+    ]
+
+
 def build_scenarios(silver: Path) -> list[Scenario]:
     day, away, home = _next_hockey_game(silver)
     nhl = ("predict", "--offline", "--sport", "hockey", "--date", day)
@@ -113,6 +196,7 @@ def build_scenarios(silver: Path) -> list[Scenario]:
             for base in replayed
             for n in (2, 4)
         ],
+        *_matchup_scenarios(silver),
         Scenario("refresh_all", ("refresh",), live=True),
     ]
 
@@ -136,6 +220,18 @@ def silver_fingerprint(silver: Path) -> dict[str, str]:
         frame = pl.read_parquet(path)
         total = int(frame.hash_rows().sum()) if frame.height else 0
         out[str(path.relative_to(silver))] = f"{frame.height}x{frame.width}:{total:x}"
+    return out
+
+
+def ledger_fingerprint(predictions: Path) -> dict[str, str]:
+    """Row-order-sensitive fingerprint per prediction ledger, ignoring the run timestamp."""
+    out: dict[str, str] = {}
+    for path in sorted(predictions.glob("*.parquet")):
+        frame = pl.read_parquet(path)
+        frame = frame.drop([c for c in ("predicted_at_utc",) if c in frame.columns])
+        parts = [f"{frame.height}x{frame.width}"]
+        parts += [repr(row) for row in frame.iter_rows()]
+        out[path.name] = hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
     return out
 
 
@@ -222,6 +318,12 @@ def run_once(scenario: Scenario, source: Path, latency_ms: float) -> dict[str, A
             "peak_rss_kib": usage.ru_maxrss,
             "raw_cache_files_changed": sum(1 for k, v in after.items() if before.get(k) != v),
             "silver_fingerprint": silver_fingerprint(root / "data" / "silver"),
+            "ledger_fingerprint": ledger_fingerprint(root / "data" / "predictions"),
+            "output_sha": hashlib.sha256(
+                "\n".join(
+                    ln for ln in log_path.read_text().splitlines() if not ln.startswith("Warning")
+                ).encode()
+            ).hexdigest()[:16],
             "output_tail": log_path.read_text().strip().splitlines()[-3:],
         }
         if scenario.replay:

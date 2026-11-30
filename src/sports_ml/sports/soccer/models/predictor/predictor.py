@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from sports_ml.config import Settings
 from sports_ml.core.data.cache import resolve_cache_read_path
+from sports_ml.core.data.concurrency import LoadOnceCache
 from sports_ml.core.modeling.predictor import (
     ScheduleMatchupPredictor,
     ScheduleSpec,
@@ -115,7 +116,7 @@ class SoccerMatchupPredictor(
             stage2_model=stage2_model,
             settings=settings,
         )
-        self._live_odds_cache: dict[date, pl.DataFrame] = {}
+        self._live_odds_cache: LoadOnceCache[date, pl.DataFrame] = LoadOnceCache()
 
     def _load_cached_squad_df(self) -> pl.DataFrame | None:
         bootstrap_cache = resolve_cache_read_path(

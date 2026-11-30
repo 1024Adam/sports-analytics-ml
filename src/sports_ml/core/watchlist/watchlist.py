@@ -18,7 +18,7 @@ import os
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from enum import StrEnum
@@ -28,6 +28,8 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict
 
 from sports_ml.config import get_settings
+from sports_ml.core.data.concurrency import ExecutionBudget, use_budget
+from sports_ml.core.modeling.ledger import replay_ledger_writes, run_matchups
 
 WATCHLIST_FILE_ENV = "SPORTS_ML_WATCHLIST_FILE"
 DEFAULT_RELATIVE_PATH = Path("config") / "watchlist.toml"
@@ -308,6 +310,9 @@ class WatchlistSportAdapter:
     load_ledger: Callable[[], list[dict[str, Any]]] | None = None
     ledger_spec: LedgerSpec | None = None
     saved_players: Callable[[ScheduledEvent, dict[str, Any]], Any] | None = None
+    # False when the sport's predictor cannot safely serve concurrent calls; it then always runs
+    # sequentially, even under an opt-in matchup budget.
+    parallel_safe: bool = True
 
 
 @dataclass(frozen=True)
@@ -346,12 +351,69 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+@dataclass
+class _TeamOutcome:
+    predictions: list[Any]
+    seconds: float
+    error: Exception | None = None
+
+
+def _predict_teams(
+    adapter: WatchlistSportAdapter,
+    predictor: Any,
+    teams: Sequence[WatchedTeam],
+    n_games: int,
+    budget: ExecutionBudget | None,
+    say: Callable[[str], None],
+) -> Iterator[tuple[WatchedTeam, _TeamOutcome]]:
+    """Yield each team's outcome in team order, computing concurrently when opted in.
+
+    A team that fails keeps the ledger rows its call wrote before failing (as in the sequential
+    loop); a failure while writing a captured row counts as that team's failure.
+    """
+
+    def run(entry: WatchedTeam) -> tuple[list[Any], float]:
+        started = time.perf_counter()
+        return list(adapter.predict(predictor, entry, n_games)), time.perf_counter() - started
+
+    workers = budget.matchup_workers if budget is not None else 1
+    if workers <= 1 or len(teams) <= 1 or not adapter.parallel_safe:
+        for entry in teams:
+            say(f"{adapter.sport}: predicting {entry.team}...")
+            started = time.perf_counter()
+            try:
+                predictions = list(adapter.predict(predictor, entry, n_games))
+            except Exception as exc:
+                yield entry, _TeamOutcome([], time.perf_counter() - started, exc)
+            else:
+                yield entry, _TeamOutcome(predictions, time.perf_counter() - started)
+        return
+
+    with use_budget(budget):
+        outcomes = run_matchups(
+            run, list(teams), workers=workers, budget=budget, stop_on_error=False
+        )
+    for entry, outcome in zip(teams, outcomes, strict=True):
+        say(f"{adapter.sport}: predicting {entry.team}...")
+        error = outcome.error
+        try:
+            replay_ledger_writes(outcome.writes)
+        except Exception as exc:
+            error = error or exc
+        if error is not None:
+            yield entry, _TeamOutcome([], 0.0, error)
+        else:
+            predictions, seconds = outcome.value  # type: ignore[misc]
+            yield entry, _TeamOutcome(predictions, seconds)
+
+
 def run_watchlist_predictions(
     entries: Iterable[WatchedTeam],
     adapters: Mapping[str, WatchlistSportAdapter],
     *,
     n_games: int = 1,
     on_event: Callable[[str], None] | None = None,
+    budget: ExecutionBudget | None = None,
 ) -> WatchlistRunResult:
     """Predict each watched team's next `n_games`, never aborting on a per-team failure.
 
@@ -360,6 +422,10 @@ def run_watchlist_predictions(
     `WatchedSkip` rows; finished games are not "upcoming" and are dropped. Predictions are
     returned sorted by kickoff time. `on_event` receives a progress line as each step starts or
     finishes (sync, predictor load, per-team result).
+
+    With an opt-in `budget` (matchup workers > 1) a sport's teams are predicted concurrently. Each
+    team's work runs with its ledger writes captured; they are replayed here in team order, so
+    ledger rows, results, skips and their order match the sequential run.
     """
 
     def say(message: str) -> None:
@@ -412,19 +478,15 @@ def run_watchlist_predictions(
             )
             continue
 
-        for entry in teams:
-            say(f"{sport}: predicting {entry.team}...")
-            started = time.perf_counter()
-            try:
-                predictions = list(adapter.predict(predictor, entry, n_games))
-            except Exception as exc:
+        for entry, outcome in _predict_teams(adapter, predictor, teams, n_games, budget, say):
+            if outcome.error is not None:
                 say(f"{sport} {entry.team}: skipped (SOURCE_UNAVAILABLE)")
                 result.skips.append(
-                    WatchedSkip(entry, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc))
+                    WatchedSkip(entry, WatchedSkipReason.SOURCE_UNAVAILABLE, str(outcome.error))
                 )
                 continue
             upcoming = []
-            for pred in predictions:
+            for pred in outcome.predictions:
                 slot = adapter.locate(pred)
                 if not slot.is_final:
                     upcoming.append(WatchedPrediction(entry, pred, _as_utc(slot.kickoff_utc)))
@@ -435,7 +497,7 @@ def run_watchlist_predictions(
                 )
                 continue
             result.predictions.extend(upcoming)
-            say(f"{sport} {entry.team}: predicted in {time.perf_counter() - started:.0f}s")
+            say(f"{sport} {entry.team}: predicted in {outcome.seconds:.0f}s")
 
     result.predictions.sort(key=lambda p: (p.kickoff_utc, p.entry.sport, p.entry.team))
     return result

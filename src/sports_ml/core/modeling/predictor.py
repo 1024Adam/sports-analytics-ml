@@ -8,25 +8,52 @@ semantics (binary vs. 1X2), confidence-warning content and ledger columns.
 
 from __future__ import annotations
 
-import os
-import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Generic, Literal, TypeVar
+from typing import Any, ClassVar, Generic, TypeVar
 
 import polars as pl
 
 from sports_ml.config import Settings, get_settings
-from sports_ml.core.data.locks import file_lock
+from sports_ml.core.data.concurrency import (
+    ConcurrencyLimits,
+    ExecutionBudget,
+    make_budget,
+    use_budget,
+)
 from sports_ml.core.modeling.context import PredictionContext, silver_parquet_inputs
+from sports_ml.core.modeling.ledger import (
+    MatchupOutcome,
+    replay_ledger_writes,
+    run_matchups,
+)
+from sports_ml.core.modeling.ledger import append_ledger_row as append_ledger_row
 from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 
 S1 = TypeVar("S1")
 S2 = TypeVar("S2")
 P = TypeVar("P")
 Predictor = TypeVar("Predictor", bound="BaseMatchupPredictor[Any, Any]")
+
+
+@contextmanager
+def matchup_concurrency(predictor: Any, limits: ConcurrencyLimits) -> Iterator[None]:
+    """Run the block with opt-in matchup concurrency on `predictor` (sequential by default).
+
+    Also installs the ambient budget so live lookups deep in the predictor take provider slots.
+    """
+    budget = make_budget(limits)
+    if budget is not None:
+        predictor.budget = budget
+    try:
+        with use_budget(budget):
+            yield
+    finally:
+        if budget is not None:
+            predictor.budget = None
 
 
 class BaseMatchupPredictor(Generic[S1, S2]):
@@ -47,6 +74,8 @@ class BaseMatchupPredictor(Generic[S1, S2]):
         self._prediction_context: PredictionContext[Any] = PredictionContext(
             self._build_prediction_inputs, self._prediction_input_paths
         )
+        # Opt-in bounded concurrency for matchups within one call; `None` is sequential.
+        self.budget: ExecutionBudget | None = None
 
     def _build_prediction_inputs(self) -> Any:
         """Build the run-scoped inputs shared by every matchup (Gold frames, Silver tables)."""
@@ -55,6 +84,24 @@ class BaseMatchupPredictor(Generic[S1, S2]):
     def _prediction_input_paths(self) -> Iterable[Path]:
         """Files the shared inputs derive from; a change to any of them forces a rebuild."""
         raise NotImplementedError
+
+    @property
+    def matchup_workers(self) -> int:
+        return self.budget.matchup_workers if self.budget is not None else 1
+
+    def ordered_matchups(self, outcomes: list[MatchupOutcome[P]]) -> list[P]:
+        """Replay each task's ledger writes in order and raise the first failure, if any.
+
+        Reproduces the sequential loop: rows written before a failing matchup are kept, and
+        nothing after it is written.
+        """
+        results: list[P] = []
+        for outcome in outcomes:
+            replay_ledger_writes(outcome.writes)
+            if outcome.error is not None:
+                raise outcome.error
+            results.append(outcome.value)  # type: ignore[arg-type]
+        return results
 
     def prediction_inputs(self) -> Any:
         """Shared read-only inputs, built on first use and reused until their files change."""
@@ -98,39 +145,6 @@ def split_away_home(raw: str, *, example: str) -> tuple[str, str]:
         raise ValueError(f"Invalid matchup format '{raw}'. Expected 'AWAY@HOME' ({example}).")
     away, home = raw.split("@", maxsplit=1)
     return away, home
-
-
-def append_ledger_row(
-    ledger_path: Path,
-    new_rows: pl.DataFrame,
-    *,
-    how: Literal["diagonal", "diagonal_relaxed"] = "diagonal_relaxed",
-    dedupe_subset: list[str] | None = None,
-) -> None:
-    """Append `new_rows` to the zstd Parquet ledger at `ledger_path` (created if missing).
-
-    Existing columns are aligned with `how`; `dedupe_subset` keeps only the last row per key.
-    """
-    ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    with file_lock(ledger_path):
-        if ledger_path.exists():
-            existing = pl.read_parquet(ledger_path)
-            combined = pl.concat([existing, new_rows], how=how)
-            if dedupe_subset is not None:
-                combined = combined.unique(subset=dedupe_subset, keep="last", maintain_order=True)
-        else:
-            combined = new_rows
-
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{ledger_path.name}.", suffix=".tmp", dir=ledger_path.parent
-        )
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        try:
-            combined.write_parquet(tmp_path, compression="zstd")
-            os.replace(tmp_path, ledger_path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
 
 
 def coalesce_right_columns(joined: pl.DataFrame, columns: tuple[str, ...]) -> pl.DataFrame:
@@ -249,6 +263,22 @@ class ScheduleMatchupPredictor(BaseMatchupPredictor[S1, S2], Generic[S1, S2, P])
         persist_ledger: bool,
     ) -> list[P]:
         gold_bundle = self.prediction_inputs()
+        if self.matchup_workers > 1 and rows.height > 1:
+            outcomes = run_matchups(
+                lambda row: self._predict_one(
+                    home_team=str(row["home_team"]),
+                    away_team=str(row["away_team"]),
+                    day=row[self.schedule.date_col],
+                    include_players=include_players,
+                    offline=offline,
+                    persist_ledger=persist_ledger,
+                    gold_bundle=gold_bundle,
+                ),
+                list(rows.iter_rows(named=True)),
+                workers=self.matchup_workers,
+                budget=self.budget,
+            )
+            return self.ordered_matchups(outcomes)
         return [
             self._predict_one(
                 home_team=str(row["home_team"]),

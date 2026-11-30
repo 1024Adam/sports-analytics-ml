@@ -31,6 +31,8 @@ Determine the user's desired prediction parameters:
 6. **Network Mode (`--offline`)**:
    - By default, `sports-ml predict` connects live to sync current-season completed games and schedules before predicting.
    - Pass `--offline` only if the user explicitly wants to predict strictly from already-cached local Silver Parquet tables.
+7. **Concurrent Matchups (`--max-concurrent-matchups N`, default 4 capped at the CPU count)**:
+   - Predicts up to `N` (1-4) matchups at once for slates, `--team --games N` and `--watched` (including `--today`); pass `1` to force sequential. Predictions, output order and ledger rows are identical to a sequential run (ledger writes are replayed in order); with `--today` every game is still re-checked against the live clock right before its own ledger write. Football always runs sequentially. Live lookups still obey a one-request-per-provider limit. Values outside 1-4 are rejected before any work starts.
 
 ### Step 2: Verify Model Bundle Availability
 Check that a trained model bundle exists at `artifacts/<sport>/latest/metadata.json`:
@@ -55,6 +57,9 @@ uv run sports-ml predict --sport soccer --date 2026-10-25
 # Predict a specific matchup with Stage 2 Player Stat Projections
 uv run sports-ml predict --sport hockey --date 2026-10-25 --matchup TOR@BOS --include-players
 uv run sports-ml predict --sport soccer --date 2026-10-25 --matchup MCI@ARS --include-players
+
+# Matchups run up to 4 at once by default; force sequential with 1
+uv run sports-ml predict --sport hockey --date 2026-10-25 --include-players --max-concurrent-matchups 1
 
 # Predict offline using local cached Silver tables only
 uv run sports-ml predict --sport hockey --date 2026-10-25 --matchup TOR@BOS --include-players --offline

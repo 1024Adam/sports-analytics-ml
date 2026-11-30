@@ -85,6 +85,9 @@ def build_watchlist_adapter(
         persist=lambda p, pred: p._append_to_prediction_ledger([pred]),
         locate=locate,
         saved_players=saved_players,
+        # The football predictor lazily builds and mutates shared Silver/Gold/starter state and
+        # its Stage 2 build is Python-bound, so concurrent calls are neither safe nor faster.
+        parallel_safe=False,
     )
 
 

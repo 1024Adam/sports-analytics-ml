@@ -19,6 +19,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import ExecutionBudget
 from sports_ml.core.formatting import format_outcome_probabilities
 from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
@@ -206,6 +207,7 @@ def run_watchlist_command(
     show_warnings: bool = False,
     debug: bool = False,
     verbose: bool = False,
+    budget: ExecutionBudget | None = None,
 ) -> int:
     """Run `predict --watched`; returns the process exit code (non-zero only if all failed).
 
@@ -222,6 +224,7 @@ def run_watchlist_command(
         adapters,
         n_games=n_games,
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
+        budget=budget,
     )
     render_watchlist_overview(console, result, show_warnings=show_warnings, verbose=verbose)
     # Per-sport extras only (warnings, Stage 2 players, QB cards): the table is unified above.
@@ -324,6 +327,7 @@ def run_watchlist_today_command(
     show_warnings: bool = False,
     debug: bool = False,
     verbose: bool = False,
+    budget: ExecutionBudget | None = None,
 ) -> int:
     """Run `predict --watched --today`; returns the process exit code."""
     if not config.teams:
@@ -337,6 +341,7 @@ def run_watchlist_today_command(
         adapters,
         clock=lambda: utc_now(),
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
+        budget=budget,
     )
     if offline:
         result.warnings.append("offline mode: schedules come from cached data and may be stale.")

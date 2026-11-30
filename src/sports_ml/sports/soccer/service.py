@@ -20,6 +20,7 @@ from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.features.seasons import expand_target_seasons
 from sports_ml.core.modeling.evaluation import evaluate_multiclass_probabilities
+from sports_ml.core.modeling.predictor import matchup_concurrency
 from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.orchestration.refresh import (
     IngestionReport,
@@ -510,23 +511,24 @@ def predict_soccer(settings: Settings, request: PredictRequest, console: Console
         run_soccer_ingestion(settings, current_season=True, offline=False, console=console)
     s_predictor = SoccerMatchupPredictor.from_artifacts(artifact_dir, settings=settings)
     s_predictions: list[SoccerMatchupPrediction]
-    if request.team:
-        s_predictions = s_predictor.predict_team_next_games(
-            request.team,
-            n_games=request.n_games if request.n_games is not None else 1,
-            from_date=request.game_date,
-            include_players=request.include_players,
-            offline=request.offline,
-            persist_ledger=True,
-        )
-    else:
-        s_predictions = s_predictor.predict_date(
-            target_date,
-            include_players=request.include_players,
-            matchup_filter=request.matchup,
-            offline=request.offline,
-            persist_ledger=True,
-        )
+    with matchup_concurrency(s_predictor, request.concurrency):
+        if request.team:
+            s_predictions = s_predictor.predict_team_next_games(
+                request.team,
+                n_games=request.n_games if request.n_games is not None else 1,
+                from_date=request.game_date,
+                include_players=request.include_players,
+                offline=request.offline,
+                persist_ledger=True,
+            )
+        else:
+            s_predictions = s_predictor.predict_date(
+                target_date,
+                include_players=request.include_players,
+                matchup_filter=request.matchup,
+                offline=request.offline,
+                persist_ledger=True,
+            )
     render_soccer_predictions(
         console, s_predictions, verbose=request.verbose, show_warnings=request.show_warnings
     )

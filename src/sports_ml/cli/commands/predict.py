@@ -14,6 +14,7 @@ from sports_ml.cli.options import (
     IncludePlayersOption,
     LeagueOption,
     MatchupOption,
+    MatchupWorkersOption,
     OfflineOption,
     SeasonOption,
     ShowWarningsOption,
@@ -26,6 +27,7 @@ from sports_ml.cli.options import (
     WeekOption,
 )
 from sports_ml.config import get_settings
+from sports_ml.core.data.concurrency import ConcurrencyLimits, default_matchup_workers
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.features.seasons import parse_iso_date
 from sports_ml.sports.plugin import PredictRequest
@@ -79,6 +81,7 @@ def _predict_watched(
     verbose: bool,
     show_warnings: bool,
     debug: bool,
+    concurrency: ConcurrencyLimits,
 ) -> None:
     _validate_watched_options(today=today, n_games=n_games, conflicts=conflicts)
     run_watchlist_predict(
@@ -89,6 +92,7 @@ def _predict_watched(
         show_warnings=show_warnings,
         debug=debug,
         today=today,
+        concurrency=concurrency,
     )
 
 
@@ -108,6 +112,7 @@ def _predict_with_plugin(
     season: int | None,
     week: int | None,
     debug: bool,
+    concurrency: ConcurrencyLimits,
 ) -> None:
     with context.usage_errors(UserInputError):
         plugin = get_plugin(sport or "hockey")
@@ -125,6 +130,7 @@ def _predict_with_plugin(
             season=season,
             week=week,
             debug=debug,
+            concurrency=concurrency,
         )
         plugin.predict(get_settings(), request, context.console)
 
@@ -147,8 +153,17 @@ def predict_command(
     watched: WatchedOption = False,
     today: TodayOption = False,
     debug: DebugOption = False,
+    max_concurrent_matchups: MatchupWorkersOption = None,
 ) -> None:
     """Generate Stage 1 game win probabilities and optional Stage 2 player projections."""
+    with context.usage_errors(ValueError):  # validated before any sync or model work
+        concurrency = ConcurrencyLimits(
+            matchup_workers=(
+                max_concurrent_matchups
+                if max_concurrent_matchups is not None
+                else default_matchup_workers()
+            )
+        )
     if target is not None and target.strip().lower() != "watched":
         raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watched'?")
     if today and not (watched or target is not None):
@@ -165,6 +180,7 @@ def predict_command(
             verbose=verbose,
             show_warnings=show_warnings,
             debug=debug,
+            concurrency=concurrency,
         )
         return
 
@@ -187,4 +203,5 @@ def predict_command(
         season=season,
         week=week,
         debug=debug,
+        concurrency=concurrency,
     )

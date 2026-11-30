@@ -122,6 +122,7 @@ uv run sports-ml predict --watched                  # alias: uv run sports-ml pr
 uv run sports-ml predict --watched --games 3 --include-players --offline
 uv run sports-ml predict --watched --verbose --show-warnings
 uv run sports-ml predict --watched --debug          # also stream sync/timing progress (-d works on any predict)
+uv run sports-ml predict --watched --include-players --max-concurrent-matchups 1   # matchups run up to 4 at once by default; 1 forces sequential
 uv run sports-ml predict --watched --today          # alias: predict watched --today
 uv run sports-ml predict --watched --today --include-players --offline
 ```

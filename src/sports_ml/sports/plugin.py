@@ -54,6 +54,8 @@ class PredictRequest:
     season: int | None = None
     week: int | None = None
     debug: bool = False
+    # Opt-in bounded concurrency for matchups; the default is the sequential path.
+    concurrency: ConcurrencyLimits = ConcurrencyLimits()
 
 
 @runtime_checkable

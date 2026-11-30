@@ -15,6 +15,7 @@ from pathlib import Path
 import polars as pl
 
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import LoadOnceCache
 from sports_ml.core.data.tables import write_gold_tables
 from sports_ml.core.modeling.predictor import ScheduleMatchupPredictor, ScheduleSpec
 from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
@@ -139,7 +140,7 @@ class HockeyMatchupPredictor(
             stage2_model=stage2_model,
             settings=settings,
         )
-        self._live_odds_cache: dict[date, pl.DataFrame] = {}
+        self._live_odds_cache: LoadOnceCache[date, pl.DataFrame] = LoadOnceCache()
 
     def _append_to_prediction_ledger(self, prediction: MatchupPrediction) -> Path:
         """Append prediction record to `data/predictions/hockey_predictions.parquet`."""

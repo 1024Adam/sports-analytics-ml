@@ -263,6 +263,7 @@ sports-analytics-ml/
 │       │   │   ├── evaluation.py    # Log Loss, Brier Score, ECE, ROI & player MAE/Poisson metrics
 │       │   │   ├── registry.py      # Artifact serialization, metadata & model registry
 │       │   │   ├── context.py       # Run-scoped PredictionContext: shared Gold/Silver inputs, rebuilt when input files change
+│       │   │   ├── ledger.py        # Prediction-ledger appends; captured/replayed writes and ordered concurrent matchups (`run_matchups`)
 │       │   │   └── predictor.py     # Shared two-stage matchup predictor template
 │       │   ├── market/              # Evaluation-only market math (never feeds features)
 │       │   │   ├── market.py        # Odds conversion, de-vigging, edge/ROI evaluation & market-column firewall
@@ -375,7 +376,7 @@ sports-analytics-ml/
     │   │   ├── test_temporal_leakage.py # Property tests proving future mutations never alter past features
     │   │   ├── test_ratings.py      # Elo update, HFA, OT handling & offseason regression tests
     │   │   └── test_schedule.py     # B2B, rest, travel distance & boundary tests
-    │   ├── modeling/                # test_validation, test_predictor, test_context, test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
+    │   ├── modeling/                # test_validation, test_predictor, test_context, test_ledger (captured ledger writes, ordered concurrent matchups), test_registry_publish (pickle integrity, atomic publish), test_multiclass_calibration_eval
     │   ├── market/                  # test_market
     │   ├── data/                    # test_cache_compaction, test_tables (atomic/locked Silver & Gold writes), test_concurrency (limits + execution budget)
     │   ├── watchlist/               # test_watchlist
@@ -403,7 +404,7 @@ Built with `typer` and `rich`. The CLI is designed around two workflows: a **str
 #### A. Streamlined Daily & Setup Workflow
 You do **not** need to manually run `features build` or `backtest` just to train a model or predict tonight's games:
 * `sports-ml train` automatically builds/updates the Gold feature tables from your Silver data if they are missing or stale before fitting the model.
-* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command.
+* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command. `--max-concurrent-matchups N` (1-4, default 4 capped at the CPU count; `1` forces sequential) predicts matchups concurrently with identical output and ledger rows (football always runs sequentially).
 
 ```bash
 # First-Time Setup (or periodic monthly retrain):

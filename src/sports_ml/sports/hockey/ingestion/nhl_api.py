@@ -18,7 +18,7 @@ import polars as pl
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from sports_ml.core.data.cache import read_cached_json, write_cached_json
-from sports_ml.core.data.concurrency import ExecutionBudget, provider_slot
+from sports_ml.core.data.concurrency import ExecutionBudget, active_budget, provider_slot
 from sports_ml.core.data.http import retry_after_wait
 from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.hockey.constants import (
@@ -306,7 +306,7 @@ class NHLWebAPIClient:
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
         # The slot covers one attempt only, never the backoff sleep between retries.
         with (
-            provider_slot(self.budget, "nhl"),
+            provider_slot(self.budget or active_budget(), "nhl"),
             httpx.Client(
                 timeout=self.timeout_seconds,
                 follow_redirects=True,

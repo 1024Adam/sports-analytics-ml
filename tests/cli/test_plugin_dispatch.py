@@ -312,3 +312,47 @@ def test_ingest_concurrency_is_opt_in_and_validated_before_any_work(golf: FakePl
         assert result.exit_code == 2, (bad, result.output)
         assert "provider_requests must be between 1 and 4" in result.output
     assert len(golf.calls) == calls_before  # the plugin was never reached
+
+
+def test_predict_matchups_default_to_four_capped_by_cpus_and_can_be_forced_sequential(
+    golf: FakePlugin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sports_ml.core.data.concurrency.os.cpu_count", lambda: 16)
+    assert runner.invoke(app, ["predict", "--sport", "golf"]).exit_code == 0
+    assert golf.calls[-1][1].concurrency.matchup_workers == 4
+
+    monkeypatch.setattr("sports_ml.core.data.concurrency.os.cpu_count", lambda: 2)
+    assert runner.invoke(app, ["predict", "--sport", "golf"]).exit_code == 0
+    assert golf.calls[-1][1].concurrency.matchup_workers == 2
+
+    monkeypatch.setattr("sports_ml.core.data.concurrency.os.cpu_count", lambda: None)
+    assert runner.invoke(app, ["predict", "--sport", "golf"]).exit_code == 0
+    assert golf.calls[-1][1].concurrency.is_sequential
+
+    assert (
+        runner.invoke(
+            app, ["predict", "--sport", "golf", "--max-concurrent-matchups", "1"]
+        ).exit_code
+        == 0
+    )
+    assert golf.calls[-1][1].concurrency.is_sequential
+    assert (
+        runner.invoke(
+            app, ["predict", "--sport", "golf", "--max-concurrent-matchups", "3"]
+        ).exit_code
+        == 0
+    )
+    assert golf.calls[-1][1].concurrency.matchup_workers == 3
+
+
+def test_invalid_matchup_concurrency_is_rejected_before_any_work(golf: FakePlugin) -> None:
+    calls_before = len(golf.calls)
+    for args in (
+        ["predict", "--sport", "golf", "--max-concurrent-matchups", "0"],
+        ["predict", "--sport", "golf", "--max-concurrent-matchups", "9"],
+        ["predict", "--watched", "--max-concurrent-matchups", "5"],
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 2, (args, result.output)
+        assert "matchup_workers must be between 1 and 4" in result.output
+    assert len(golf.calls) == calls_before  # no sync, model load or prediction happened

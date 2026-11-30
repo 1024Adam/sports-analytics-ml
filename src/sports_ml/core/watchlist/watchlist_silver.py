@@ -184,6 +184,7 @@ def build_silver_adapter(
     event_seq: bool = False,
     locate: Callable[[Any], GameSlot] | None = None,
     saved_players: Callable[[ScheduledEvent, dict[str, Any]], Any] | None = None,
+    parallel_safe: bool = True,
 ) -> WatchlistSportAdapter:
     """Assemble a `WatchlistSportAdapter` over `silver/<sport>/<table>` + `<sport>_predictions`."""
     table_path = settings.paths.silver_dir / sport / table
@@ -207,4 +208,5 @@ def build_silver_adapter(
         load_ledger=lambda: read_ledger(ledger_path),
         ledger_spec=ledger_spec,
         saved_players=saved_players,
+        parallel_safe=parallel_safe,
     )

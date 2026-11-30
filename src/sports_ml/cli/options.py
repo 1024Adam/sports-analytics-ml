@@ -11,6 +11,8 @@ from typing import Annotated
 
 import typer
 
+from sports_ml.core.data.concurrency import MAX_MATCHUP_WORKERS
+
 TargetArgument = Annotated[
     str | None,
     typer.Argument(help="Optional: 'watched' (alias of --watched)."),
@@ -71,6 +73,17 @@ VerboseOption = Annotated[
 ShowWarningsOption = Annotated[
     bool,
     typer.Option("--show-warnings", help="Print prediction and sync warnings."),
+]
+MatchupWorkersOption = Annotated[
+    int | None,
+    typer.Option(
+        "--max-concurrent-matchups",
+        help=(
+            f"Predict up to this many matchups at once (1-{MAX_MATCHUP_WORKERS}; default "
+            f"{MAX_MATCHUP_WORKERS}, capped at the CPU count). 1 forces sequential; results "
+            "and ledger rows are identical either way. Football always runs sequentially."
+        ),
+    ),
 ]
 OfflineOption = Annotated[
     bool,

@@ -6,6 +6,7 @@ from datetime import date
 
 import polars as pl
 
+from sports_ml.core.data.concurrency import LoadOnceCache, ambient_provider_slot
 from sports_ml.sports.soccer.features.goalkeeper import (
     GK_SHRINKAGE_K,
     resolve_team_starting_gk_features,
@@ -114,7 +115,7 @@ def resolve_matchup_market_odds(
     match_date: date,
     *,
     offline: bool,
-    live_odds_cache: dict[date, pl.DataFrame],
+    live_odds_cache: LoadOnceCache[date, pl.DataFrame],
 ) -> MarketOdds:
     """Resolve evaluation-only de-vigged `1X2` market probabilities and decimal odds."""
     raw_ph = p_row.get("market_prob_home")
@@ -137,10 +138,11 @@ def resolve_matchup_market_odds(
     if offline:
         return _NO_MARKET_ODDS
 
-    if match_date not in live_odds_cache:
-        live_odds_cache[match_date] = fetch_espn_epl_date_odds(match_date, offline=False)
+    def load_day_odds() -> pl.DataFrame:
+        with ambient_provider_slot("odds"):
+            return fetch_espn_epl_date_odds(match_date, offline=False)
 
-    day_odds = live_odds_cache[match_date]
+    day_odds = live_odds_cache.get_or_load(match_date, load_day_odds)
     if day_odds.is_empty():
         return _NO_MARKET_ODDS
 

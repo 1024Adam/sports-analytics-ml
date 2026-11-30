@@ -26,6 +26,7 @@ from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.features.seasons import expand_target_seasons
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, evaluate_probabilities
+from sports_ml.core.modeling.predictor import matchup_concurrency
 from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.orchestration.refresh import (
     IngestionReport,
@@ -549,23 +550,24 @@ def predict_hockey(settings: Settings, request: PredictRequest, console: Console
         run_hockey_ingestion(settings, current_season=True, offline=False, team=request.team)
 
     predictor = HockeyMatchupPredictor.from_artifacts(artifact_dir, settings=settings)
-    if request.team:
-        predictions = predictor.predict_team_next_games(
-            request.team,
-            n_games=request.n_games if request.n_games is not None else 1,
-            from_date=request.game_date,
-            include_players=request.include_players,
-            offline=request.offline,
-            persist_ledger=True,
-        )
-    else:
-        predictions = predictor.predict_date(
-            target_date,
-            include_players=request.include_players,
-            matchup_filter=request.matchup,
-            offline=request.offline,
-            persist_ledger=True,
-        )
+    with matchup_concurrency(predictor, request.concurrency):
+        if request.team:
+            predictions = predictor.predict_team_next_games(
+                request.team,
+                n_games=request.n_games if request.n_games is not None else 1,
+                from_date=request.game_date,
+                include_players=request.include_players,
+                offline=request.offline,
+                persist_ledger=True,
+            )
+        else:
+            predictions = predictor.predict_date(
+                target_date,
+                include_players=request.include_players,
+                matchup_filter=request.matchup,
+                offline=request.offline,
+                persist_ledger=True,
+            )
     render_hockey_predictions(
         console, predictions, verbose=request.verbose, show_warnings=request.show_warnings
     )
