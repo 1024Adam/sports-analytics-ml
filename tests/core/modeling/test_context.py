@@ -132,7 +132,9 @@ def test_signature_detects_same_size_content_correction(tmp_path: Path) -> None:
     src = tmp_path / "games.parquet"
     src.write_text("aaa")
     before = input_signature([src])
+    stat = src.stat()
     src.write_text("bbb")
+    os.utime(src, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     after = input_signature([src])
 
     assert before != after

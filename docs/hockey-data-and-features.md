@@ -271,11 +271,17 @@ Using MoneyPuck bulk shot archives (`shots_{YYYY}.csv.gz`) and NHL API play-by-p
 
 Run `sports-ml predict --sport hockey` for the default compact table (`Date`, `Matchup`, `Prediction`, `P(Away)`, `P(Home)`). Add `--verbose` to include expected goals (away-home) and goalie status (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
 
-For prediction only, hockey caches the four in-memory feature frames used by Stage 1 and Stage 2
-in a private, manifest-validated bundle under `data/gold/hockey/.prediction-bundle/`. The cache
-is invalidated by content changes in any hockey Silver Parquet table and by model schema or
-builder-version changes. Corrupt or incomplete bundles are rebuilt safely. Live odds, goalie
-status, lineup decisions, and kickoff decisions remain per-matchup live inputs and are not stored
-in this bundle. Existing `stage1_game_features.parquet` and
-`stage2_player_features.parquet` Gold publication behavior is unchanged.
+Cross-invocation reuse of the four hockey prediction feature frames is **experimental and off by
+default**. Set `SPORTS_ML_HOCKEY_PREDICTION_CACHE=1` to opt in; `0` or an unset variable disables
+it, and other values are rejected. This is not yet a performance-validated default: the full
+paired live/replay and changed-data measurements required by issue #32 remain outstanding.
+
+The private bundle in `data/gold/hockey/.prediction-bundle/` is checked against the six feature
+input Silver tables, package source, configuration, dependency versions, and model metadata.
+Frame content hashes and model schemas are checked before reuse; invalid bundles are logged and
+rebuilt. A shared lock coordinates hockey reconciliation with bundle builds, and bundle readers
+and writers use immutable generations and an atomic manifest. Lock acquisition can time out
+after 30 seconds. On a cache hit, the Stage 1 and non-empty Stage 2 Gold tables are republished
+as on a full build. Live odds, goalie status, and lineup decisions are still resolved per matchup;
+the cache does not replace online ingestion or change source freshness policies.
 

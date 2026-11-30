@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from shutil import copytree, ignore_patterns
+from threading import Event
 from typing import Any
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 from rich.console import Console
 
 from sports_ml.config import Settings, get_settings
+from sports_ml.core.data.locks import file_lock
 from sports_ml.sports.hockey.models.predictor import (
     HockeyMatchupPredictor,
     build_and_persist_gold_features,
+    cache,
 )
 from sports_ml.sports.hockey.service import run_hockey_ingestion, train_hockey
 from tests.fixtures.hockey import populate_raw_fixture_lakehouse
@@ -29,6 +35,7 @@ def trained_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     root = tmp_path_factory.mktemp("hockey_prediction_reuse")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("SPORTS_ML_ROOT_DIR", str(root))
+        mp.setenv("SPORTS_ML_HOCKEY_PREDICTION_CACHE", "1")
         populate_raw_fixture_lakehouse(root)
         settings = get_settings(root_dir=root)
         run_hockey_ingestion(settings, offline=True)
@@ -84,7 +91,7 @@ def test_watched_run_builds_gold_once_and_matches_independent_predictors(
     shared = _watched_run(_predictor(trained_root), include_players)
     assert len(calls) <= 1
 
-    # Reference: a fresh predictor (hence a fresh Gold build) for every call.
+    # Each fresh predictor can reuse the same validated persistent bundle.
     reference: dict[str, Any] = {}
     kw = {**_KW, "include_players": include_players}
     for team in ("BOS", "TOR", "COL"):
@@ -157,3 +164,219 @@ def test_silver_change_invalidates_and_future_mutation_leaves_past_games_unchang
     assert len(calls) == 2
     assert anchor_after.model_dump() == anchor.model_dump()
     assert later_after.home_win_prob != pytest.approx(later_before.home_win_prob)
+
+
+@pytest.fixture
+def cache_root(trained_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "lake"
+    copytree(trained_root, root, ignore=ignore_patterns(".prediction-bundle"))
+    monkeypatch.setenv("SPORTS_ML_ROOT_DIR", str(root))
+    monkeypatch.setenv("SPORTS_ML_HOCKEY_PREDICTION_CACHE", "1")
+    return root
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "valid_replacement", "missing", "manifest"])
+def test_cache_hit_republishes_gold_and_corruption_rebuilds(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    calls = _count_builds(monkeypatch)
+    cold = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 1
+    gold = cache_root / "data" / "gold" / "hockey"
+    (gold / "stage1_game_features.parquet").unlink()
+    (gold / "stage2_player_features.parquet").unlink()
+    warm = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 1
+    for expected, actual in zip(cold, warm, strict=True):
+        assert_frame_equal(expected, actual)
+    assert_frame_equal(pl.read_parquet(gold / "stage1_game_features.parquet"), cold[0])
+    assert_frame_equal(pl.read_parquet(gold / "stage2_player_features.parquet"), cold[1])
+
+    cache = gold / ".prediction-bundle"
+    stage1 = next(cache.glob("*-stage1.parquet"))
+    if damage == "corrupt":
+        stage1.write_bytes(b"corrupt")
+    elif damage == "valid_replacement":
+        pl.DataFrame({"wrong": [1]}).write_parquet(stage1)
+    elif damage == "missing":
+        stage1.unlink()
+    else:
+        (cache / "manifest.json").write_text("{")
+    rebuilt = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 2
+    for expected, actual in zip(cold, rebuilt, strict=True):
+        assert_frame_equal(expected, actual)
+
+
+def test_persistent_cache_opt_in_is_not_enabled_by_default(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SPORTS_ML_HOCKEY_PREDICTION_CACHE")
+    calls = _count_builds(monkeypatch)
+    _predictor(cache_root).prediction_inputs()
+    _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 2
+    assert not (cache_root / "data" / "gold" / "hockey" / ".prediction-bundle").exists()
+
+
+def test_invalid_cache_opt_in_is_rejected(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPORTS_ML_HOCKEY_PREDICTION_CACHE", "yes")
+    with pytest.raises(ValueError, match="SPORTS_ML_HOCKEY_PREDICTION_CACHE"):
+        _predictor(cache_root).prediction_inputs()
+
+
+def test_warm_cache_future_mutation_preserves_pregame_features_at_cutoff(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _count_builds(monkeypatch)
+    cutoff = date(2024, 10, 14)
+    predictor = _predictor(cache_root)
+    cold = predictor.prediction_inputs()
+    warm = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 1
+    assert_frame_equal(cold[0], warm[0])
+
+    silver = cache_root / "data" / "silver" / "hockey"
+    games_path = silver / "games.parquet"
+    games = pl.read_parquet(games_path)
+    games.with_columns(
+        pl.when(pl.col("game_date") >= cutoff)
+        .then(pl.col("away_goals"))
+        .otherwise(pl.col("home_goals"))
+        .alias("home_goals"),
+        pl.when(pl.col("game_date") >= cutoff)
+        .then(pl.col("home_goals"))
+        .otherwise(pl.col("away_goals"))
+        .alias("away_goals"),
+        pl.when(pl.col("game_date") >= cutoff)
+        .then(~pl.col("home_win"))
+        .otherwise(pl.col("home_win"))
+        .alias("home_win"),
+    ).write_parquet(games_path)
+    for name, column in (
+        ("team_game_logs.parquet", "xga_5v5"),
+        ("skater_game_logs.parquet", "ixg_5v5"),
+        ("goalie_game_logs.parquet", "gsax"),
+    ):
+        path = silver / name
+        logs = pl.read_parquet(path)
+        logs.with_columns(
+            pl.when(pl.col("game_date") >= cutoff)
+            .then(pl.col(column) + 5.0)
+            .otherwise(pl.col(column))
+            .alias(column)
+        ).write_parquet(path)
+    changed = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 2
+    columns = ["game_id", *predictor.metadata.stage1_feature_columns]
+    before = cold[0].filter(pl.col("game_date") <= cutoff).select(columns).sort("game_id")
+    after = changed[0].filter(pl.col("game_date") <= cutoff).select(columns).sort("game_id")
+    assert not before.is_empty()
+    assert_frame_equal(before, after)
+    player_columns = ["game_id", "player_id", *predictor.metadata.stage2_feature_columns]
+    players_before = (
+        cold[1]
+        .filter(pl.col("game_date") <= cutoff)
+        .select(player_columns)
+        .sort("game_id", "player_id")
+    )
+    players_after = (
+        changed[1]
+        .filter(pl.col("game_date") <= cutoff)
+        .select(player_columns)
+        .sort("game_id", "player_id")
+    )
+    assert not players_before.is_empty()
+    assert_frame_equal(players_before, players_after)
+    assert_frame_equal(changed[0], _predictor(cache_root).prediction_inputs()[0])
+    assert len(calls) == 2
+
+
+def test_cache_invalidates_on_version_and_settings_changes(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _count_builds(monkeypatch)
+    _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 1
+    monkeypatch.setattr(cache, "_CACHE_VERSION", cache._CACHE_VERSION + 1)
+    _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 2
+
+    settings = get_settings(root_dir=cache_root).model_copy(update={"team_shrinkage_k": 9.0})
+    predictor = HockeyMatchupPredictor.from_artifacts(
+        settings.paths.artifacts_dir / "hockey" / "latest", settings=settings
+    )
+    predictor.prediction_inputs()
+    assert len(calls) == 3
+
+
+def test_cache_waits_for_reconciliation_and_concurrent_readers_share_generation(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _count_builds(monkeypatch)
+    entered = Event()
+    original = cache._provenance
+
+    def observe(settings: Settings, metadata: Any) -> Any:
+        entered.set()
+        return original(settings, metadata)
+
+    monkeypatch.setattr(cache, "_provenance", observe)
+    silver = cache_root / "data" / "silver" / "hockey"
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        with file_lock(silver / ".hockey-snapshot"):
+            first = executor.submit(lambda: _predictor(cache_root).prediction_inputs())
+            second = executor.submit(lambda: _predictor(cache_root).prediction_inputs())
+            assert not entered.wait(0.25)
+        first_bundle, second_bundle = first.result(), second.result()
+    assert entered.is_set()
+    assert len(calls) == 1
+    for left, right in zip(first_bundle, second_bundle, strict=True):
+        assert_frame_equal(left, right)
+
+
+def test_changed_input_during_build_does_not_publish_cache(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings(root_dir=cache_root)
+    predictor = _predictor(cache_root)
+
+    def mutate_during_build(settings: Settings) -> Any:
+        bundle = build_and_persist_gold_features(settings)
+        path = settings.paths.silver_dir / "hockey" / "team_game_logs.parquet"
+        pl.read_parquet(path).with_columns((pl.col("xga_5v5") + 1).alias("xga_5v5")).write_parquet(
+            path
+        )
+        return bundle
+
+    with pytest.raises(RuntimeError, match="changed during feature construction"):
+        cache.cached_prediction_bundle(settings, predictor.metadata, mutate_during_build)
+    assert not (
+        settings.paths.gold_dir / "hockey" / ".prediction-bundle" / "manifest.json"
+    ).exists()
+
+
+def test_interrupted_publication_preserves_previous_generation(
+    cache_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _count_builds(monkeypatch)
+    original = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 1
+    version = cache._CACHE_VERSION
+    write_manifest = cache._write_manifest
+    monkeypatch.setattr(cache, "_CACHE_VERSION", version + 1)
+
+    def interrupted(path: Path, manifest: dict[str, Any]) -> None:
+        raise OSError("interrupted publication")
+
+    monkeypatch.setattr(cache, "_write_manifest", interrupted)
+    with pytest.raises(OSError, match="interrupted publication"):
+        _predictor(cache_root).prediction_inputs()
+    monkeypatch.setattr(cache, "_CACHE_VERSION", version)
+    monkeypatch.setattr(cache, "_write_manifest", write_manifest)
+    recovered = _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 2
+    for before, after in zip(original, recovered, strict=True):
+        assert_frame_equal(before, after)
