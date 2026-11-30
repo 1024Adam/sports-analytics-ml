@@ -14,6 +14,10 @@ behind recent refactors.
 - Update directly affected documentation when behavior, interfaces, schemas, or workflows
   change. When code and documentation disagree, verify against the implementation and tests,
   then correct the documentation.
-- A maintained `docs/roadmap.md` is not currently present. Do not infer milestone scope or
-  completion status from old references; use a roadmap only if one is added or the user provides
-  a specific milestone definition.
+- Scope comes from GitHub issues (or a self-contained user request). Follow the
+  issue-to-PR workflow in [CONTRIBUTING.md](./CONTRIBUTING.md#5-development-workflow-issue---pr) using
+  the skills in `.github/skills/`: `create-issue`, `implement-issue`, `create-pull-request`,
+  `review-pull-request`, `address-pr-comments`, and `update-documentation`. Consult
+  `leak-free-feature-audit`, `nhl-data-integration`, and `onboard-sport-plugin` for domain rules.
+- CLI usage (ingest, train, predict, backtest, score) is documented in
+  [docs/operations.md](./docs/operations.md); gate commands live only in CONTRIBUTING.md.

@@ -177,8 +177,8 @@ Every sport is reached through one `SportPlugin` (a `runtime_checkable` `Protoco
 ## 5. Repository Directory Structure
 
 This is a representative map of the current repository, not a complete file inventory.
-There is no maintained `docs/roadmap.md`; milestone work needs a current roadmap or a
-self-contained user-provided specification.
+Work scope comes from GitHub issues (see
+[CONTRIBUTING.md](../CONTRIBUTING.md#5-development-workflow-issue---pr)).
 
 ```text
 sports-analytics-ml/
@@ -186,25 +186,27 @@ sports-analytics-ml/
 │   ├── agents/
 │   │   ├── sports-ml-architect.agent.md
 │   │   └── sports-ml-developer.agent.md
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── feature.md               # Feature / enhancement issue template
+│   │   └── bug.md                   # Bug report issue template
+│   ├── pull_request_template.md     # PR template (leakage + verification checklist)
 │   ├── skills/
-│   │   ├── evaluate-and-score/
-│   │   │   └── SKILL.md             # /evaluate-and-score backtest & live ledger scoring
-│   │   ├── implement-feature/
-│   │   │   └── SKILL.md             # /implement-feature prompt-driven feature workflow & quality gate
-│   │   ├── implement-milestone/
-│   │   │   └── SKILL.md             # /implement-milestone workflow & quality gate
-│   │   ├── ingest-data/
-│   │   │   └── SKILL.md             # /ingest-data NHL API & MoneyPuck Silver sync
+│   │   ├── create-issue/
+│   │   │   └── SKILL.md             # /create-issue draft & file feature/bug issues from templates
+│   │   ├── implement-issue/
+│   │   │   └── SKILL.md             # /implement-issue issue-driven implementation & verification
+│   │   ├── create-pull-request/
+│   │   │   └── SKILL.md             # /create-pull-request open a PR from the template
+│   │   ├── review-pull-request/
+│   │   │   └── SKILL.md             # /review-pull-request leakage/architecture/test review
+│   │   ├── address-pr-comments/
+│   │   │   └── SKILL.md             # /address-pr-comments resolve review feedback
 │   │   ├── leak-free-feature-audit/
 │   │   │   └── SKILL.md             # /leak-free-feature-audit rules & pytest template
 │   │   ├── nhl-data-integration/
 │   │   │   └── SKILL.md             # NHL Web API v1, MoneyPuck & 2-Tier lineup specs
 │   │   ├── onboard-sport-plugin/
 │   │   │   └── SKILL.md             # Playbook for adding MLB Baseball & PGA Golf plugins
-│   │   ├── predict-matchup/
-│   │   │   └── SKILL.md             # /predict-matchup Stage 1 & Stage 2 CLI workflow
-│   │   ├── train-models/
-│   │   │   └── SKILL.md             # /train-models Gold feature build & model bundle fit
 │   │   └── update-documentation/
 │   │       └── SKILL.md             # Review and synchronize directly affected documentation
 │   └── workflows/
@@ -216,6 +218,7 @@ sports-analytics-ml/
 │   ├── soccer-data-and-features.md  # EPL schemas, data sources & feature specs
 │   ├── baseball-data-and-features.md # MLB/NPB schemas, data sources & feature specs
 │   ├── football-data-and-features.md # NFL schemas, data sources & feature specs
+│   ├── operations.md                # CLI runbook: ingest, train, predict, backtest, score
 │   ├── stage1-model-training.md     # Hockey Stage 1 training notes & feature importance
 │   ├── stage2-model-training.md     # Hockey Stage 2 training notes & feature importance
 ├── data/                            # Git-ignored local data lakehouse (Parquet + Gzip raw cache)

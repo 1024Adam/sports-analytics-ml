@@ -97,7 +97,7 @@ Given the current importance profile, the highest-leverage next steps are likely
 4. **Opponent-adjusted rolling stats.** Current rolling xGF%/Corsi windows aren't strength-of-schedule adjusted — a team's rolling stats against weak opponents look the same as against strong ones.
 5. **Back-to-back interaction effects.** `is_b2b_home`/`_away` have zero importance individually; an interaction term (e.g., B2B × travel distance, or B2B × goalie rest) may unlock signal a flat boolean can't.
 6. **Expand `n_estimators`/`num_leaves` once more seasons of data accumulate.** The current conservative hyperparameters (80 trees, 12 leaves) are explicitly sized for ~3.4k rows; as the dataset grows each season, these should be re-tuned (consider adding an `Optuna`/grid-search step gated on sample size).
-7. **Try isotonic calibration** (`calibration_method="isotonic"`) on a larger validation fold now that walk-forward folds are properly sized (see the [evaluate-and-score](../.github/skills/evaluate-and-score/SKILL.md) backtest) — isotonic can capture non-sigmoid miscalibration shapes.
+7. **Try isotonic calibration** (`calibration_method="isotonic"`) on a larger validation fold now that walk-forward folds are properly sized (see the [backtest](./operations.md#41-walk-forward-backtest-sports-ml-backtest)) — isotonic can capture non-sigmoid miscalibration shapes.
 8. **Revisit the fixed 55/45 Elo/GBDT blend weight.** It's currently a hand-tuned constant; cross-validating it (or letting the calibrator learn a per-era weight) could squeeze out additional calibration gains.
 
 ---

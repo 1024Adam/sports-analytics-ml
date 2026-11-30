@@ -10,7 +10,8 @@ disable-model-invocation: false
 
 ## When to Use
 
-- When completing a feature, bug fix, refactor, milestone, or other development task, review
+- When completing a feature, bug fix, refactor, or other development task (called from
+  `implement-issue` and `address-pr-comments`), review
   the changes for documentation impact before the final handoff.
 - When explicitly asked to update, reconcile, or review documentation.
 - A documentation change is not required when no documented behavior, contract, or workflow
@@ -35,6 +36,8 @@ Update existing documents where appropriate rather than creating duplicate descr
 
 - `README.md`: installation, user-facing commands and options, workflows, supported sports,
   configuration, and links to documentation or skills.
+- `docs/operations.md`: the runbook for ingest, train, predict, backtest, and score commands;
+  update it when CLI flags, defaults, outputs, or prerequisites of those commands change.
 - `docs/architecture.md`: component boundaries, data flow, plugin interfaces, persistence,
   and cross-cutting operational behavior.
 - `docs/hockey-data-and-features.md`, `docs/soccer-data-and-features.md`,
@@ -42,7 +45,7 @@ Update existing documents where appropriate rather than creating duplicate descr
   source contracts, schemas, transformations, and sport-specific feature definitions.
 - `docs/stage1-model-training.md` and `docs/stage2-model-training.md`: affected model
   training, artifacts, inputs, and evaluation workflows.
-- Relevant existing feature plans, milestone documents, `CONTRIBUTING.md`, or skill files:
+- Relevant existing feature plans, `CONTRIBUTING.md` (gate commands live only there), or skill files:
   update only when the change directly affects their contents. Check that a file exists before
   relying on it; if it is ignored by Git, make its tracking status clear in the handoff.
 
@@ -60,7 +63,7 @@ files and follow the existing document's style. Avoid unnecessary rewrites.
    Run existing documentation checks if available; otherwise use focused checks appropriate to
    the edits. Do not perform live ingestion, training, or prediction just to validate prose.
 2. Preserve any development verification requirements. Report failed or unrun checks and
-   partial implementation accurately; mark a milestone complete only when its required
-   deliverables and verification have actually passed.
+   partial implementation accurately; call an issue's work complete only when its acceptance
+   criteria and verification have actually passed.
 3. Summarize the documentation updated and verification performed. If no documentation needed
    updating, say so briefly and explain why.

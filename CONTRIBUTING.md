@@ -39,8 +39,9 @@ uv sync --dev
 ---
 
 ## 3. Testing & Quality Gates
+<a id="quality-gate"></a>
 
-All pull requests are gated by `.github/workflows/ci.yml`. Before opening a PR, run the full local verification suite:
+This section is the single source of truth for the gate commands; skills and docs link here instead of repeating them. All pull requests are gated by `.github/workflows/ci.yml`. Before opening a PR, run the full local verification suite:
 
 ```bash
 # 1. Linting & import sorting
@@ -68,6 +69,23 @@ Or as one command: `uv run ruff check . && uv run ruff format --check . && uv ru
 
 When submitting a pull request, verify:
 - [ ] Temporal boundaries (`.shift(1)` / walk-forward splits) are preserved with zero future leakage.
-- [ ] `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests`, and `uv run pytest --cov=sports_ml --cov-fail-under=90` pass cleanly.
+- [ ] The [quality gate](#quality-gate) passes cleanly.
 - [ ] No raw cached datasets (`data/`), local model binaries (`artifacts/`), or secrets are staged for commit.
 - [ ] Relevant design documentation in [`docs/`](./docs/) and [`README.md`](./README.md) is updated if schemas, features, or CLI flags changed.
+
+---
+
+## 5. Development Workflow (Issue -> PR)
+
+Work is tracked in GitHub issues and delivered through pull requests. Use the templates in [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) and [`.github/pull_request_template.md`](./.github/pull_request_template.md). Copilot skills in [`.github/skills/`](./.github/skills/) automate each step:
+
+| Step | Skill |
+| --- | --- |
+| File a feature or bug issue | `create-issue` |
+| Implement an issue on a branch | `implement-issue` |
+| Open the pull request | `create-pull-request` |
+| Review a pull request | `review-pull-request` |
+| Resolve review feedback | `address-pr-comments` |
+| Sync documentation | `update-documentation` |
+
+Domain references used by those skills: `leak-free-feature-audit` (leakage checklist), `nhl-data-integration`, and `onboard-sport-plugin`. Operational CLI usage (ingest, train, predict, backtest, score) lives in [`docs/operations.md`](./docs/operations.md).
