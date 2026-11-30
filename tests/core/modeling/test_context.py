@@ -116,7 +116,7 @@ def test_signature_is_order_independent_and_marks_missing_files(tmp_path: Path) 
 
     forward = input_signature([present, missing])
     assert forward == input_signature([missing, present, present])
-    assert (str(missing), None, None) in forward
+    assert (str(missing), None, None, None) in forward
 
 
 def test_silver_parquet_inputs_lists_only_parquet_tables(tmp_path: Path) -> None:
@@ -126,3 +126,34 @@ def test_silver_parquet_inputs_lists_only_parquet_tables(tmp_path: Path) -> None
 
     assert silver_parquet_inputs(tmp_path) == [tmp_path / "games.parquet"]
     assert silver_parquet_inputs(tmp_path / "absent") == []
+
+
+def test_signature_detects_same_size_content_correction(tmp_path: Path) -> None:
+    src = tmp_path / "games.parquet"
+    src.write_text("aaa")
+    before = input_signature([src])
+    stat = src.stat()
+    src.write_text("bbb")
+    os.utime(src, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    after = input_signature([src])
+
+    assert before != after
+
+
+def test_mutation_during_build_is_not_cached(tmp_path: Path) -> None:
+    src = tmp_path / "games.parquet"
+    src.write_text("a")
+    attempts = 0
+
+    def build() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            src.write_text("bb")
+        return f"v{attempts}"
+
+    ctx = PredictionContext(build, lambda: [src])
+
+    assert ctx.get() == "v2"
+    assert ctx.get() == "v2"
+    assert attempts == 2

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import polars as pl
 
 from sports_ml.sports.hockey.models.stage1_game import (
+    Stage1BacktestResult,
     Stage1GameOutcomeModel,
     run_stage1_walk_forward_backtest,
 )
@@ -53,6 +56,17 @@ def _stage1_fit_results() -> dict[str, str]:
     return out
 
 
+def _backtest_digest(result: Stage1BacktestResult) -> str:
+    return digest(
+        {
+            "oof_predictions": result.oof_predictions,
+            "benchmark_report": result.benchmark_report.model_dump(),
+            "fold_audits": result.fold_audits,
+        },
+        decimals=6,
+    )
+
+
 def _stage1_backtest_results() -> dict[str, str]:
     df = synthetic_directional_stage1_df(n_games=120)
     out: dict[str, str] = {}
@@ -64,11 +78,11 @@ def _stage1_backtest_results() -> dict[str, str]:
     }
     for name, frame in variants.items():
         result = run_stage1_walk_forward_backtest(frame, n_splits=3, min_train_groups=15)
-        out[name] = digest(result, decimals=6)
+        out[name] = _backtest_digest(result)
     iso = run_stage1_walk_forward_backtest(
         df, n_splits=2, min_train_groups=20, calibration_method="isotonic", elo_blend_weight=0.4
     )
-    out["isotonic"] = digest(iso, decimals=6)
+    out["isotonic"] = _backtest_digest(iso)
     return out
 
 
@@ -106,11 +120,11 @@ EXPECTED_STAGE1_FIT: dict[str, str] = {
     "fit_home_goals_only": "f8e2e86252cdfd82",
 }
 EXPECTED_STAGE1_BACKTEST: dict[str, str] = {
-    "plain": "09347b2836e65387",
-    "market_prob_and_odds": "b3ac0008386264ac",
-    "market_prob_only": "d6e843da5d6b05fc",
-    "market_odds_only": "b2b38d2fbc78a2c1",
-    "isotonic": "5b1c5e9bf6128e6e",
+    "plain": "7ea44dfea0d1f5fe",
+    "market_prob_and_odds": "479823c6a15db774",
+    "market_prob_only": "11f85907f05c1206",
+    "market_odds_only": "7644b25a1b0d5cd3",
+    "isotonic": "93f7ffaee9df6c3c",
 }
 EXPECTED_STAGE2: dict[str, str] = {
     "predict": "93ed889a1fecc4ef",
@@ -125,6 +139,21 @@ def test_stage1_fit_predict_golden() -> None:
 
 def test_stage1_walk_forward_golden() -> None:
     assert _stage1_backtest_results() == EXPECTED_STAGE1_BACKTEST
+
+
+def test_backtest_digest_rounds_nested_metrics_without_masking_regressions() -> None:
+    result = run_stage1_walk_forward_backtest(
+        synthetic_directional_stage1_df(n_games=120), n_splits=3, min_train_groups=15
+    )
+    report = result.benchmark_report
+    tiny_change = report.model.model_copy(update={"log_loss": report.model.log_loss + 1e-10})
+    real_change = report.model.model_copy(update={"log_loss": report.model.log_loss + 0.001})
+    assert _backtest_digest(result) == _backtest_digest(
+        replace(result, benchmark_report=report.model_copy(update={"model": tiny_change}))
+    )
+    assert _backtest_digest(result) != _backtest_digest(
+        replace(result, benchmark_report=report.model_copy(update={"model": real_change}))
+    )
 
 
 def test_stage2_predict_golden() -> None:

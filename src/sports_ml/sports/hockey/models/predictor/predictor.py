@@ -9,6 +9,7 @@ live prediction ledger against completed Silver games.
 
 from __future__ import annotations
 
+import os
 from datetime import date
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from sports_ml.sports.hockey.models.prediction_types import (
     MatchupPrediction,
     PlayerMatchupProjections,
 )
+from sports_ml.sports.hockey.models.predictor.cache import cached_prediction_bundle
 from sports_ml.sports.hockey.models.predictor.inputs import (
     append_to_prediction_ledger,
     collect_confidence_warnings,
@@ -314,7 +316,14 @@ class HockeyMatchupPredictor(
     def _build_gold_bundle(
         self,
     ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-        return build_and_persist_gold_features(self.settings)
+        enabled = os.environ.get("SPORTS_ML_HOCKEY_PREDICTION_CACHE", "0")
+        if enabled not in {"0", "1"}:
+            raise ValueError("SPORTS_ML_HOCKEY_PREDICTION_CACHE must be '0' or '1'")
+        if enabled == "0":
+            return build_and_persist_gold_features(self.settings)
+        return cached_prediction_bundle(
+            self.settings, self.metadata, build_and_persist_gold_features
+        )
 
     def _predict_one(
         self,

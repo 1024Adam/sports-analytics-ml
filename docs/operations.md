@@ -175,6 +175,10 @@ uv run sports-ml predict --sport hockey --date 2026-10-25 --matchup TOR@BOS --in
 uv run sports-ml predict --sport soccer --date 2026-10-25 --matchup MCI@ARS --include-players --offline
 ```
 
+Hockey's cross-invocation prediction cache is experimental and disabled by default; see
+[hockey data and features](./hockey-data-and-features.md#cli-prediction-output) for opt-in,
+invalidation, and locking details.
+
 ### 3.4 Interpreting output
 
 1. **Stage 1 table:** `Date`, `Matchup`, `P(Away)`, `P(Home)` (and `P(Draw)` for soccer).

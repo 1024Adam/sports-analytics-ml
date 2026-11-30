@@ -9,6 +9,7 @@ lineup/goalie status, market odds or kickoff decisions; those are resolved per g
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -16,20 +17,24 @@ from typing import Generic, TypeVar
 
 T = TypeVar("T")
 
-FileSignature = tuple[str, int | None, int | None]
+FileSignature = tuple[str, int | None, int | None, str | None]
 InputSignature = tuple[FileSignature, ...]
 
 
 def input_signature(paths: Iterable[Path]) -> InputSignature:
-    """Stable `(path, mtime_ns, size)` tuple per path (`None` fields for a missing file)."""
+    """Stable `(path, mtime_ns, size, sha256)` tuple per path (`None` fields for missing)."""
     signature: list[FileSignature] = []
     for path in sorted({Path(p) for p in paths}, key=str):
         try:
             st = path.stat()
+            digest = hashlib.sha256()
+            with path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
         except FileNotFoundError:
-            signature.append((str(path), None, None))
+            signature.append((str(path), None, None, None))
         else:
-            signature.append((str(path), st.st_mtime_ns, st.st_size))
+            signature.append((str(path), st.st_mtime_ns, st.st_size, digest.hexdigest()))
     return tuple(signature)
 
 
@@ -56,13 +61,22 @@ class PredictionContext(Generic[T]):
     def get(self) -> T:
         """Return the cached value, rebuilding it first if any input file changed."""
         with self._lock:
-            signature = input_signature(self._inputs())
-            if self._value is None or signature != self._signature:
-                # Sign before building: a file replaced mid-build forces a rebuild on next use.
+            for _ in range(3):
+                before = input_signature(self._inputs())
+                if self._value is not None and before == self._signature:
+                    return self._value
                 self._value = self._build()
-                self._signature = signature
+                after = input_signature(self._inputs())
+                if before != after:
+                    self._value = None
+                    self._signature = None
+                    continue
+                self._signature = before
                 self.builds += 1
-            return self._value
+                return self._value
+            raise RuntimeError(
+                "Prediction inputs changed repeatedly while feature inputs were built"
+            )
 
     def invalidate(self) -> None:
         """Drop the cached value so the next `get` rebuilds it."""

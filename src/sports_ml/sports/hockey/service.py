@@ -24,6 +24,7 @@ from sports_ml.core.data.cache import (
 )
 from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.data.locks import file_lock
 from sports_ml.core.features.seasons import expand_target_seasons
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, evaluate_probabilities
 from sports_ml.core.modeling.predictor import matchup_concurrency
@@ -315,9 +316,10 @@ def run_hockey_ingestion(
     odds_ingestor = NHLOddsIngestor(cache_dir=settings.paths.raw_dir / "odds", budget=budget)
     nhl_odds_df = odds_ingestor.load_all_odds(offline=offline)
 
-    reconciled_games_df = _reconcile_games(reconciler, state.schedule_frames, nhl_odds_df)
-    _reconcile_game_logs(reconciler, state, moneypuck, reconciled_games_df)
-    _reconcile_pbp_micro_logs(reconciler, raw_mp_dir, raw_nhl_dir)
+    with file_lock(silver_dir / ".hockey-snapshot"):
+        reconciled_games_df = _reconcile_games(reconciler, state.schedule_frames, nhl_odds_df)
+        _reconcile_game_logs(reconciler, state, moneypuck, reconciled_games_df)
+        _reconcile_pbp_micro_logs(reconciler, raw_mp_dir, raw_nhl_dir)
 
     if refresh is not None:
         _verify_hockey_catch_up(

@@ -271,3 +271,19 @@ Using MoneyPuck bulk shot archives (`shots_{YYYY}.csv.gz`) and NHL API play-by-p
 
 Run `sports-ml predict --sport hockey` for the default compact table (`Date`, `Matchup`, `Prediction`, `P(Away)`, `P(Home)`). Add `--verbose` to include expected goals (away-home) and goalie status (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
 
+Cross-invocation reuse of the four hockey prediction feature frames is **experimental and off by
+default**. Set `SPORTS_ML_HOCKEY_PREDICTION_CACHE=1` to opt in; `0` or an unset variable disables
+it, and other values are rejected. Paired offline and captured-provider replay measurements cover
+warm runs and selected corrections, with and without player projections. They do not cover
+authenticated live odds, and the full performance and safety validation for default-on use remains
+outstanding.
+
+The private bundle in `data/gold/hockey/.prediction-bundle/` is checked against the six feature
+input Silver tables, package source, configuration, dependency versions, and model metadata.
+Frame content hashes and model schemas are checked before reuse; invalid bundles are logged and
+rebuilt. A shared lock coordinates hockey reconciliation with bundle builds, and bundle readers
+and writers use immutable generations and an atomic manifest. Lock acquisition can time out
+after 30 seconds. On a cache hit, the Stage 1 and non-empty Stage 2 Gold tables are republished
+as on a full build. Live odds, goalie status, and lineup decisions are still resolved per matchup;
+the cache does not replace online ingestion or change source freshness policies.
+
