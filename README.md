@@ -30,6 +30,7 @@ Every sport plugin executes a unified **Two-Stage Prediction Pipeline** built on
 - [EPL Soccer Data Contracts & Feature Specification](./docs/soccer-data-and-features.md)
 - [MLB & NPB Baseball Data Contracts & Feature Specification](./docs/baseball-data-and-features.md)
 - [NFL Football Data Contracts & Feature Specification](./docs/football-data-and-features.md)
+- [Operations Guide (ingest, train, predict, evaluate)](./docs/operations.md)
 - [Contributing & Anti-Leakage Guidelines](./CONTRIBUTING.md)
 - [Security Policy](./SECURITY.md)
 - [MIT License](./LICENSE)
@@ -199,18 +200,19 @@ next_games = predictor.predict_team_next_games("COL", n_games=3, include_players
 
 ---
 
-## Copilot Slash-Command Skills (`.github/skills/`)
+## Copilot Skills (`.github/skills/`)
 
-### Run-Action Skills
-- `/predict-matchup` ([SKILL.md](./.github/skills/predict-matchup/SKILL.md)): Run `sports-ml predict` for a slate date, a specific `AWAY@HOME` matchup, or a team's next $N$ games (`--team` / `--games`), optionally with `--include-players` (Stage 2) or `--offline`.
-- `/ingest-data` ([SKILL.md](./.github/skills/ingest-data/SKILL.md)): Run `sports-ml ingest` for `--from-year` (all seasons from start year to current), `--current-season`, `--start-date`/`--end-date`, `--seasons`, or `--offline` Silver Parquet reconciliation.
-- `/train-models` ([SKILL.md](./.github/skills/train-models/SKILL.md)): Run `sports-ml features build` and `sports-ml train` (`--include-stage2`) and inspect `metadata.json` SHA-256 schema fingerprints.
-- `/evaluate-and-score` ([SKILL.md](./.github/skills/evaluate-and-score/SKILL.md)): Run walk-forward `sports-ml backtest` and score the live `data/predictions/` audit ledger (`sports-ml score-predictions`).
+The skills follow the issue-to-PR development workflow (see [CONTRIBUTING.md](./CONTRIBUTING.md#5-development-workflow-issue---pr)). CLI usage (ingest, train, predict, backtest, score) is documented in the [Operations Guide](./docs/operations.md).
 
-### Engineering & Architecture Skills
-- `/implement-feature` ([SKILL.md](./.github/skills/implement-feature/SKILL.md)): Implement and verify a standalone feature or enhancement directly from a prompt description.
-- `/implement-milestone` ([SKILL.md](./.github/skills/implement-milestone/SKILL.md)): Execute and verify roadmap milestones.
+### SDLC Skills
+- `/create-issue` ([SKILL.md](./.github/skills/create-issue/SKILL.md)): Draft and file a feature or bug issue from the [issue templates](./.github/ISSUE_TEMPLATE/).
+- `/implement-issue` ([SKILL.md](./.github/skills/implement-issue/SKILL.md)): Implement an issue on a branch with offline and anti-leakage tests, the quality gate, and documentation sync.
+- `/create-pull-request` ([SKILL.md](./.github/skills/create-pull-request/SKILL.md)): Open a pull request using the [PR template](./.github/pull_request_template.md).
+- `/review-pull-request` ([SKILL.md](./.github/skills/review-pull-request/SKILL.md)): Review a pull request for correctness, leakage, architecture boundaries, tests, and docs.
+- `/address-pr-comments` ([SKILL.md](./.github/skills/address-pr-comments/SKILL.md)): Fix or answer review feedback and resolve threads.
 - `/update-documentation` ([SKILL.md](./.github/skills/update-documentation/SKILL.md)): Review development changes and update directly affected documentation.
+
+### Domain Skills
 - `/leak-free-feature-audit` ([SKILL.md](./.github/skills/leak-free-feature-audit/SKILL.md)): Audit temporal window functions and run future-mutation invariance tests.
 - `/nhl-data-integration` ([SKILL.md](./.github/skills/nhl-data-integration/SKILL.md)): Reference for Official NHL Web API v1, MoneyPuck CSV/ZIPs, and 2-Tier pre-game lineups.
 - `/onboard-sport-plugin` ([SKILL.md](./.github/skills/onboard-sport-plugin/SKILL.md)): Playbook for adding MLB Baseball or PGA Golf plugins.
@@ -218,11 +220,6 @@ next_games = predictor.predict_team_next_games("COL", n_games=3, include_players
 ---
 
 ## Quality Gate & Anti-Leakage Verification
-```bash
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy src tests
-uv run pytest --cov=sports_ml --cov-fail-under=90
-```
+The ruff, mypy, and pytest gate commands are listed once in [CONTRIBUTING.md](./CONTRIBUTING.md#quality-gate); every pull request must pass them offline.
 
 New CLI options go in `src/sports_ml/cli/commands/`, per-sport behavior in `src/sports_ml/sports/<sport>/service.py` behind the `SportPlugin` protocol, and a new sport is a `sports/<sport>/` package plus one entry in `sports/registry.py` (see [Architecture §4.3](./docs/architecture.md)). Trained model bundles under `artifacts/` are pickles: only load bundles you trained yourself (see the [artifact trust model](./docs/architecture.md)).

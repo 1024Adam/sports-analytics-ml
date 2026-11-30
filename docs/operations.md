@@ -1,0 +1,281 @@
+# Operations Guide
+
+Runbook for the `sports-ml` CLI: ingest data, build features, train models, predict, and evaluate. It is the single home for operational CLI usage. Quality-gate commands live in [CONTRIBUTING.md](../CONTRIBUTING.md#quality-gate); architecture and table contracts are in [architecture.md](./architecture.md).
+
+Typical order: [ingest](#1-ingest-data) -> [train](#2-build-features--train-models) -> [predict](#3-predict-matchups) -> [evaluate](#4-evaluate--score). `sports-ml refresh` chains ingest + train for the active season.
+
+---
+
+## 1. Ingest Data
+
+Pulls schedules, boxscores, rosters, and advanced stats into `data/raw/` caches and reconciles them into Silver Parquet tables under `data/silver/<sport>/`. Use it to backfill history before first training, keep the active season current, or reconcile caches offline.
+
+### 1.1 Choose a scope
+
+| Mode | Flag | Behavior |
+| --- | --- | --- |
+| Source health check | `sports-ml check-sources` | Probes HTTP reachability and Polars/JSON schema contracts of upstream feeds: NHL Web API (`/v1/schedule/now`, `/v1/roster/{TEAM}/current`), MoneyPuck CSVs and DailyFaceoff `__NEXT_DATA__` (FPL/Understat/Football-Data for soccer). |
+| All seasons from a year | `--from-year YYYY` (or `--since YYYY`) | Expands every season from the start year (`2023` or `20232024`) through the active season, caches them, and includes the `--current-season` incremental sync. |
+| Current season | `--current-season` | Pulls recent schedules and newly completed `FINAL` boxscores, refreshes current-season advanced-stat feeds, and upserts Silver tables. |
+| Date window | `--start-date YYYY-MM-DD --end-date YYYY-MM-DD` | Fetches NHL schedule weeks and completed boxscores in `[start_date, end_date]` and upserts `data/silver/hockey/`. |
+| Explicit seasons | `--seasons 20232024,20242025`, `2023-2026`, or `2023+` | Downloads/caches the listed seasons or range and reconciles them. |
+| Offline reconcile | `--offline` | Re-parses existing raw JSON/CSV into Silver Parquet with no network requests. |
+| Bounded concurrency | `--max-concurrent-requests N` (opt-in, 1-4) | Up to `N` simultaneous requests per provider; default `1` is sequential. Hockey downloads club schedules and boxscores concurrently; soccer overlaps Football-Data/Understat/FPL and downloads FPL player summaries concurrently. Results, Silver tables and failure reporting match a sequential run, and `Retry-After` is honored. It also caps the football weather and MLB boxscore pools. Values outside 1-4 are rejected before any work starts. `refresh` stays sequential per provider. |
+
+### 1.2 Commands
+
+```bash
+# Verify live connectivity and schema contracts (NHL Hockey or EPL Soccer)
+uv run sports-ml check-sources --sport hockey
+uv run sports-ml check-sources --sport soccer
+
+# Ingest all seasons from a starting year through the current active season
+uv run sports-ml ingest --sport hockey --from-year 2023
+uv run sports-ml ingest --sport soccer --from-year 2023
+
+# Sync active season to date only
+uv run sports-ml ingest --sport hockey --current-season
+uv run sports-ml ingest --sport soccer --current-season
+
+# Sync a specific date window (Hockey)
+uv run sports-ml ingest --sport hockey --start-date 2024-10-10 --end-date 2024-10-24
+
+# Backfill explicit seasons or a season range
+uv run sports-ml ingest --sport hockey --seasons 2023-2026 --current-season
+uv run sports-ml ingest --sport soccer --seasons 20232024,20242025 --current-season
+
+# Reconcile local raw cache into Silver tables offline
+uv run sports-ml ingest --sport hockey --offline
+uv run sports-ml ingest --sport soccer --offline
+
+# Opt in to bounded concurrent provider requests (1-4 per provider; default 1 = sequential)
+uv run sports-ml ingest --sport soccer --current-season --max-concurrent-requests 4
+```
+
+### 1.3 Refresh shortcut (ingest current season + retrain)
+
+`uv run sports-ml refresh [--sport hockey|soccer|baseball|football] [--league mlb|npb|all]` ingests the *active season only* (hockey fetches every completed game lacking a cached boxscore; other sports refresh their season-level feeds, ignoring date options) and then retrains Stage 1 + Stage 2 on all completed Silver history. It does not accept `--from-year`; run `ingest --from-year` once first. Required-source failures fail the sport (no retraining); optional-feed failures only warn; the exit code is non-zero if any sport failed. `--max-concurrent-sports N` (1-4, default 4 capped at the CPU count; 1 forces sequential) refreshes up to N sports at once with the same per-sport outcomes, and `--max-concurrent-requests N` bounds requests per provider. A refresh of a sport that is already being refreshed is rejected. The [README](../README.md) documents the full refresh behavior and concurrency table.
+
+### 1.4 Verify Silver tables
+
+After ingestion, the four canonical hockey tables under `data/silver/hockey/` should exist:
+- `games.parquet` (unique on `game_id`)
+- `team_game_logs.parquet` (unique on `(game_id, team)`)
+- `skater_game_logs.parquet` (unique on `(game_id, player_id)`)
+- `goalie_game_logs.parquet` (unique on `(game_id, player_id)`)
+
+Report row counts and the `min(game_date)` to `max(game_date)` range, then proceed to training or prediction.
+
+### 1.5 NFL football (`--sport football --league nfl`)
+
+- `uv run sports-ml check-sources --sport football --league nfl` probes the nflverse release assets and schema contracts.
+- `uv run sports-ml ingest --sport football --league nfl --from-year 2018` (or `--current-season`, or `--start-date/--end-date`) fetches nflverse schedules, play-by-play, player stats, snap counts, injuries, depth charts and rosters into `data/raw/football/nflverse/`, then reconciles Silver tables under `data/silver/football/` (`games`, `team_game_logs`, `player_game_logs`, `qb_game_logs`, `team_week_availability`).
+- Ingestion merges closing odds into the evaluation-only `market_*` columns of `games.parquet`: nflverse schedule lines first, then an optional `data/raw/odds/nfl_historical_odds.csv.gz`, then an optional `THE_ODDS_API_KEY` pre-game snapshot for unfinished games.
+- Ingestion also writes `team_pbp_micro_logs.parquet` and `player_pbp_micro_logs.parquet` (neutral-situation pace/PROE, CPOE, pressure proxy, red-zone EPA, plus Next Gen Stats from 2016; earlier seasons carry `has_ngs = 0`).
+- After the nflverse sync, ingestion caches Open-Meteo forecast weather for outdoor venues under `data/raw/football/weather/` (non-fatal on failure) and writes `snap_game_logs.parquet` (all-position snap shares used for position-group availability). Re-run ingestion after upgrading to populate both.
+- `--offline` serves only already-cached nflverse assets and skips the forecast sync (seasons with no cached schedule are skipped); `--seasons` is not supported for football.
+- `player_game_logs.parquet` carries Stage 2 usage columns (`completions`, `pass_air_yards`, `rec_air_yards`, `rz_targets`, `rz_carries`, `gl_carries`); re-run ingestion after upgrading so older Silver files gain them.
+
+---
+
+## 2. Build Features & Train Models
+
+Builds leak-free pre-game Gold feature tables and fits the production Stage 1 (calibrated win / 1X2 probability) and Stage 2 (player stat projection) bundles under `artifacts/<sport>/`. Run it after feature changes, to resolve a `SchemaMismatchError`, or to refresh `metadata.json` schema fingerprints.
+
+### 2.1 Prerequisite
+
+`data/silver/hockey/games.parquet` and `team_game_logs.parquet` must exist and contain completed (`FINAL`) games. If missing, run `uv run sports-ml ingest --sport hockey --current-season` first ([section 1](#1-ingest-data)).
+
+### 2.2 Gold features (optional standalone)
+
+```bash
+uv run sports-ml features build --sport hockey
+```
+
+Recomputes `data/gold/hockey/stage1_game_features.parquet` and `stage2_player_features.parquet` without network calls or training. `sports-ml train` otherwise builds/updates Gold tables automatically before fitting.
+
+### 2.3 Train
+
+`--include-stage2` is recommended so both stages are ready for inference.
+
+```bash
+# Train both Stage 1 and Stage 2 models (Hockey or Soccer)
+uv run sports-ml train --sport hockey --include-stage2 --version v1
+uv run sports-ml train --sport soccer --include-stage2 --version v1
+
+# Train Stage 1 only
+uv run sports-ml train --sport hockey --no-include-stage2 --version v1
+uv run sports-ml train --sport soccer --no-include-stage2 --version v1
+```
+
+`uv run sports-ml refresh [--sport hockey|soccer|baseball|football]` ingests the active season and then runs the equivalent of `train --include-stage2` on all completed Silver history for each sport. Stage 2 is mandatory there: if it cannot be trained, nothing is published and the previous `latest` bundle stays loadable. Bundles (versioned and `latest`) are staged, validated, and swapped in together, so a Stage 1-only `train` never leaves a stale `stage2_model.pkl`.
+
+### 2.4 Inspect the bundle
+
+Read `artifacts/hockey/latest/metadata.json` and report:
+1. **Model version & commit:** `model_version`, `git_commit_sha`.
+2. **Training coverage:** `min_event_date`, `max_event_date`, `total_events`.
+3. **Schema fingerprints:** `schema_sha256` (Stage 1) and `stage2_schema_sha256` (Stage 2, if enabled).
+4. **Validation metrics:** `log_loss`, `brier_score`, `ece`, `accuracy`.
+
+### 2.5 NFL football (`--sport football`)
+
+```bash
+uv run sports-ml features build --sport football --league nfl      # Stage 1 + Stage 2 Gold parquet
+uv run sports-ml train --sport football --include-stage2 --version v1
+```
+
+- `features build` writes `data/gold/football/stage1_features.parquet` and `stage2_features.parquet` (player rows: actual participants for completed games, recent contributors for upcoming games).
+- Stage 1 Gold also carries Milestone 27 environment columns (forecast or flagged observed-proxy weather, wind/cold/precipitation penalties) and position-group availability indices (OL, pass rush, secondary, skill, `qb_p_starts`); rebuild features after re-ingesting to pick them up.
+- Stage 1 also gets five micro matchup diffs (`diff_proe`, `diff_pressure_rate_edge`, `diff_neutral_pace`, `diff_red_zone_epa`, `diff_cpoe_vs_coverage`) and Stage 2 gets `yprr` / `rush_yards_over_expected_per_att`; re-ingest before rebuilding features so the micro logs exist (without them the columns are league priors flagged `*_is_imputed`).
+- `train` fits `Stage1FootballGameModel` on all completed games and, with `--include-stage2`, `Stage2FootballPlayerModel` (conditioned on in-sample Stage 1 scores) and saves a fingerprinted bundle to `artifacts/football/<version>/` and `latest/` (Stage 2 gets its own `stage2_schema_sha256`). Without `--include-stage2` the bundle is Stage 1 only.
+
+---
+
+## 3. Predict Matchups
+
+`sports-ml predict` generates Stage 1 calibrated win probabilities (hockey/football) or 3-way 1X2 probabilities (soccer), and optionally Stage 2 player projections.
+
+### 3.1 Options
+
+1. **Sport (`--sport`)**: defaults to `hockey`.
+2. **Team schedule mode (`--team` / `-t`, `--games` / `-n`)**: `--team <TEAM>` (for example `COL`, `BOS`, `ARS`, `MCI`) predicts that team's next scheduled game; `--games <N>` predicts the next N in chronological order (default `1`). With `--date YYYY-MM-DD` the date is the starting reference (`from_date`).
+3. **Date (`--date YYYY-MM-DD`)**: defaults to today's slate when `--team` is omitted.
+4. **Matchup filter (`--matchup AWAY@HOME`)**: for example `TOR@BOS` or `BOS vs TOR`, when not using `--team`. If omitted, all scheduled games on the date are predicted.
+5. **Stage 2 (`--include-players` / `--no-include-players`)**: omit for Stage 1 only. `--include-players` adds skater (`E[TOI]`, `E[G]`, `E[A]`, `E[PTS]`, `E[SOG]`, `P(1+ PT)`) and goalie (`E[SA]`, `E[SV]`, `E[GA]`, `E[SV%]`) projections.
+6. **Network mode (`--offline`)**: by default `predict` syncs current-season completed games and schedules live first. `--offline` predicts strictly from cached local Silver tables.
+7. **Concurrent matchups (`--max-concurrent-matchups N`, default 4 capped at the CPU count)**: predicts up to `N` (1-4) matchups at once for slates, `--team --games N` and `--watched` (including `--today`); `1` forces sequential. Predictions, output order and ledger rows are identical to a sequential run (ledger writes are replayed in order); with `--today` every game is still re-checked against the live clock right before its own ledger write. Football always runs sequentially. Live lookups still obey a one-request-per-provider limit. Values outside 1-4 are rejected before any work starts.
+
+### 3.2 Prerequisite
+
+A trained bundle must exist at `artifacts/<sport>/latest/metadata.json` (and `stage2_model.pkl` when `--include-players` is used). Otherwise run `uv run sports-ml train --sport hockey --include-stage2` ([section 2](#2-build-features--train-models)).
+
+### 3.3 Commands
+
+```bash
+# Predict a team's next game or next N scheduled games
+uv run sports-ml predict --sport hockey --team COL
+uv run sports-ml predict --sport hockey --team COL --games 5
+uv run sports-ml predict --sport soccer --team ARS --games 3
+
+# Predict full slate for a date (Stage 1 Probabilities only)
+uv run sports-ml predict --sport hockey --date 2026-10-25
+uv run sports-ml predict --sport soccer --date 2026-10-25
+
+# Predict a specific matchup with Stage 2 Player Stat Projections
+uv run sports-ml predict --sport hockey --date 2026-10-25 --matchup TOR@BOS --include-players
+uv run sports-ml predict --sport soccer --date 2026-10-25 --matchup MCI@ARS --include-players
+
+# With --watched, up to 4 sports also sync and predict at once by default (--max-concurrent-sports 1 forces sequential)
+# Matchups run up to 4 at once by default; force sequential with 1
+uv run sports-ml predict --sport hockey --date 2026-10-25 --include-players --max-concurrent-matchups 1
+
+# Predict offline using local cached Silver tables only
+uv run sports-ml predict --sport hockey --date 2026-10-25 --matchup TOR@BOS --include-players --offline
+uv run sports-ml predict --sport soccer --date 2026-10-25 --matchup MCI@ARS --include-players --offline
+```
+
+### 3.4 Interpreting output
+
+1. **Stage 1 table:** `Date`, `Matchup`, `P(Away)`, `P(Home)` (and `P(Draw)` for soccer).
+2. **Confidence & lineup warnings:**
+   - *Starting goalie status:* `CONFIRMED` (`CONFIRMED_NHL_OFFICIAL` / `CONFIRMED_MORNING_SKATE`) or `PROJECTED_HEURISTIC`.
+   - *Data freshness:* MoneyPuck xG current, or NHL API boxscore fallback (`has_moneypuck_xg = False`).
+   - *Prior shrinkage flags:* early-season teams (n < 8 games) or low-sample goalies (n < 15 starts) where Bayesian prior shrinkage carries more than 50% weight.
+3. **Stage 2 projections (with `--include-players`):** per-team breakdown (away, then home) across Forwards, Defencemen, and Goalies (`E[PTS]`, `E[G]`, `E[A]`, `E[SOG]`, `E[TOI]`, `P(1+ G)`, `P(1+ PT)` for skaters; `Status`, `E[SA]`, `E[GA]`, `E[SV]`, `E[SV%]` for starting goalies).
+4. **Audit ledger:** each prediction is appended to `data/predictions/<sport>_predictions.parquet` for later scoring ([section 4](#4-evaluate--score)).
+
+### 3.5 NFL football (`--sport football`)
+
+NFL slates are weekly, so football adds `--season` and `--week` (both default to the earliest not-yet-final game):
+
+```bash
+uv run sports-ml predict --sport football --offline                                  # upcoming week, Stage 1
+uv run sports-ml predict --sport football --season 2026 --week 9 --matchup KC@BUF --include-players
+uv run sports-ml predict --sport football --team KC --games 3                        # next 3 scheduled games
+uv run sports-ml predict --sport football --date 2026-11-08                          # all games on a date
+```
+
+- Output: `P(Away)` / `P(Home)`, projected score and margin/total, a QB matchup card (starter, `P(starts)`, status) and, with `--include-players`, QB / RB / WR / TE projection tables with `P(Anytime TD)` (reconciled to the Stage 1 expected score, opportunity-conserving).
+- Warnings to relay: `CONFIRMED_QB`, `PROBABLE_QB`, `QB_UNCERTAIN`, `BACKUP_QB`, `EARLY_SEASON_SHRINKAGE`, `DEBUT_OR_NEW_QB_PRIOR`, `NEUTRAL_OR_INTERNATIONAL_SITE`, `KEY_OFFENSIVE_PLAYER_OUT`, `STAGE1_ONLY_NO_PLAYER_DATA`.
+- Starters come from the 2-tier resolver (confirmed / depth chart minus inactives, else depth chart + injury report); predictions append to `data/predictions/football_predictions.parquet` (and `football_player_predictions.parquet` with `--include-players`).
+
+### 3.6 Watchlist (`predict --watched`)
+
+Use this for "my teams" across sports instead of naming a sport:
+
+```bash
+uv run sports-ml watchlist add --sport hockey --team COL        # also: soccer ARS, baseball LAD/OAK (-> ATH), football KC
+uv run sports-ml watchlist list
+uv run sports-ml predict --watched                           # alias: predict watched
+uv run sports-ml predict --watched --games 3 --include-players --offline
+uv run sports-ml predict --watched --debug                   # stream sync/timing progress (-d on any predict)
+uv run sports-ml predict --watched --today                   # every watched-team game on the local calendar day
+```
+
+- `--today` (only with `--watched`; rejects `--games`) shows all of today's watched-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watched-team games today is a successful empty result.
+- Entries are keyed by `(sport, league, team)` and stored in `config/watchlist.toml` (git-ignored; `SPORTS_ML_WATCHLIST_FILE` overrides the path). An empty list prints a hint and exits 0.
+- `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
+- Output: one chronological table across all sports (Date (local), Sport, League, Matchup, Prediction, P(Away), P(Home); a P(Draw) column appears only when a soccer/NPB row has draws; `--verbose` adds expected score). Per-sport extras (`--include-players` Stage 2 tables, `--show-warnings`, football QB cards) print after it. Predictions come from the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
+- Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (train that sport, [section 2](#2-build-features--train-models)), or `SOURCE_UNAVAILABLE` (re-run ingestion, [section 1](#1-ingest-data)). The exit code is non-zero only when every watched team failed.
+
+See the [README](../README.md) for full watchlist and concurrency-control details.
+
+---
+
+## 4. Evaluate & Score
+
+Two complementary views of model quality: a walk-forward historical backtest and an audit of live recorded predictions.
+
+### 4.1 Walk-forward backtest (`sports-ml backtest`)
+
+Simulates training and out-of-sample prediction across chronological folds (`gbdt_train_max_time < calibrator_min_time <= calibrator_max_time < val_min_time`) without touching live network APIs.
+
+- `--stage 1`: Stage 1 calibrated win probabilities against Home Win-Rate, Coin-Flip (`0.50`), and Elo baselines.
+- `--stage all` (or `--stage 2`): Stage 1 benchmarks plus Stage 2 skater point projection MAE.
+- `--splits N`: number of walk-forward folds.
+
+```bash
+# Backtest Stage 1 and Stage 2 across walk-forward splits (Hockey or Soccer)
+uv run sports-ml backtest --sport hockey --stage all --splits 3
+uv run sports-ml backtest --sport soccer --stage all --splits 3
+```
+
+### 4.2 Live ledger audit (`sports-ml score-predictions`)
+
+Joins the append-only ledger (`data/predictions/hockey_predictions.parquet` or `soccer_predictions.parquet`) against subsequently completed `FINAL` games in Silver tables. Sync completed games first if needed:
+
+```bash
+uv run sports-ml ingest --sport hockey --current-season
+uv run sports-ml ingest --sport soccer --current-season
+
+uv run sports-ml score-predictions --sport hockey
+uv run sports-ml score-predictions --sport soccer
+```
+
+### 4.3 Metrics to report
+
+- **Log Loss** and **Brier Score** (lower is better; state whether the model beats the Home Win-Rate and Coin-Flip baselines); soccer also reports Ranked Probability Score (RPS).
+- **Expected Calibration Error (ECE):** how closely predicted probabilities match empirical frequencies.
+- **Accuracy** and, with `--stage all`, **Stage 2 skater points MAE**.
+
+### 4.4 NFL football (`--sport football`)
+
+```bash
+uv run sports-ml backtest --sport football --stage all --splits 2   # Stage 1 walk-forward + Stage 2 holdout MAE
+uv run sports-ml score-predictions --sport football
+```
+
+- When closing odds exist, both commands also print the *De-Vigged Market Closing Line* comparison, *Fundamental vs. Market Disagreement*, *Against the Spread* (hit rate vs. the 52.38% `-110` break-even, pushes, key numbers 3/6/7/10, ROI) and *Over / Under* tables; the live ledger adds closing-line value. Report whether Stage 1 beats the market; the market never enters training.
+- `--splits N` holds out the newest `N` seasons: Stage 1 uses expanding, week-aligned season folds (ties excluded from probability metrics); Stage 2 reports position-level MAE (QB attempts/yards, RB carries/yards, WR/TE targets/yards) against a position-mean baseline.
+- `score-predictions` joins `football_predictions.parquet` to completed Silver games (log loss, Brier, accuracy vs. home-rate/coin-flip baselines, market-edge report when odds exist) and the player ledger to `player_game_logs` for projection MAE.
+
+---
+
+## 5. Developer & Audit Commands
+
+```bash
+uv run sports-ml check-sources --sport hockey   # live connectivity + schema contracts
+uv run sports-ml features build --sport hockey  # recompute Gold features locally, no network
+uv run sports-ml compact-cache                  # compact/deduplicate raw caches in place (.csv.gz / .json.gz)
+```
