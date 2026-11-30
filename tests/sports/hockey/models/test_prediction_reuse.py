@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import multiprocessing
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from queue import Empty
 from shutil import copytree, ignore_patterns
 from threading import Event
 from typing import Any
+from unittest.mock import patch
 
 import polars as pl
 import pytest
@@ -310,6 +314,92 @@ def test_cache_invalidates_on_version_and_settings_changes(
     )
     predictor.prediction_inputs()
     assert len(calls) == 3
+
+
+def test_cache_invalidates_when_builder_source_changes(
+    cache_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "source" / "sports_ml"
+    module = package / "sports" / "hockey" / "models" / "predictor" / "cache.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("# cache")
+    builder = package / "sports" / "hockey" / "features.py"
+    builder.write_text("# first builder")
+    monkeypatch.setattr(cache, "__file__", str(module))
+    calls = _count_builds(monkeypatch)
+
+    _predictor(cache_root).prediction_inputs()
+    _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 1
+    builder.write_text("# changed builder")
+    _predictor(cache_root).prediction_inputs()
+    assert len(calls) == 2
+
+
+def _publish_with_pause(root: str, started: Any, release: Any, result: Any) -> None:
+    write_manifest = cache._write_manifest
+
+    def wait_before_publish(path: Path, manifest: dict[str, Any]) -> None:
+        started.set()
+        if not release.wait(25):
+            raise TimeoutError("Reader did not release paused cache writer")
+        write_manifest(path, manifest)
+
+    with (
+        patch.object(cache, "_read_bundle", return_value=None),
+        patch.object(cache, "_write_manifest", side_effect=wait_before_publish),
+    ):
+        result.put(digest(_predictor(Path(root)).prediction_inputs()))
+
+
+def _read_in_process(root: str, started: Any, result: Any) -> None:
+    predictor = _predictor(Path(root))
+
+    @contextmanager
+    def observe_lock(target: Path) -> Iterator[None]:
+        if target.name == ".hockey-snapshot":
+            started.set()
+        with file_lock(target):
+            yield
+
+    with patch.object(cache, "file_lock", observe_lock):
+        result.put(digest(predictor.prediction_inputs()))
+
+
+def test_reader_waits_for_cross_process_generation_publication(cache_root: Path) -> None:
+    expected = digest(_predictor(cache_root).prediction_inputs())
+    context = multiprocessing.get_context("spawn")
+    writer_started, release_writer, reader_started = (context.Event() for _ in range(3))
+    writer_result, reader_result = context.Queue(), context.Queue()
+    writer = context.Process(
+        target=_publish_with_pause,
+        args=(str(cache_root), writer_started, release_writer, writer_result),
+    )
+    reader = context.Process(
+        target=_read_in_process, args=(str(cache_root), reader_started, reader_result)
+    )
+    writer.start()
+    try:
+        assert writer_started.wait(60), "writer did not reach manifest publication"
+        reader.start()
+        assert reader_started.wait(60), "reader did not start"
+        with pytest.raises(Empty):
+            reader_result.get(timeout=0.5)
+        release_writer.set()
+        writer.join(60)
+        reader.join(60)
+        assert writer.exitcode == 0
+        assert reader.exitcode == 0
+        assert writer_result.get(timeout=5) == expected
+        assert reader_result.get(timeout=5) == expected
+    finally:
+        release_writer.set()
+        for process in (writer, reader):
+            if process.is_alive():
+                process.terminate()
+                process.join(5)
+        writer_result.close()
+        reader_result.close()
 
 
 def test_cache_waits_for_reconciliation_and_concurrent_readers_share_generation(
