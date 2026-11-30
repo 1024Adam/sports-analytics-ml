@@ -329,6 +329,8 @@ class Stage1GameOutcomeModel:
             random_state=self.random_seed,
             n_jobs=1,
             verbose=-1,
+            deterministic=True,
+            force_col_wise=True,
         )
         clf.fit(x_train, y_train)
         self._classifier = clf
@@ -376,6 +378,8 @@ class Stage1GameOutcomeModel:
                 random_state=self.random_seed,
                 n_jobs=1,
                 verbose=-1,
+                deterministic=True,
+                force_col_wise=True,
             )
             reg_a = LGBMRegressor(
                 objective="poisson",
@@ -386,6 +390,8 @@ class Stage1GameOutcomeModel:
                 random_state=self.random_seed,
                 n_jobs=1,
                 verbose=-1,
+                deterministic=True,
+                force_col_wise=True,
             )
             reg_h.fit(x_train, y_home_g)
             reg_a.fit(x_train, y_away_g)
