@@ -44,9 +44,9 @@ def render_soccer_predictions(
 
 def _build_match_table(predictions: Sequence[SoccerMatchupPrediction], *, verbose: bool) -> Table:
     match_table = Table(title="Stage 1 — Calibrated EPL 3-Way (1X2) Match Probabilities")
-    match_table.add_column("Date", style="cyan", no_wrap=True)
-    match_table.add_column("Matchup", style="bold", no_wrap=True)
-    match_table.add_column("Prediction", justify="center", style="bold")
+    match_table.add_column("Date", style="white", no_wrap=True)
+    match_table.add_column("Matchup", style="cyan", no_wrap=True)
+    match_table.add_column("Prediction", justify="center")
     match_table.add_column("P(Away)", justify="right")
     match_table.add_column("P(Draw)", justify="right")
     match_table.add_column("P(Home)", justify="right")

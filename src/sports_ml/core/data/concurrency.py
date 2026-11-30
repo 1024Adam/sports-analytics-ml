@@ -23,13 +23,20 @@ Rules the budget relies on:
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import os
 import threading
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass
 from typing import Final, Generic, TypeVar
 
@@ -38,6 +45,7 @@ from sports_ml.core.errors import UserInputError
 T = TypeVar("T")
 R = TypeVar("R")
 
+_ASYNC_POLL_SECONDS: Final[float] = 0.005
 MAX_PROVIDER_REQUESTS: Final[int] = 4
 MAX_MATCHUP_WORKERS: Final[int] = 4
 MAX_SPORT_WORKERS: Final[int] = 4
@@ -129,20 +137,46 @@ class ExecutionBudget:
         with self._slot(key):
             yield
 
+    @asynccontextmanager
+    async def provider_request_async(self, provider: str) -> AsyncIterator[None]:
+        """`provider_request` for coroutines: waits without blocking the event loop.
+
+        Each request in an async pool must hold its own slot, otherwise the pool would exceed the
+        per-provider limit shared with other threads.
+        """
+        key = f"provider:{provider}"
+        with self._lock:
+            if key not in self._semaphores:
+                self._semaphores[key] = threading.BoundedSemaphore(self.limits.provider_requests)
+        semaphore = self._semaphores[key]
+        while not semaphore.acquire(blocking=False):
+            await asyncio.sleep(_ASYNC_POLL_SECONDS)
+        self._enter(key)
+        try:
+            yield
+        finally:
+            self._exit(key, semaphore)
+
     @contextmanager
     def _slot(self, key: str) -> Iterator[None]:
         semaphore = self._semaphores[key]
         semaphore.acquire()
+        self._enter(key)
+        try:
+            yield
+        finally:
+            self._exit(key, semaphore)
+
+    def _enter(self, key: str) -> None:
         with self._lock:
             self._acquired[key] += 1
             self._in_flight[key] += 1
             self._peak[key] = max(self._peak[key], self._in_flight[key])
-        try:
-            yield
-        finally:
-            with self._lock:
-                self._in_flight[key] -= 1
-            semaphore.release()
+
+    def _exit(self, key: str, semaphore: threading.BoundedSemaphore) -> None:
+        with self._lock:
+            self._in_flight[key] -= 1
+        semaphore.release()
 
     def snapshot(self) -> BudgetSnapshot:
         with self._lock:
@@ -152,6 +186,13 @@ class ExecutionBudget:
 def provider_slot(budget: ExecutionBudget | None, provider: str) -> AbstractContextManager[None]:
     """A provider request slot when a budget is active, else a no-op (legacy unmanaged path)."""
     return budget.provider_request(provider) if budget is not None else nullcontext()
+
+
+def async_provider_slot(
+    budget: ExecutionBudget | None, provider: str
+) -> AbstractAsyncContextManager[None]:
+    """Per-request slot for coroutines; a no-op without a budget (legacy unmanaged path)."""
+    return budget.provider_request_async(provider) if budget is not None else nullcontext()
 
 
 _AMBIENT_BUDGET: contextvars.ContextVar[ExecutionBudget | None] = contextvars.ContextVar(
@@ -176,6 +217,11 @@ def active_budget() -> ExecutionBudget | None:
 def ambient_provider_slot(provider: str) -> AbstractContextManager[None]:
     """A `provider` request slot from the ambient budget; a no-op when none is installed."""
     return provider_slot(_AMBIENT_BUDGET.get(), provider)
+
+
+def async_pool_size(default: int, budget: ExecutionBudget | None) -> int:
+    """An async pool's concurrency: `default`, capped at the per-provider limit under a budget."""
+    return default if budget is None else min(default, budget.limits.provider_requests)
 
 
 def make_budget(limits: ConcurrencyLimits) -> ExecutionBudget | None:

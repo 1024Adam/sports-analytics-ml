@@ -23,9 +23,9 @@ def render_baseball_predictions(
     game_table = Table(
         title="Stage 1 — Calibrated Baseball Game Probabilities (MLB 2-Way & NPB 3-Way 12-Inning)"
     )
-    game_table.add_column("Date", style="cyan", no_wrap=True)
-    game_table.add_column("Matchup", style="bold", no_wrap=True)
-    game_table.add_column("Prediction", justify="center", style="bold")
+    game_table.add_column("Date", style="white", no_wrap=True)
+    game_table.add_column("Matchup", style="cyan", no_wrap=True)
+    game_table.add_column("Prediction", justify="center")
     game_table.add_column("P(Away)", justify="right")
     has_draws = any(pred.league == "NPB" for pred in predictions)
     if has_draws:

@@ -46,6 +46,29 @@ _CAPTURE: contextvars.ContextVar[list[LedgerWrite] | None] = contextvars.Context
 )
 
 
+class LedgerWriteRefused(RuntimeError):
+    """Raised by a `ledger_write_guard` check to abort a write after the ledger lock is held."""
+
+
+_GUARD: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "sports_ml_ledger_guard", default=None
+)
+
+
+@contextmanager
+def ledger_write_guard(check: Callable[[], None]) -> Iterator[None]:
+    """Run `check` after each append has acquired its ledger lock and before it writes.
+
+    `check` raises `LedgerWriteRefused` to abort the append. Verifying outside the lock is not
+    enough: waiting for the lock can outlast the condition that was verified.
+    """
+    token = _GUARD.set(check)
+    try:
+        yield
+    finally:
+        _GUARD.reset(token)
+
+
 @contextmanager
 def capture_ledger_writes() -> Iterator[list[LedgerWrite]]:
     """Record (instead of performing) every ledger append made inside the block, in call order."""
@@ -76,6 +99,9 @@ def append_ledger_row(
 
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     with file_lock(ledger_path):
+        guard = _GUARD.get()
+        if guard is not None:
+            guard()
         if ledger_path.exists():
             existing = pl.read_parquet(ledger_path)
             combined = pl.concat([existing, new_rows], how=how)

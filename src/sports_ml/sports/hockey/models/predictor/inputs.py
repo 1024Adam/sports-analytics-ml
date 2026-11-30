@@ -10,7 +10,7 @@ import polars as pl
 
 from sports_ml.config import Settings
 from sports_ml.core.data.cache import read_cached_json
-from sports_ml.core.data.concurrency import LoadOnceCache, ambient_provider_slot
+from sports_ml.core.data.concurrency import LoadOnceCache, active_budget
 from sports_ml.core.features.ratings import compute_elo_win_probability
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, compare_against_baselines
 from sports_ml.core.modeling.predictor import append_ledger_row, coalesce_right_columns
@@ -224,10 +224,10 @@ def resolve_matchup_market_odds(
         return (None, None, None, None)
 
     def load_day_odds() -> pl.DataFrame:
-        with ambient_provider_slot("odds"):
-            ing = NHLOddsIngestor(cache_dir=settings.paths.raw_dir / "odds")
-            espn_df = ing.fetch_espn_date_odds(game_date, offline=False)
-            live_df = ing.fetch_live_odds_snapshot(offline=False)
+        # Each request inside the ingestor holds its own "odds" provider slot.
+        ing = NHLOddsIngestor(cache_dir=settings.paths.raw_dir / "odds", budget=active_budget())
+        espn_df = ing.fetch_espn_date_odds(game_date, offline=False)
+        live_df = ing.fetch_live_odds_snapshot(offline=False)
         return (
             pl.concat([espn_df, live_df], how="vertical")
             if not espn_df.is_empty() and not live_df.is_empty()

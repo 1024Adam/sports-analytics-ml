@@ -34,7 +34,12 @@ from sports_ml.core.data.cache import (
     write_cached_json,
     write_gzip_bytes,
 )
-from sports_ml.core.data.concurrency import ExecutionBudget
+from sports_ml.core.data.concurrency import (
+    ExecutionBudget,
+    async_pool_size,
+    async_provider_slot,
+    provider_slot,
+)
 from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.core.market.odds import iter_event_markets, parse_commence_date
 from sports_ml.sports.hockey.constants import NHL_TEAMS_32, normalize_tricode
@@ -361,8 +366,8 @@ class NHLOddsIngestor:
 
         Under an opt-in execution budget this pool is capped at the per-provider request limit.
         """
-        if self.budget is not None:
-            max_concurrency = min(max_concurrency, self.budget.limits.provider_requests)
+        budget = self.budget
+        max_concurrency = async_pool_size(max_concurrency, budget)
         sem = asyncio.Semaphore(max_concurrency)
         limits = httpx.Limits(max_connections=max_concurrency, max_keepalive_connections=20)
 
@@ -373,7 +378,7 @@ class NHLOddsIngestor:
         ) as client:
 
             async def _fetch_month(ym: str) -> list[tuple[str, date, str, str]]:
-                async with sem:
+                async with sem, async_provider_slot(budget, "odds"):
                     try:
                         resp = await client.get(
                             ESPN_NHL_SCOREBOARD_URL,
@@ -430,7 +435,7 @@ class NHLOddsIngestor:
                 ev_id: str, g_date: date, h_code: str, a_code: str
             ) -> dict[str, Any] | None:
                 url = f"{ESPN_NHL_CORE_EVENTS_URL}/{ev_id}/competitions/{ev_id}/odds"
-                async with sem:
+                async with sem, async_provider_slot(budget, "odds"):
                     try:
                         resp = await client.get(url)
                         if resp.status_code != 200:
@@ -533,11 +538,14 @@ class NHLOddsIngestor:
             "oddsFormat": "decimal",
         }
         try:
-            with httpx.Client(
-                timeout=self.timeout_seconds,
-                follow_redirects=True,
-                transport=self.transport,
-            ) as client:
+            with (
+                provider_slot(self.budget, "odds"),
+                httpx.Client(
+                    timeout=self.timeout_seconds,
+                    follow_redirects=True,
+                    transport=self.transport,
+                ) as client,
+            ):
                 resp = client.get(THE_ODDS_API_BASE_URL, params=params)
                 resp.raise_for_status()
                 payload = resp.json()

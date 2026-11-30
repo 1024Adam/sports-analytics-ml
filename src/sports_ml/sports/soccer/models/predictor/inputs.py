@@ -6,7 +6,7 @@ from datetime import date
 
 import polars as pl
 
-from sports_ml.core.data.concurrency import LoadOnceCache, ambient_provider_slot
+from sports_ml.core.data.concurrency import LoadOnceCache
 from sports_ml.sports.soccer.features.goalkeeper import (
     GK_SHRINKAGE_K,
     resolve_team_starting_gk_features,
@@ -138,11 +138,10 @@ def resolve_matchup_market_odds(
     if offline:
         return _NO_MARKET_ODDS
 
-    def load_day_odds() -> pl.DataFrame:
-        with ambient_provider_slot("odds"):
-            return fetch_espn_epl_date_odds(match_date, offline=False)
-
-    day_odds = live_odds_cache.get_or_load(match_date, load_day_odds)
+    # Each request inside the fetch holds its own "odds" provider slot.
+    day_odds = live_odds_cache.get_or_load(
+        match_date, lambda: fetch_espn_epl_date_odds(match_date, offline=False)
+    )
     if day_odds.is_empty():
         return _NO_MARKET_ODDS
 

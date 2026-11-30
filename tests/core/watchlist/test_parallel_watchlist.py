@@ -14,6 +14,7 @@ from typing import Any
 import polars as pl
 
 from sports_ml.core.data.concurrency import ConcurrencyLimits, ExecutionBudget
+from sports_ml.core.data.locks import file_lock
 from sports_ml.core.modeling.ledger import append_ledger_row
 from sports_ml.core.watchlist.watchlist import (
     GameSlot,
@@ -159,6 +160,7 @@ class _Today:
     fail_predict: set[int] = field(default_factory=set)
     on_predicted: Callable[[ScheduledEvent], None] | None = None
     list_error: Exception | None = None
+    ledger_path: Path | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def adapter(self, *, parallel_safe: bool = True) -> WatchlistSportAdapter:
@@ -178,6 +180,8 @@ class _Today:
             return _Pred(event.event_id or 0, event.kickoff_utc or NOW)
 
         def persist(_p: Any, pred: _Pred) -> None:
+            if self.ledger_path is not None:
+                append_ledger_row(self.ledger_path, pl.DataFrame({"game_id": [pred.game_id]}))
             self.persisted.append(f"{pred.game_id}")
 
         return WatchlistSportAdapter(
@@ -297,6 +301,29 @@ def test_a_delayed_write_is_still_checked_against_the_live_clock_first() -> None
     game1 = next(g for g in result.games if g.event.event_id == 1)
     assert game1.status is EventStatus.STARTED and game1.prediction is None
     assert state.persisted == ["2", "3", "5", "4"]
+
+
+def test_a_game_that_starts_while_waiting_for_the_ledger_lock_is_not_recorded(
+    tmp_path: Path,
+) -> None:
+    ledger = tmp_path / "ledger.parquet"
+    state = _Today([_event(1, "BOS", "TOR", 1)], ledger_path=ledger)
+    predicted = threading.Event()
+    state.on_predicted = lambda _event: predicted.set()
+    outcome: list[Any] = []
+
+    with file_lock(ledger):  # another writer holds the ledger while the run verifies and queues
+        runner = threading.Thread(target=lambda: outcome.append(state.run(1, ["BOS"])))
+        runner.start()
+        assert predicted.wait(5)
+        time.sleep(0.3)  # the run has passed its pregame check and is now waiting for the lock
+        state.clock = NOW + timedelta(hours=2)  # kickoff passes before the lock is released
+    runner.join(10)
+
+    game = outcome[0].games[0]
+    assert game.status is EventStatus.STARTED and game.prediction is None
+    assert "discarded" in game.note
+    assert state.persisted == [] and not ledger.exists()
 
 
 def test_failed_reverification_discards_every_unverifiable_prediction() -> None:

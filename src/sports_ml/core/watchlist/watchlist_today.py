@@ -8,8 +8,9 @@ Sport-agnostic orchestration over `WatchlistSportAdapter` hooks. The invariants:
 * a game whose kickoff has passed (or that is final, postponed, cancelled or ambiguous) is never
   predicted; its latest *verifiable* pregame ledger row is shown instead, or an explicit
   "no verified pregame prediction";
-* kickoff and state are re-read right before inference and again right before persistence, so a
-  game that starts mid-run is never recorded as a pregame prediction.
+* kickoff and state are re-read right before inference and again right before persistence, and the
+  clock is checked once more after the ledger lock is held, so a game that starts mid-run (or while
+  waiting for the lock) is never recorded as a pregame prediction.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from enum import StrEnum
 from typing import Any
 
 from sports_ml.core.data.concurrency import ExecutionBudget, map_ordered, use_budget
-from sports_ml.core.modeling.ledger import run_matchups
+from sports_ml.core.modeling.ledger import LedgerWriteRefused, ledger_write_guard, run_matchups
 from sports_ml.core.watchlist.watchlist import (
     ArtifactsMissingError,
     ScheduledEvent,
@@ -573,7 +574,8 @@ def _commit_prediction(
     """Re-verify the game with a fresh schedule read and the live clock, then record it.
 
     The check and the ledger write are adjacent for every game, so a game that starts at any
-    point before its own write is discarded rather than recorded.
+    point before its own write (including while waiting for the ledger lock) is discarded rather
+    than recorded.
     """
     assert adapter.persist is not None
     event = game.event
@@ -599,8 +601,28 @@ def _commit_prediction(
         )
         return
 
+    assert current is not None
+    started: list[EventStatus] = []
+
+    def still_upcoming() -> None:
+        # Runs once the ledger lock is held: waiting for the lock may have outlasted kickoff.
+        late_status = classify_event(current, read_clock())
+        if late_status is not EventStatus.UPCOMING:
+            started.append(late_status)
+            raise LedgerWriteRefused(late_status.value)
+
     try:
-        adapter.persist(predictor, prediction)
+        with ledger_write_guard(still_upcoming):
+            adapter.persist(predictor, prediction)
+    except LedgerWriteRefused:
+        game.event = current
+        _demote(
+            game,
+            started[0],
+            "game started while waiting to record; the generated prediction was discarded, "
+            "not recorded",
+        )
+        return
     except Exception as exc:
         game.note = f"prediction not recorded in the ledger: {exc}"
         result.warnings.append(f"{event.sport} {label}: ledger write failed ({exc}).")

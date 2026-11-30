@@ -134,11 +134,11 @@ def render_watchlist_table(
     """Single chronological table: date, sport, league, matchup, prediction and probabilities."""
     has_draw = any(r.draw for r in rows)
     table = Table(title=title)
-    table.add_column("Date", style="cyan", no_wrap=True)
+    table.add_column("Date", style="white", no_wrap=True)
     table.add_column("Sport", no_wrap=True)
     table.add_column("League", no_wrap=True)
-    table.add_column("Matchup", style="bold", no_wrap=True)
-    table.add_column("Prediction", justify="center", style="bold", min_width=10)
+    table.add_column("Matchup", style="cyan", no_wrap=True)
+    table.add_column("Prediction", justify="center", min_width=10)
     table.add_column("P(Away)", justify="right", min_width=7)
     if has_draw:
         table.add_column("P(Draw)", justify="right", min_width=7)

@@ -75,13 +75,14 @@ def render_football_predictions(
 
     table = Table(title="NFL Matchup Predictions (Stage 1)")
     for col, just in (
-        ("Date", "right"),
+        ("Date", "left"),
         ("Matchup", "left"),
         ("Prediction", "center"),
         ("P(Away)", "right"),
         ("P(Home)", "right"),
     ):
-        table.add_column(col, justify=just, style="cyan" if col == "Matchup" else None)  # type: ignore[arg-type]
+        style = {"Date": "white", "Matchup": "cyan"}.get(col)
+        table.add_column(col, justify=just, style=style)  # type: ignore[arg-type]
     if verbose:
         for col in ("Week", "Projected Score", "Margin (Home)", "Total"):
             table.add_column(col, justify="right")
