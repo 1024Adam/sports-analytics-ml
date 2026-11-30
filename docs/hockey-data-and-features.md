@@ -273,8 +273,10 @@ Run `sports-ml predict --sport hockey` for the default compact table (`Date`, `M
 
 Cross-invocation reuse of the four hockey prediction feature frames is **experimental and off by
 default**. Set `SPORTS_ML_HOCKEY_PREDICTION_CACHE=1` to opt in; `0` or an unset variable disables
-it, and other values are rejected. This is not yet a performance-validated default: the full
-paired live/replay and changed-data measurements required by issue #32 remain outstanding.
+it, and other values are rejected. Paired offline and captured-provider replay measurements cover
+warm runs and selected corrections, with and without player projections. They do not cover
+authenticated live odds, and the full performance and safety validation for default-on use remains
+outstanding.
 
 The private bundle in `data/gold/hockey/.prediction-bundle/` is checked against the six feature
 input Silver tables, package source, configuration, dependency versions, and model metadata.
