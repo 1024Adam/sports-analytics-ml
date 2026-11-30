@@ -9,6 +9,9 @@ live prediction ledger against completed Silver games.
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -16,7 +19,9 @@ import polars as pl
 
 from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import LoadOnceCache
-from sports_ml.core.data.tables import write_gold_tables
+from sports_ml.core.data.locks import file_lock
+from sports_ml.core.data.tables import write_gold_tables, write_parquet_atomic
+from sports_ml.core.modeling.context import input_signature
 from sports_ml.core.modeling.predictor import ScheduleMatchupPredictor, ScheduleSpec
 from sports_ml.core.modeling.registry import ModelMetadata, ModelRegistry
 from sports_ml.sports.hockey.constants import normalize_tricode
@@ -110,6 +115,106 @@ def build_and_persist_gold_features(
     write_gold_tables(gold_dir, gold_tables)
 
     return stage1_df, stage2_df, team_feat_df, goalie_feat_df
+
+
+_PREDICTION_BUNDLE_VERSION = 1
+_PREDICTION_BUNDLE_FRAMES = (
+    ("stage1.parquet", 0),
+    ("stage2.parquet", 1),
+    ("team.parquet", 2),
+    ("goalie.parquet", 3),
+)
+
+
+def _prediction_bundle_dir(settings: Settings) -> Path:
+    return settings.paths.gold_dir / "hockey" / ".prediction-bundle"
+
+
+def _silver_signature(settings: Settings) -> dict[str, str]:
+    silver_dir = settings.paths.silver_dir / "hockey"
+    return {
+        str(path): sha
+        for path, _mtime, _size, sha in input_signature(silver_dir.glob("*.parquet"))
+        if sha is not None
+    }
+
+
+def _write_manifest(path: Path, payload: dict[str, object]) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(payload, output, sort_keys=True, separators=(",", ":"))
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _load_prediction_bundle(
+    settings: Settings,
+    metadata: ModelMetadata,
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame] | None:
+    bundle_dir = _prediction_bundle_dir(settings)
+    manifest_path = bundle_dir / "manifest.json"
+    if not manifest_path.exists():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("version") != _PREDICTION_BUNDLE_VERSION:
+            return None
+        if manifest.get("silver") != _silver_signature(settings):
+            return None
+        if manifest.get("stage1_schema_sha256") != metadata.schema_sha256:
+            return None
+        if manifest.get("stage2_schema_sha256") != metadata.stage2_schema_sha256:
+            return None
+        if manifest.get("stage1_model_sha256") != metadata.stage1_model_sha256:
+            return None
+        if manifest.get("stage2_model_sha256") != metadata.stage2_model_sha256:
+            return None
+        frames = tuple(
+            pl.read_parquet(bundle_dir / frame_name)
+            for frame_name, _position in _PREDICTION_BUNDLE_FRAMES
+        )
+        if frames[0].is_empty():
+            return None
+        stage1, stage2, team, goalie = frames
+        return stage1, stage2, team, goalie
+    except (OSError, ValueError, json.JSONDecodeError, pl.exceptions.ComputeError):
+        return None
+
+
+def _publish_prediction_bundle(
+    settings: Settings,
+    metadata: ModelMetadata,
+    bundle: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame],
+    *,
+    silver_before: dict[str, str],
+) -> None:
+    silver_after = _silver_signature(settings)
+    if silver_before != silver_after:
+        return
+    bundle_dir = _prediction_bundle_dir(settings)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    with file_lock(bundle_dir):
+        # Recheck after acquiring the cache lock so an older builder cannot publish first.
+        if silver_before != _silver_signature(settings):
+            return
+        for (frame_name, _position), frame in zip(_PREDICTION_BUNDLE_FRAMES, bundle, strict=True):
+            write_parquet_atomic(frame, bundle_dir / frame_name)
+        _write_manifest(
+            bundle_dir / "manifest.json",
+            {
+                "version": _PREDICTION_BUNDLE_VERSION,
+                "silver": silver_after,
+                "stage1_schema_sha256": metadata.schema_sha256,
+                "stage2_schema_sha256": metadata.stage2_schema_sha256,
+                "stage1_model_sha256": metadata.stage1_model_sha256,
+                "stage2_model_sha256": metadata.stage2_model_sha256,
+            },
+        )
 
 
 class HockeyMatchupPredictor(
@@ -314,7 +419,18 @@ class HockeyMatchupPredictor(
     def _build_gold_bundle(
         self,
     ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-        return build_and_persist_gold_features(self.settings)
+        cached = _load_prediction_bundle(self.settings, self.metadata)
+        if cached is not None:
+            return cached
+        silver_before = _silver_signature(self.settings)
+        bundle = build_and_persist_gold_features(self.settings)
+        _publish_prediction_bundle(
+            self.settings,
+            self.metadata,
+            bundle,
+            silver_before=silver_before,
+        )
+        return bundle
 
     def _predict_one(
         self,
