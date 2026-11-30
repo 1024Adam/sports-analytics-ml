@@ -310,6 +310,10 @@ class WatchlistSportAdapter:
     load_ledger: Callable[[], list[dict[str, Any]]] | None = None
     ledger_spec: LedgerSpec | None = None
     saved_players: Callable[[ScheduledEvent, dict[str, Any]], Any] | None = None
+    # Cheap schedule check (`team`, `n_games`): False when the next-games selection could only
+    # contain finished games, so the team is reported as NO_UPCOMING_GAME without building
+    # features, predicting, or writing a post-game "prediction" to the ledger.
+    has_upcoming: Callable[[WatchedTeam, int], bool] | None = None
     # False when the sport's predictor cannot safely serve concurrent calls; it then always runs
     # sequentially, even under an opt-in matchup budget.
     parallel_safe: bool = True
@@ -358,6 +362,16 @@ class _TeamOutcome:
     error: Exception | None = None
 
 
+def _may_have_upcoming(adapter: WatchlistSportAdapter, entry: WatchedTeam, n_games: int) -> bool:
+    """True unless the adapter can prove the team has no unplayed game (errors mean "maybe")."""
+    if adapter.has_upcoming is None:
+        return True
+    try:
+        return adapter.has_upcoming(entry, n_games)
+    except Exception:
+        return True
+
+
 def _predict_teams(
     adapter: WatchlistSportAdapter,
     predictor: Any,
@@ -376,9 +390,13 @@ def _predict_teams(
         started = time.perf_counter()
         return list(adapter.predict(predictor, entry, n_games)), time.perf_counter() - started
 
+    pending = [t for t in teams if _may_have_upcoming(adapter, t, n_games)]
     workers = budget.matchup_workers if budget is not None else 1
-    if workers <= 1 or len(teams) <= 1 or not adapter.parallel_safe:
+    if workers <= 1 or len(pending) <= 1 or not adapter.parallel_safe:
         for entry in teams:
+            if entry not in pending:
+                yield entry, _TeamOutcome([], 0.0)
+                continue
             say(f"{adapter.sport}: predicting {entry.team}...")
             started = time.perf_counter()
             try:
@@ -390,10 +408,13 @@ def _predict_teams(
         return
 
     with use_budget(budget):
-        outcomes = run_matchups(
-            run, list(teams), workers=workers, budget=budget, stop_on_error=False
-        )
-    for entry, outcome in zip(teams, outcomes, strict=True):
+        outcomes = run_matchups(run, pending, workers=workers, budget=budget, stop_on_error=False)
+    by_team = dict(zip((t.key for t in pending), outcomes, strict=True))
+    for entry in teams:
+        outcome = by_team.get(entry.key)
+        if outcome is None:
+            yield entry, _TeamOutcome([], 0.0)
+            continue
         say(f"{adapter.sport}: predicting {entry.team}...")
         error = outcome.error
         try:

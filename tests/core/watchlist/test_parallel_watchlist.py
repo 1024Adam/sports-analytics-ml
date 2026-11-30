@@ -22,6 +22,7 @@ from sports_ml.core.watchlist.watchlist import (
     WatchlistSportAdapter,
     run_watchlist_predictions,
 )
+from sports_ml.core.watchlist.watchlist_silver import team_has_upcoming
 from sports_ml.core.watchlist.watchlist_today import EventStatus, run_watchlist_today
 
 NOW = datetime(2026, 1, 10, 12, tzinfo=UTC)
@@ -331,3 +332,85 @@ def test_adapters_that_are_not_parallel_safe_run_one_game_at_a_time() -> None:
     result = state.run(4, TEAMS, parallel_safe=False)
 
     assert state.tracker.peak == 1 and len(result.generated) == 5
+
+
+# ----------------------------------------------------------------------------- off-season skip
+
+
+def _schedule(tmp_path: Path, rows: list[tuple[str, str, str, str, int]]) -> Path:
+    path = tmp_path / "games.parquet"
+    pl.DataFrame(
+        {
+            "home_team": [r[0] for r in rows],
+            "away_team": [r[1] for r in rows],
+            "game_state": [r[2] for r in rows],
+            "game_date": [date.fromisoformat(r[3]) for r in rows],
+            "start_time_utc": [NOW + timedelta(days=r[4]) for r in rows],
+            "event_seq": [1] * len(rows),
+            "game_id": list(range(len(rows))),
+        }
+    ).write_parquet(path)
+    return path
+
+
+def test_team_has_upcoming_mirrors_each_sports_selection(tmp_path: Path) -> None:
+    path = _schedule(
+        tmp_path,
+        [
+            ("LAD", "SDP", "FINAL", "2025-09-01", -3),
+            ("LAD", "SFG", "FINAL", "2025-09-27", -2),
+            ("TOR", "BOS", "FINAL", "2025-09-20", -2),
+            ("TOR", "NYY", "LIVE", "2025-09-27", -1),
+            ("COL", "VGK", "FUT", "2026-01-12", 1),
+        ],
+    )
+
+    assert not team_has_upcoming(path, "LAD", 1)  # only finished games: nothing to predict
+    assert team_has_upcoming(path, "COL", 1)
+    assert team_has_upcoming(path, "TOR", 1)  # any non-FINAL game qualifies
+    # Baseball picks FUT games, else the last N games, which can include a game in progress.
+    assert not team_has_upcoming(path, "LAD", 2, fut_only=True)
+    assert team_has_upcoming(path, "TOR", 1, fut_only=True)
+    assert team_has_upcoming(path, "TOR", 1, fut_only=True) is not False
+    assert team_has_upcoming(path, "ZZZ", 1)  # unknown teams fall through to the predictor
+    assert team_has_upcoming(tmp_path / "missing.parquet", "LAD", 1)
+
+
+def test_a_team_with_no_unplayed_game_is_skipped_without_predicting_or_writing(
+    tmp_path: Path,
+) -> None:
+    for workers in (1, 4):
+        state = _NextGames(_games(), tmp_path / f"ledger_{workers}.parquet", fail_on={"COL": 1})
+        adapter = state.adapter()
+        adapter = WatchlistSportAdapter(
+            adapter.sport,
+            adapter.sync,
+            adapter.load_predictor,
+            adapter.predict,
+            adapter.locate,
+            has_upcoming=lambda entry, n: entry.team != "LAK",
+        )
+        result = run_watchlist_predictions(
+            [_team(t) for t in state.games], {"hockey": adapter}, n_games=2, budget=_budget(workers)
+        )
+
+        skips = {s.entry.team: (s.reason.value, s.detail) for s in result.skips}
+        assert skips["LAK"] == ("NO_UPCOMING_GAME", "no scheduled game")
+        ledger = pl.read_parquet(state.ledger)
+        assert ("LAK", 4001) not in ledger.rows()  # no post-game row for a finished game
+        assert ("BOS", 1001) in ledger.rows()
+
+
+def test_a_failing_preflight_falls_back_to_predicting(tmp_path: Path) -> None:
+    state = _NextGames(_games(), tmp_path / "ledger.parquet")
+    base = state.adapter()
+
+    def broken(entry: WatchedTeam, n: int) -> bool:
+        raise OSError("schedule unreadable")
+
+    adapter = WatchlistSportAdapter(
+        base.sport, base.sync, base.load_predictor, base.predict, base.locate, has_upcoming=broken
+    )
+    result = run_watchlist_predictions([_team("SEA")], {"hockey": adapter}, n_games=1)
+
+    assert [(p.entry.team, p.prediction.game_id) for p in result.predictions] == [("SEA", 3001)]
