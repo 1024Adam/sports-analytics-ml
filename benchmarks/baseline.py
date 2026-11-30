@@ -10,6 +10,10 @@ environment and written as JSON with per-scenario medians.
     uv run python benchmarks/baseline.py --runs 3 --output /tmp/baseline.json
     uv run python benchmarks/baseline.py --scenarios watched_nhl_next --runs 5
 
+Scenarios without a suffix run with the CLI defaults and `*_seq` scenarios force one worker.
+Compare against an older checkout with `--code-root <worktree> --legacy` (it strips the
+`--max-concurrent-*` options that checkout predates) and a `*_seq` scenario.
+
 Offline scenarios are replayable from the copied snapshot. `*_replay` scenarios run online
 ingestion against `replay_hook.py`, which answers every provider request from the source raw
 cache (captured earlier live responses) with fixed latency (`--latency-ms`, default 150) and logs
@@ -124,8 +128,32 @@ NHL_ALL = tuple(
 )
 
 
+SEQUENTIAL_MATCHUPS = ("--max-concurrent-matchups", "1")
+SEQUENTIAL_WATCHED = (*SEQUENTIAL_MATCHUPS, "--max-concurrent-sports", "1")
+
+
+def _paired(name: str, args: tuple[str, ...], watch: tuple[tuple[str, str], ...]) -> list[Scenario]:
+    """`name` runs with the CLI defaults; `name_seq` forces matchups (and sports) to one."""
+    forced = SEQUENTIAL_WATCHED if "--watched" in args else SEQUENTIAL_MATCHUPS
+    return [Scenario(name, args, watch), Scenario(f"{name}_seq", (*args, *forced), watch)]
+
+
+def _legacy_args(args: tuple[str, ...]) -> tuple[str, ...]:
+    """Drop `--max-concurrent-*` options so a pre-concurrency checkout accepts the command."""
+    kept: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg.startswith("--max-concurrent-"):
+            skip = "=" not in arg
+        else:
+            kept.append(arg)
+    return tuple(kept)
+
+
 def _matchup_scenarios(silver: Path) -> list[Scenario]:
-    """Slates and watched runs with players at 1, 2 and 4 concurrent matchups."""
+    """Slates and watched runs with players: defaults, sequential, and 2 or 4 matchups."""
     slates = {
         "hockey": ("games.parquet", "game_date"),
         "soccer": ("matches.parquet", "match_date"),
@@ -147,15 +175,19 @@ def _matchup_scenarios(silver: Path) -> list[Scenario]:
             NHL_ALL,
         )
     )
-    return [
-        Scenario(
-            f"{b.name}_m{n}" if n > 1 else b.name,
-            (*b.args, *(("--max-concurrent-matchups", str(n)) if n > 1 else ())),
-            b.watch,
+    scenarios: list[Scenario] = []
+    for b in base:
+        scenarios.extend(_paired(b.name, b.args, b.watch))
+        forced = SEQUENTIAL_WATCHED if "--watched" in b.args else ()
+        scenarios.extend(
+            Scenario(
+                f"{b.name}_m{n}",
+                (*b.args, "--max-concurrent-matchups", str(n), *forced[2:]),
+                b.watch,
+            )
+            for n in (2, 4)
         )
-        for b in base
-        for n in (1, 2, 4)
-    ]
+    return scenarios
 
 
 def build_scenarios(silver: Path) -> list[Scenario]:
@@ -176,12 +208,12 @@ def build_scenarios(silver: Path) -> list[Scenario]:
         Scenario("ingest_soccer_warm_replay", soccer_ingest, replay=True),
     ]
     return [
-        Scenario("nhl_one_game", (*nhl, "--matchup", f"{away}@{home}")),
-        Scenario("nhl_slate", nhl),
-        Scenario("nhl_slate_players", (*nhl, "--include-players")),
-        Scenario("watched_nhl_next", watched, NHL_WATCH),
-        Scenario("watched_nhl_next_players", (*watched, "--include-players"), NHL_WATCH),
-        Scenario("watched_multi_sport", watched, MULTI_WATCH),
+        *_paired("nhl_one_game", (*nhl, "--matchup", f"{away}@{home}"), ()),
+        *_paired("nhl_slate", nhl, ()),
+        *_paired("nhl_slate_players", (*nhl, "--include-players"), ()),
+        *_paired("watched_nhl_next", watched, NHL_WATCH),
+        *_paired("watched_nhl_next_players", (*watched, "--include-players"), NHL_WATCH),
+        *_paired("watched_multi_sport", watched, MULTI_WATCH),
         Scenario("ingest_hockey_offline", ("ingest", "--sport", "hockey", "--offline")),
         Scenario("ingest_soccer_offline", ("ingest", "--sport", "soccer", "--offline")),
         *replayed,
@@ -198,6 +230,7 @@ def build_scenarios(silver: Path) -> list[Scenario]:
         ],
         *_matchup_scenarios(silver),
         Scenario("refresh_all", ("refresh",), live=True),
+        Scenario("refresh_all_seq", ("refresh", "--max-concurrent-sports", "1"), live=True),
         Scenario("refresh_all_s2", ("refresh", "--max-concurrent-sports", "2"), live=True),
         Scenario("refresh_all_s4", ("refresh", "--max-concurrent-sports", "4"), live=True),
     ]
@@ -277,7 +310,9 @@ def environment(source: Path) -> dict[str, Any]:
     }
 
 
-def run_once(scenario: Scenario, source: Path, latency_ms: float) -> dict[str, Any]:
+def run_once(
+    scenario: Scenario, source: Path, latency_ms: float, code_root: Path, legacy: bool
+) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="sports-ml-bench-") as tmp:
         root = Path(tmp)
         copy_lake(source, root)
@@ -297,16 +332,19 @@ def run_once(scenario: Scenario, source: Path, latency_ms: float) -> dict[str, A
             env["SPORTS_ML_REPLAY_SOURCE"] = str(source / "data" / "raw")
             env["SPORTS_ML_REPLAY_LATENCY_MS"] = str(latency_ms)
             env["SPORTS_ML_REPLAY_LOG"] = str(request_log)
-            env["PYTHONPATH"] = os.pathsep.join(
-                [str(Path(__file__).parent), *filter(None, [env.get("PYTHONPATH")])]
-            )
+        paths = [str(Path(__file__).parent)] if scenario.replay else []
+        if code_root != REPO_ROOT:
+            paths.insert(0, str(code_root / "src"))
+        if paths:
+            env["PYTHONPATH"] = os.pathsep.join([*paths, *filter(None, [env.get("PYTHONPATH")])])
+        args = _legacy_args(scenario.args) if legacy else scenario.args
         before = _mtimes(root / "data" / "raw")
         started = time.perf_counter()
         with log_path.open("w") as log:
             proc = subprocess.Popen(
-                [sys.executable, "-c", REPLAY_CLI if scenario.replay else CLI, *scenario.args],
+                [sys.executable, "-c", REPLAY_CLI if scenario.replay else CLI, *args],
                 env=env,
-                cwd=REPO_ROOT,
+                cwd=code_root,
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
@@ -341,6 +379,17 @@ def main() -> int:
     parser.add_argument(
         "--latency-ms", type=float, default=150.0, help="Simulated per-request latency (replay)"
     )
+    parser.add_argument(
+        "--code-root",
+        type=Path,
+        default=REPO_ROOT,
+        help="Checkout whose sources run the commands (for example a baseline git worktree)",
+    )
+    parser.add_argument(
+        "--legacy",
+        action="store_true",
+        help="Strip --max-concurrent-* options (for a checkout from before they existed)",
+    )
     parser.add_argument("--include-live", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -360,7 +409,12 @@ def main() -> int:
     report: dict[str, Any] = {"environment": environment(args.source_root), "scenarios": {}}
     failed = False
     for scenario in selected:
-        runs = [run_once(scenario, args.source_root, args.latency_ms) for _ in range(args.runs)]
+        runs = [
+            run_once(
+                scenario, args.source_root, args.latency_ms, args.code_root.resolve(), args.legacy
+            )
+            for _ in range(args.runs)
+        ]
         elapsed = [r["elapsed_s"] for r in runs]
         failed = failed or any(r["exit_code"] != 0 for r in runs)
         report["scenarios"][scenario.name] = {

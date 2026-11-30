@@ -94,7 +94,7 @@ uv run sports-ml score-predictions --sport football
 ### Refresh Current-Season Data & Retrain (all sports or one)
 ```bash
 # Catch up the active season for hockey, soccer, baseball (MLB + NPB) and football (NFL),
-# rebuild Gold features, and retrain Stage 1 + Stage 2 for each sport (sequentially)
+# rebuild Gold features, and retrain Stage 1 + Stage 2 for each sport (up to four sports at once by default)
 uv run sports-ml refresh
 
 # One sport (baseball also accepts --league mlb|npb|all; --version sets the artifact tag, default v1)
@@ -140,6 +140,17 @@ The list lives in `config/watchlist.toml` (git-ignored; see `config/watchlist.ex
 - **Started, finished, postponed, cancelled or ambiguous**: status only, never a new prediction. The latest ledger row recorded strictly before kickoff is shown, labelled `saved <timestamp> (historical)`, but only if it can be verified (matched by real event ID, plus league/`event_seq` for baseball; placeholder `-1` IDs are never treated as IDs, and a date/teams match is used only when unambiguous). Otherwise it prints `no verified pregame prediction`. Soccer's ledger de-duplicates per match, so an earlier pregame row may already have been overwritten.
 - **Player projections** for started games are shown only if actually stored and verifiably tied to the saved row (football's player ledger); otherwise the output says they are unavailable.
 - **Outcomes**: a day with no watched-team games is a successful empty result. Status-only games are not failures. A missing model or schedule for a game that needs a prediction is shown as `SKIPPED` and the exit code is non-zero only if errors occurred and no prediction could be produced. A failed live sync always prints a warning that cached schedules may be incomplete (also when no games are found); `--offline` uses cached Silver schedules, which can be stale.
+
+### Concurrency Controls & Returning to Sequential
+
+| Command | Option | Range | Default |
+| --- | --- | --- | --- |
+| `predict` | `--max-concurrent-matchups N` | 1-4 | `min(4, CPU count)` |
+| `predict --watched` | `--max-concurrent-sports N` | 1-4 | `min(4, CPU count)` |
+| `refresh` | `--max-concurrent-sports N` | 1-4 | `min(4, CPU count)` |
+| `refresh`, `ingest` | `--max-concurrent-requests N` | 1-4 | 1 (provider requests are serial unless raised) |
+
+Output, Silver tables, prediction-ledger rows and published bundles are identical at any setting (football matchups always run sequentially); only timing and memory change. Set the sport and matchup options to `1` to return to the original sequential behaviour, for example `uv run sports-ml refresh --max-concurrent-sports 1` or `uv run sports-ml predict --watched --max-concurrent-matchups 1 --max-concurrent-sports 1`. Invalid values are rejected before any work starts. Measured on this repository's 20-CPU snapshot (medians; the live refresh is two runs): `predict --watched` for three NHL teams 40 s originally and 12 s now, the multi-sport `--watched` run 117 s and 24 s, and the all-sport `refresh` 266 s sequentially and 169 s by default, which raises peak memory from about 2.4 to 3.0 GiB. Reproduce with `uv run python benchmarks/baseline.py --help`; details are in `docs/features/parallel-workflows.md` (a local, git-ignored plan).
 
 ### 3. Developer & Audit Commands
 ```bash
