@@ -8,6 +8,7 @@ from typing import Any, cast
 from rich.console import Console
 
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import ExecutionBudget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.watchlist.watchlist import WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
@@ -42,10 +43,21 @@ class BaseballPlugin:
         service.ingest_baseball(settings, request, console)
 
     def refresh_ingest(
-        self, settings: Settings, *, league: str, report: IngestionReport, console: Console
+        self,
+        settings: Settings,
+        *,
+        league: str,
+        report: IngestionReport,
+        console: Console,
+        budget: ExecutionBudget | None = None,
     ) -> None:
         service.run_baseball_ingestion(
-            settings, league=league, current_season=True, refresh=report, console=console
+            settings,
+            league=league,
+            current_season=True,
+            refresh=report,
+            console=console,
+            budget=budget,
         )
 
     def sync_current_season(self, settings: Settings, console: Console, *, debug: bool) -> None:

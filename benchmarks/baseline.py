@@ -198,6 +198,8 @@ def build_scenarios(silver: Path) -> list[Scenario]:
         ],
         *_matchup_scenarios(silver),
         Scenario("refresh_all", ("refresh",), live=True),
+        Scenario("refresh_all_s2", ("refresh", "--max-concurrent-sports", "2"), live=True),
+        Scenario("refresh_all_s4", ("refresh", "--max-concurrent-sports", "4"), live=True),
     ]
 
 

@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from sports_ml.cli import app
 from sports_ml.config import Settings
+from sports_ml.core.data.concurrency import ExecutionBudget, default_sport_workers
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.watchlist.watchlist import (
@@ -74,6 +75,7 @@ class FakePlugin:
 
     def __init__(self, tmp_path: Path) -> None:
         self.calls: list[tuple[str, Any]] = []
+        self.refresh_budgets: list[ExecutionBudget | None] = []
         self.healthy = True
         self.train_error: Exception | None = None
         self._tmp = tmp_path
@@ -88,9 +90,16 @@ class FakePlugin:
         console.print("golf ingested")
 
     def refresh_ingest(
-        self, settings: Settings, *, league: str, report: IngestionReport, console: Console
+        self,
+        settings: Settings,
+        *,
+        league: str,
+        report: IngestionReport,
+        console: Console,
+        budget: ExecutionBudget | None = None,
     ) -> None:
         self.calls.append(("refresh_ingest", league))
+        self.refresh_budgets.append(budget)
         report.note("golf caught up")
 
     def sync_current_season(self, settings: Settings, console: Console, *, debug: bool) -> None:
@@ -356,3 +365,54 @@ def test_invalid_matchup_concurrency_is_rejected_before_any_work(golf: FakePlugi
         assert result.exit_code == 2, (args, result.output)
         assert "matchup_workers must be between 1 and 4" in result.output
     assert len(golf.calls) == calls_before  # no sync, model load or prediction happened
+
+
+def test_refresh_concurrency_defaults_and_is_validated_before_any_work(golf: FakePlugin) -> None:
+    assert runner.invoke(app, ["refresh", "--sport", "golf"]).exit_code == 0
+    default_budget = golf.refresh_budgets[-1]
+    assert default_budget is not None
+    assert default_budget.limits.sport_workers == default_sport_workers()
+    assert default_budget.limits.provider_requests == 1
+
+    assert (
+        runner.invoke(app, ["refresh", "--sport", "golf", "--max-concurrent-sports", "1"]).exit_code
+        == 0
+    )
+    assert golf.refresh_budgets[-1] is None  # forced sequential: no budget at all
+
+    result = runner.invoke(
+        app,
+        [
+            "refresh",
+            "--sport",
+            "golf",
+            "--max-concurrent-sports",
+            "2",
+            "--max-concurrent-requests",
+            "3",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    budget = golf.refresh_budgets[-1]
+    assert budget is not None and budget.limits.sport_workers == 2
+    assert budget.limits.provider_requests == 3
+
+    calls_before = len(golf.calls)
+    for args in (
+        ["refresh", "--sport", "golf", "--max-concurrent-sports", "5"],
+        ["refresh", "--sport", "golf", "--max-concurrent-sports", "0"],
+        ["refresh", "--sport", "golf", "--max-concurrent-requests", "9"],
+    ):
+        failed = runner.invoke(app, args)
+        assert failed.exit_code == 2, (args, failed.output)
+        assert "must be between" in failed.output
+    assert len(golf.calls) == calls_before  # nothing was ingested, trained or published
+
+
+def test_concurrent_sports_only_apply_to_watched_predictions(golf: FakePlugin) -> None:
+    result = runner.invoke(app, ["predict", "--sport", "golf", "--max-concurrent-sports", "2"])
+    assert result.exit_code == 2
+    assert "only applies to --watched" in result.output
+
+    bad = runner.invoke(app, ["predict", "--watched", "--max-concurrent-sports", "5"])
+    assert bad.exit_code == 2 and "sport_workers must be between 1 and 4" in bad.output

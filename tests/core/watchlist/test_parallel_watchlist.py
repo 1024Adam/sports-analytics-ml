@@ -5,8 +5,9 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -414,3 +415,165 @@ def test_a_failing_preflight_falls_back_to_predicting(tmp_path: Path) -> None:
     result = run_watchlist_predictions([_team("SEA")], {"hockey": adapter}, n_games=1)
 
     assert [(p.entry.team, p.prediction.game_id) for p in result.predictions] == [("SEA", 3001)]
+
+
+# ----------------------------------------------------------------------------- concurrent sports
+
+
+def _sport_budget(sports: int, matchups: int = 1) -> ExecutionBudget | None:
+    if sports == 1 and matchups == 1:
+        return None
+    return ExecutionBudget(ConcurrencyLimits(sport_workers=sports, matchup_workers=matchups))
+
+
+@dataclass
+class _Sports:
+    """Three sports with their own sync, predictor and ledger; one overlap tracker for syncs."""
+
+    tmp_path: Path
+    sync_tracker: _Tracker = field(default_factory=_Tracker)
+    events: list[str] = field(default_factory=list)
+    sync_error: set[str] = field(default_factory=set)
+    preflight_missing: set[str] = field(default_factory=set)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def ledger(self, sport: str) -> Path:
+        return self.tmp_path / f"{sport}.parquet"
+
+    def adapter(self, sport: str) -> WatchlistSportAdapter:
+        from sports_ml.core.watchlist.watchlist import ArtifactsMissingError
+
+        def preflight() -> None:
+            if sport in self.preflight_missing:
+                raise ArtifactsMissingError(f"no {sport} bundle")
+
+        def sync() -> None:
+            self.sync_tracker.hold(0.06)
+            if sport in self.sync_error:
+                raise RuntimeError(f"{sport} feed down")
+
+        def predict(_p: Any, entry: WatchedTeam, n: int) -> list[_Pred]:
+            gid = sum(map(ord, sport + entry.team))
+            append_ledger_row(
+                self.ledger(sport), pl.DataFrame({"team": [entry.team], "game_id": [gid]})
+            )
+            return [_Pred(gid, NOW + timedelta(hours=gid % 50))]
+
+        return WatchlistSportAdapter(
+            sport,
+            sync,
+            lambda: object(),
+            predict,
+            lambda pred: GameSlot(pred.kickoff, pred.final),
+            preflight=preflight,
+        )
+
+
+def _multi_snapshot(result: Any, state: _Sports) -> dict[str, Any]:
+    return {
+        "predictions": [
+            (p.entry.sport, p.entry.team, p.prediction.game_id) for p in result.predictions
+        ],
+        "skips": [(s.entry.sport, s.entry.team, s.reason.value) for s in result.skips],
+        "warnings": result.warnings,
+        "ledgers": {
+            sport: pl.read_parquet(state.ledger(sport)).rows()
+            for sport in ("hockey", "soccer", "baseball")
+            if state.ledger(sport).exists()
+        },
+    }
+
+
+def _multi_entries() -> list[WatchedTeam]:
+    return [
+        _team("COL"),
+        _team("BOS"),
+        _team("ARS", "soccer"),
+        _team("MCI", "soccer"),
+        _team("LAD", "baseball"),
+        _team("KC", "football"),  # no adapter: a skip, in sport order
+    ]
+
+
+def test_sports_sync_and_predict_concurrently_with_identical_results(tmp_path: Path) -> None:
+    snapshots = []
+    peaks = []
+    for workers in (1, 2):
+        state = _Sports(tmp_path / str(workers))
+        state.tmp_path.mkdir()
+        state.sync_error = {"soccer"}
+        adapters = {s: state.adapter(s) for s in ("hockey", "soccer", "baseball")}
+        result = run_watchlist_predictions(
+            _multi_entries(), adapters, budget=_sport_budget(workers, matchups=2)
+        )
+        snapshots.append(_multi_snapshot(result, state))
+        peaks.append(state.sync_tracker.peak)
+
+    assert peaks == [1, 2]
+    assert snapshots[0] == snapshots[1]
+    assert snapshots[0]["warnings"] == [
+        "soccer: live sync failed (soccer feed down); using cached data."
+    ]
+    assert snapshots[0]["skips"] == [("football", "KC", "SOURCE_UNAVAILABLE")]
+
+
+def test_a_sport_without_a_bundle_is_skipped_while_the_others_run(tmp_path: Path) -> None:
+    results = []
+    for workers in (1, 2):
+        state = _Sports(tmp_path / str(workers))
+        state.tmp_path.mkdir()
+        state.preflight_missing = {"hockey"}
+        adapters = {s: state.adapter(s) for s in ("hockey", "soccer", "baseball")}
+        result = run_watchlist_predictions(
+            _multi_entries(), adapters, budget=_sport_budget(workers)
+        )
+        results.append(_multi_snapshot(result, state))
+
+    assert results[0] == results[1]
+    assert [s[2] for s in results[0]["skips"] if s[0] == "hockey"] == ["NO_TRAINED_ARTIFACTS"] * 2
+    assert {p[0] for p in results[0]["predictions"]} == {"soccer", "baseball"}
+    assert "hockey" not in results[0]["ledgers"]  # nothing synced or written for the skipped sport
+
+
+def test_today_runs_sports_concurrently_with_identical_results() -> None:
+    def build(workers: int) -> tuple[Any, list[_Today]]:
+        states = {
+            "hockey": _Today(_slate()),
+            "soccer": _Today([replace(e, sport="soccer") for e in _slate()]),
+        }
+        adapters = {}
+        for sport, state in states.items():
+            adapter = state.adapter()
+            adapters[sport] = WatchlistSportAdapter(
+                sport,
+                partial(state.tracker.hold, 0.06),
+                adapter.load_predictor,
+                adapter.predict,
+                adapter.locate,
+                list_events=adapter.list_events,
+                predict_event=adapter.predict_event,
+                persist=adapter.persist,
+                load_ledger=adapter.load_ledger,
+                ledger_spec=adapter.ledger_spec,
+            )
+        teams = [
+            WatchedTeam(sport=s, league="nhl", team=t)
+            for s in states
+            for t in ("BOS", "COL", "NYR")
+        ]
+        result = run_watchlist_today(
+            teams, adapters, clock=lambda: NOW, tz=UTC, budget=_sport_budget(workers)
+        )
+        return result, list(states.values())
+
+    sequential, seq_states = build(1)
+    concurrent, par_states = build(2)
+
+    def summary(result: Any) -> list[Any]:
+        return [
+            (g.event.sport, g.event.event_id, g.status.value, g.prediction) for g in result.games
+        ]
+
+    assert summary(concurrent) == summary(sequential)
+    assert [s.persisted for s in par_states] == [s.persisted for s in seq_states]
+    assert all(s.persisted for s in par_states)

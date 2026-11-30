@@ -19,6 +19,7 @@ from sports_ml.cli.options import (
     SeasonOption,
     ShowWarningsOption,
     SportOption,
+    SportWorkersOption,
     TargetArgument,
     TeamOption,
     TodayOption,
@@ -27,7 +28,11 @@ from sports_ml.cli.options import (
     WeekOption,
 )
 from sports_ml.config import get_settings
-from sports_ml.core.data.concurrency import ConcurrencyLimits, default_matchup_workers
+from sports_ml.core.data.concurrency import (
+    ConcurrencyLimits,
+    default_matchup_workers,
+    default_sport_workers,
+)
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.features.seasons import parse_iso_date
 from sports_ml.sports.plugin import PredictRequest
@@ -154,6 +159,7 @@ def predict_command(
     today: TodayOption = False,
     debug: DebugOption = False,
     max_concurrent_matchups: MatchupWorkersOption = None,
+    max_concurrent_sports: SportWorkersOption = None,
 ) -> None:
     """Generate Stage 1 game win probabilities and optional Stage 2 player projections."""
     with context.usage_errors(ValueError):  # validated before any sync or model work
@@ -162,8 +168,19 @@ def predict_command(
                 max_concurrent_matchups
                 if max_concurrent_matchups is not None
                 else default_matchup_workers()
-            )
+            ),
+            sport_workers=(
+                (
+                    max_concurrent_sports
+                    if max_concurrent_sports is not None
+                    else default_sport_workers()
+                )
+                if (watched or target is not None)
+                else 1
+            ),
         )
+    if max_concurrent_sports is not None and not (watched or target is not None):
+        raise typer.BadParameter("--max-concurrent-sports only applies to --watched.")
     if target is not None and target.strip().lower() != "watched":
         raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watched'?")
     if today and not (watched or target is not None):

@@ -47,6 +47,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
             "--league",
             "--matchup",
             "--max-concurrent-matchups",
+            "--max-concurrent-sports",
             "--no-include-players",
             "--offline",
             "--season",
@@ -63,7 +64,16 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
         ],
         ["target"],
     ),
-    "refresh": (["--league", "--sport", "--version"], []),
+    "refresh": (
+        [
+            "--league",
+            "--max-concurrent-requests",
+            "--max-concurrent-sports",
+            "--sport",
+            "--version",
+        ],
+        [],
+    ),
     "score-predictions": (["--sport"], []),
     "train": (
         ["--include-stage2", "--league", "--no-include-stage2", "--sport", "--version"],

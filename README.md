@@ -100,10 +100,14 @@ uv run sports-ml refresh
 # One sport (baseball also accepts --league mlb|npb|all; --version sets the artifact tag, default v1)
 uv run sports-ml refresh --sport hockey
 uv run sports-ml refresh --sport baseball --league npb
+
+# Sports refresh up to four at once by default (each still ingests, checks, trains and publishes in order); force sequential:
+uv run sports-ml refresh --max-concurrent-sports 1
 ```
 - **Training scope**: retraining uses *all* eligible completed history already in Silver (not just the current season) and always includes Stage 2. A bundle is published only if both stages train; the previous `artifacts/<sport>/latest` stays intact otherwise. Bundles are staged, validated, then swapped in, so a failed write never leaves a mixed old/new bundle (a Stage 1-only save also no longer leaves an old `stage2_model.pkl` behind).
 - **Catch-up scope**: only the active season is refreshed, and active-season feeds are force-revalidated instead of trusting short TTLs. Hockey re-fetches every club schedule and fetches *every* completed game without a cached boxscore (no 14-day or 120-game limit; future fixtures are ignored). Soccer refreshes the FPL and Football-Data season feeds (the CLI date options are not used). Baseball refreshes MLB and NPB through their own sources and reports each league separately, and also downloads every missing completed MLB boxscore for the active season (cached permanently; the first run is ~2,400 requests) so Stage 2 has player logs. The NPB source provides no boxscore feed, so NPB gets Stage 1 data only (reported as a warning). Football re-syncs the nflverse active-season assets. Completeness is judged per game ID / asset, never by the newest date.
 - **Failures vs. warnings**: a required source failing (NHL schedule or boxscores, Football-Data, FPL, MLB/NPB schedule, nflverse schedule/play-by-play/player stats, or a stale-cache fallback for them) fails that sport and it is *not* retrained. Optional feeds (MoneyPuck, Understat, FPL player summaries, odds, weather, snap counts, injuries, Next Gen Stats) and delayed upstream data only produce visible warnings. Not every upstream offers date-granular incremental downloads; the summary never claims more than was verified.
+- **Concurrent sports (default `min(4, CPU count)`)**: `--max-concurrent-sports N` (1-4) refreshes that many sports at the same time (live: 283 s sequential, 193 s with 2, 168 s with 4, at roughly 2.3 GiB vs 3.2 GiB peak memory; `1` forces sequential); `--max-concurrent-requests N` (1-4) bounds simultaneous requests per provider. Each sport runs its own full pipeline and publishes only its own bundle, a failing sport never affects another, the summary keeps the requested sport order, and a refresh of a sport that is already being refreshed (for example from another terminal) is rejected instead of interleaved. `--max-concurrent-requests` stays at 1 by default.
 - **Summary & exit code**: a per-sport table (ingestion outcome, warnings, training date coverage and bundle path, or the failure) is printed, remaining sports still run after a failure, and the exit code is non-zero if any requested sport failed. A run with no new games still retrains.
 - **First run**: refresh never guesses a historical start year. With no usable history it syncs the active season and stops with guidance such as `uv run sports-ml ingest --sport hockey --from-year 2023`; run that backfill once, then `refresh`.
 
@@ -123,6 +127,7 @@ uv run sports-ml predict --watched --games 3 --include-players --offline
 uv run sports-ml predict --watched --verbose --show-warnings
 uv run sports-ml predict --watched --debug          # also stream sync/timing progress (-d works on any predict)
 uv run sports-ml predict --watched --include-players --max-concurrent-matchups 1   # matchups run up to 4 at once by default; 1 forces sequential
+uv run sports-ml predict --watched --max-concurrent-sports 1                       # sports sync/predict up to 4 at once by default; 1 forces sequential
 uv run sports-ml predict --watched --today          # alias: predict watched --today
 uv run sports-ml predict --watched --today --include-players --offline
 ```

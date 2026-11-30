@@ -243,7 +243,7 @@ sports-analytics-ml/
 │       │   └── render/
 │       │       └── watchlist.py     # Watchlist run Rich rendering
 │       ├── orchestration/
-│       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation, summary types
+│       │   └── refresh.py           # `refresh` outcome contract: ingestion report, per-sport isolation + refresh lock, optional concurrent sports, summary types
 │       ├── config.py                # Pydantic settings (paths, seasons, hyperparameters)
 │       ├── core/                    # SPORT-AGNOSTIC ML ENGINE
 │       │   ├── __init__.py          # Package marker only (no re-exports; import the real module)
@@ -279,8 +279,9 @@ sports-analytics-ml/
 │       │   │   └── health.py        # Upstream data source health check result type
 │       │   └── watchlist/           # Cross-sport watchlist engine
 │       │       ├── watchlist.py     # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
-│       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator)
-│       │       └── watchlist_today.py  # `--today` slate classification over the same adapters
+│       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator, upcoming-game preflight)
+│       │       ├── watchlist_saved.py  # Latest verifiable pregame ledger row for started/finished games
+│       │       └── watchlist_today.py  # `--today` slate classification, concurrent per-sport/per-game runs over the same adapters
 │       └── sports/
 │           ├── plugin.py            # `SportPlugin` protocol + `IngestRequest` / `PredictRequest`
 │           ├── registry.py          # `get_plugin` / `register_plugin` / `available_sports`; `BUILTIN_SPORTS`
@@ -404,7 +405,7 @@ Built with `typer` and `rich`. The CLI is designed around two workflows: a **str
 #### A. Streamlined Daily & Setup Workflow
 You do **not** need to manually run `features build` or `backtest` just to train a model or predict tonight's games:
 * `sports-ml train` automatically builds/updates the Gold feature tables from your Silver data if they are missing or stale before fitting the model.
-* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command. `--max-concurrent-matchups N` (1-4, default 4 capped at the CPU count; `1` forces sequential) predicts matchups concurrently with identical output and ledger rows (football always runs sequentially).
+* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command. `--max-concurrent-matchups N` (1-4, default 4 capped at the CPU count; `1` forces sequential) predicts matchups concurrently, and with `--watched` `--max-concurrent-sports N` (1-4, default 4 capped at the CPU count) syncs and predicts sports at the same time, both with identical output and ledger rows (football's matchups always run sequentially).
 
 ```bash
 # First-Time Setup (or periodic monthly retrain):

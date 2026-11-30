@@ -58,6 +58,7 @@ uv run sports-ml predict --sport soccer --date 2026-10-25
 uv run sports-ml predict --sport hockey --date 2026-10-25 --matchup TOR@BOS --include-players
 uv run sports-ml predict --sport soccer --date 2026-10-25 --matchup MCI@ARS --include-players
 
+# With --watched, up to 4 sports also sync and predict at once by default (--max-concurrent-sports 1 forces sequential)
 # Matchups run up to 4 at once by default; force sequential with 1
 uv run sports-ml predict --sport hockey --date 2026-10-25 --include-players --max-concurrent-matchups 1
 

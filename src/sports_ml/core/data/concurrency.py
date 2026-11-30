@@ -40,12 +40,17 @@ R = TypeVar("R")
 
 MAX_PROVIDER_REQUESTS: Final[int] = 4
 MAX_MATCHUP_WORKERS: Final[int] = 4
-MAX_SPORT_WORKERS: Final[int] = 2
+MAX_SPORT_WORKERS: Final[int] = 4
 
 
 def default_matchup_workers() -> int:
     """Default for `predict --max-concurrent-matchups`: up to four, never more than the CPUs."""
     return max(1, min(MAX_MATCHUP_WORKERS, os.cpu_count() or 1))
+
+
+def default_sport_workers() -> int:
+    """Default for `--max-concurrent-sports`: up to four, never more than the CPUs."""
+    return max(1, min(MAX_SPORT_WORKERS, os.cpu_count() or 1))
 
 
 def _check(name: str, value: int, cap: int) -> int:

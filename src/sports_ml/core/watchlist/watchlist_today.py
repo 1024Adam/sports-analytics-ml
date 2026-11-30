@@ -16,22 +16,25 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from datetime import time as dtime
 from enum import StrEnum
 from typing import Any
 
-from sports_ml.core.data.concurrency import ExecutionBudget, use_budget
+from sports_ml.core.data.concurrency import ExecutionBudget, map_ordered, use_budget
 from sports_ml.core.modeling.ledger import run_matchups
 from sports_ml.core.watchlist.watchlist import (
     ArtifactsMissingError,
-    LedgerSpec,
     ScheduledEvent,
     WatchedSkipReason,
     WatchedTeam,
     WatchlistSportAdapter,
 )
+from sports_ml.core.watchlist.watchlist_saved import SavedPick as SavedPick
+from sports_ml.core.watchlist.watchlist_saved import as_utc as as_utc
+from sports_ml.core.watchlist.watchlist_saved import select_pregame_row as select_pregame_row
 
 
 class EventStatus(StrEnum):
@@ -54,10 +57,6 @@ _FUTURE_STATES = frozenset({"FUT", "PRE", "SCHEDULED", "NS", "PREVIEW", "PREGAME
 FAILURE_REASONS = frozenset(
     {WatchedSkipReason.NO_TRAINED_ARTIFACTS, WatchedSkipReason.SOURCE_UNAVAILABLE}
 )
-
-
-def as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def local_day_bounds(now: datetime, tz: tzinfo | None = None) -> tuple[date, datetime, datetime]:
@@ -94,84 +93,6 @@ def classify_event(event: ScheduledEvent, now: datetime) -> EventStatus:
     if state in _FUTURE_STATES:
         return EventStatus.STARTED if started else EventStatus.UPCOMING
     return EventStatus.UNKNOWN
-
-
-@dataclass(frozen=True)
-class SavedPick:
-    """Outcome of looking for the latest verifiable pregame ledger row."""
-
-    row: dict[str, Any] | None
-    reason: str = ""
-
-    @property
-    def verified(self) -> bool:
-        return self.row is not None
-
-
-def _is_real_id(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def select_pregame_row(
-    rows: Iterable[Mapping[str, Any]],
-    event: ScheduledEvent,
-    spec: LedgerSpec,
-    *,
-    identity_is_unique: bool = True,
-) -> SavedPick:
-    """Latest ledger row for `event` recorded strictly before its kickoff, or why none verifies.
-
-    Rows match on a real event ID (plus event sequence/league when the ledger records them).
-    Placeholder IDs (`-1`/null) are never treated as IDs: such rows only match through an
-    unambiguous league/date/teams/sequence key, and only when the schedule has exactly one
-    event with that key.
-    """
-    if event.kickoff_utc is None:
-        return SavedPick(None, "kickoff time is unknown, so a row cannot be shown as pregame")
-    kickoff = as_utc(event.kickoff_utc)
-
-    def same_scope(row: Mapping[str, Any]) -> bool:
-        if spec.seq_key is not None and int(row.get(spec.seq_key) or 1) != event.event_seq:
-            return False
-        if spec.league_key is not None:
-            league = str(row.get(spec.league_key) or "").lower()
-            if league and league != event.league.lower():
-                return False
-        return True
-
-    by_id: list[Mapping[str, Any]] = []
-    by_key: list[Mapping[str, Any]] = []
-    for row in rows:
-        row_id = row.get(spec.id_key)
-        if _is_real_id(row_id):
-            if event.has_real_id and row_id == event.event_id and same_scope(row):
-                by_id.append(row)
-        elif (
-            row.get(spec.date_key) == event.game_date
-            and row.get(spec.home_key) == event.home_team
-            and row.get(spec.away_key) == event.away_team
-            and same_scope(row)
-        ):
-            by_key.append(row)
-
-    candidates = by_id
-    if not candidates and by_key:
-        if not identity_is_unique:
-            return SavedPick(None, "saved rows have no event ID and the match is ambiguous")
-        candidates = by_key
-    if not candidates:
-        return SavedPick(None, "no saved prediction found for this game")
-
-    pregame = []
-    for row in candidates:
-        stamp = row.get(spec.time_key)
-        if isinstance(stamp, datetime) and as_utc(stamp) < kickoff:
-            pregame.append((as_utc(stamp), row))
-    if not pregame:
-        return SavedPick(
-            None, "saved predictions exist only from after kickoff or without a timestamp"
-        )
-    return SavedPick(dict(max(pregame, key=lambda item: item[0])[1]))
 
 
 @dataclass
@@ -402,6 +323,77 @@ def _handle_slate_concurrently(
             )
 
 
+def _run_sport_today(
+    sport: str,
+    teams: list[WatchedTeam],
+    adapter: WatchlistSportAdapter | None,
+    result: WatchlistTodayResult,
+    window: tuple[date, datetime, datetime],
+    now: datetime,
+    read_clock: Callable[[], datetime],
+    say: Callable[[str], None],
+    budget: ExecutionBudget | None,
+) -> None:
+    """Sync one sport, build its slate for today and predict/record its upcoming games."""
+    if adapter is None or adapter.list_events is None:
+        for t in teams:
+            result.issues.append(
+                WatchedIssue(
+                    sport,
+                    t.league,
+                    t.team,
+                    WatchedSkipReason.SOURCE_UNAVAILABLE,
+                    f"no schedule support for '{sport}'",
+                )
+            )
+        return
+
+    _sync_sport(adapter, sport, result, say)
+
+    try:
+        events = list(adapter.list_events())
+    except Exception as exc:
+        for t in teams:
+            result.issues.append(
+                WatchedIssue(
+                    sport,
+                    t.league,
+                    t.team,
+                    WatchedSkipReason.SOURCE_UNAVAILABLE,
+                    f"schedule unavailable: {exc}",
+                )
+            )
+        return
+
+    slate = _slate_for_today(sport, teams, events, window, result)
+    state = _PredictorState()
+    games = [
+        WatchedGame(event, involved, classify_event(event, now))
+        for event, involved in sorted(
+            slate.values(),
+            key=lambda item: (as_utc(item[0].kickoff_utc or now), item[0].event_id or 0),
+        )
+    ]
+    result.games.extend(games)
+    n_upcoming = sum(g.status is EventStatus.UPCOMING for g in games)
+    if (
+        budget is not None
+        and budget.matchup_workers > 1
+        and adapter.parallel_safe
+        and n_upcoming > 1
+    ):
+        _handle_slate_concurrently(adapter, sport, games, state, result, read_clock, say, budget)
+        for game in games:
+            if game.prediction is None:
+                _attach_saved(adapter, game, events)
+        return
+    for game in games:
+        if game.status is EventStatus.UPCOMING:
+            _handle_slate_game(adapter, sport, game, state, result, read_clock, say)
+        if game.prediction is None:
+            _attach_saved(adapter, game, events)
+
+
 def run_watchlist_today(
     entries: Iterable[WatchedTeam],
     adapters: Mapping[str, WatchlistSportAdapter],
@@ -413,8 +405,9 @@ def run_watchlist_today(
 ) -> WatchlistTodayResult:
     """Build today's watched slate (see module docstring). Never aborts on a per-game failure.
 
-    With an opt-in `budget` (matchup workers > 1) a sport's upcoming games are inferred
-    concurrently, but every game is still re-verified (fresh schedule read and live clock) and
+    With an opt-in `budget` a sport's upcoming games are inferred concurrently (matchup workers >
+    1) and sports run at the same time (sport workers > 1; per-sport results are merged in the
+    original sport order). Every game is still re-verified (fresh schedule read and live clock) and
     recorded one at a time, in slate order, immediately after its own check.
     """
     read_clock = clock if clock is not None else (lambda: datetime.now(tz=UTC))
@@ -430,67 +423,33 @@ def run_watchlist_today(
     for entry in entries:
         by_sport.setdefault(entry.sport, []).append(entry)
 
-    for sport, teams in by_sport.items():
-        adapter = adapters.get(sport)
-        if adapter is None or adapter.list_events is None:
-            for t in teams:
-                result.issues.append(
-                    WatchedIssue(
-                        sport,
-                        t.league,
-                        t.team,
-                        WatchedSkipReason.SOURCE_UNAVAILABLE,
-                        f"no schedule support for '{sport}'",
-                    )
-                )
-            continue
-
-        _sync_sport(adapter, sport, result, say)
-
-        try:
-            events = list(adapter.list_events())
-        except Exception as exc:
-            for t in teams:
-                result.issues.append(
-                    WatchedIssue(
-                        sport,
-                        t.league,
-                        t.team,
-                        WatchedSkipReason.SOURCE_UNAVAILABLE,
-                        f"schedule unavailable: {exc}",
-                    )
-                )
-            continue
-
-        slate = _slate_for_today(sport, teams, events, (day, start, end), result)
-        state = _PredictorState()
-        games = [
-            WatchedGame(event, involved, classify_event(event, now))
-            for event, involved in sorted(
-                slate.values(),
-                key=lambda item: (as_utc(item[0].kickoff_utc or now), item[0].event_id or 0),
+    def run_sport(item: tuple[str, list[WatchedTeam]]) -> WatchlistTodayResult:
+        sport, teams = item
+        part = WatchlistTodayResult(day=day, window_utc=(start, end))
+        slot = budget.sport_slot() if budget is not None else nullcontext()
+        with slot, use_budget(budget):
+            _run_sport_today(
+                sport,
+                teams,
+                adapters.get(sport),
+                part,
+                (day, start, end),
+                now,
+                read_clock,
+                say,
+                budget,
             )
-        ]
-        result.games.extend(games)
-        n_upcoming = sum(g.status is EventStatus.UPCOMING for g in games)
-        if (
-            budget is not None
-            and budget.matchup_workers > 1
-            and adapter.parallel_safe
-            and n_upcoming > 1
-        ):
-            _handle_slate_concurrently(
-                adapter, sport, games, state, result, read_clock, say, budget
-            )
-            for game in games:
-                if game.prediction is None:
-                    _attach_saved(adapter, game, events)
-            continue
-        for game in games:
-            if game.status is EventStatus.UPCOMING:
-                _handle_slate_game(adapter, sport, game, state, result, read_clock, say)
-            if game.prediction is None:
-                _attach_saved(adapter, game, events)
+        return part
+
+    workers = budget.limits.sport_workers if budget is not None else 1
+    for outcome in map_ordered(run_sport, list(by_sport.items()), workers=workers):
+        if outcome.error is not None:
+            raise outcome.error  # `_run_sport_today` isolates every expected failure itself
+        part = outcome.value
+        assert part is not None
+        result.games.extend(part.games)
+        result.issues.extend(part.issues)
+        result.warnings.extend(part.warnings)
 
     result.games.sort(
         key=lambda g: (g.kickoff_utc or datetime.max.replace(tzinfo=UTC), g.event.sport)

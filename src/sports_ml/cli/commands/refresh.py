@@ -10,6 +10,13 @@ from rich.table import Table
 
 from sports_ml.cli import context
 from sports_ml.config import get_settings
+from sports_ml.core.data.concurrency import (
+    MAX_PROVIDER_REQUESTS,
+    MAX_SPORT_WORKERS,
+    ConcurrencyLimits,
+    default_sport_workers,
+    make_budget,
+)
 from sports_ml.core.errors import UserInputError
 from sports_ml.orchestration.refresh import (
     IngestionReport,
@@ -123,21 +130,55 @@ def refresh_command(
         str,
         typer.Option("--version", help="Model artifact version tag to publish (and `latest`)."),
     ] = "v1",
+    max_concurrent_sports: Annotated[
+        int | None,
+        typer.Option(
+            "--max-concurrent-sports",
+            help=(
+                f"Refresh up to this many sports at once (1-{MAX_SPORT_WORKERS}; default "
+                f"{MAX_SPORT_WORKERS}, capped at the CPU count). Each sport still ingests, "
+                "checks, trains and publishes in order, and a failing sport never affects "
+                "another. 1 forces sequential."
+            ),
+        ),
+    ] = None,
+    max_concurrent_requests: Annotated[
+        int,
+        typer.Option(
+            "--max-concurrent-requests",
+            help=(
+                f"Opt-in: allow up to this many simultaneous requests per data provider "
+                f"(1-{MAX_PROVIDER_REQUESTS}) during ingestion. 1 keeps the sequential default."
+            ),
+        ),
+    ] = 1,
 ) -> None:
     """Catch up current-season data, rebuild Gold features, and retrain Stage 1 and Stage 2.
 
-    Sports run sequentially; training uses all completed history already in Silver. A sport whose
-    required ingestion failed is not retrained, and the command exits nonzero if any sport fails.
+    Sports refresh concurrently by default (`--max-concurrent-sports 1` forces sequential);
+    training uses all completed history already in Silver. A sport whose required ingestion
+    failed is not retrained, a refresh of a sport that is already being refreshed is rejected,
+    and the command exits nonzero if any sport fails.
     """
     with context.usage_errors():
+        # Validated before any ingestion, training or publication.
+        limits = ConcurrencyLimits(
+            provider_requests=max_concurrent_requests,
+            sport_workers=(
+                max_concurrent_sports
+                if max_concurrent_sports is not None
+                else default_sport_workers()
+            ),
+        )
         leagues = resolve_refresh_targets(sport, league)
+    budget = make_budget(limits)
     settings = get_settings()
     console = context.console
 
     def ingest(slug: str, report: IngestionReport) -> None:
         console.print(f"[bold cyan]Refreshing {slug}: ingesting current season...[/bold cyan]")
         get_plugin(slug).refresh_ingest(
-            settings, league=leagues[slug], report=report, console=console
+            settings, league=leagues[slug], report=report, console=console, budget=budget
         )
 
     def train(slug: str) -> TrainingSummary:
@@ -154,7 +195,9 @@ def refresh_command(
             console=console,
         )
 
-    results = run_refresh(list(leagues), ingest, train)
+    results = run_refresh(
+        list(leagues), ingest, train, budget=budget, lock_dir=settings.paths.artifacts_dir
+    )
     render_refresh_summary(results)
     if any(not result.ok for result in results):
         raise typer.Exit(code=1)

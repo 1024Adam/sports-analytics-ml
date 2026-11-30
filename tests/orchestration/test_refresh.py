@@ -99,7 +99,7 @@ def test_refresh_all_sports_dispatch_and_request_both_stages(
 ) -> None:
     rec = _Recorder(monkeypatch, tmp_path)
 
-    result = runner.invoke(cli.app, ["refresh"])
+    result = runner.invoke(cli.app, ["refresh", "--max-concurrent-sports", "1"])
 
     assert result.exit_code == 0, result.output
     assert [s for s, _ in rec.ingested] == ["hockey", "soccer", "baseball", "football"]
@@ -153,7 +153,7 @@ def test_failed_sport_is_not_trained_and_does_not_block_others(
     rec = _Recorder(monkeypatch, tmp_path)
     rec.ingest_failures["soccer"] = "FPL fixtures refresh failed: boom"
 
-    result = runner.invoke(cli.app, ["refresh"])
+    result = runner.invoke(cli.app, ["refresh", "--max-concurrent-sports", "1"])
 
     assert result.exit_code == 1
     assert [s for s, _ in rec.trained] == ["hockey", "baseball", "football"]
@@ -168,7 +168,7 @@ def test_training_failure_isolated_and_all_failing_exits_nonzero(
     rec.train_errors["hockey"] = RuntimeError("write failed")
     rec.train_errors["football"] = InsufficientTrainingDataError("No completed games.")
 
-    result = runner.invoke(cli.app, ["refresh"])
+    result = runner.invoke(cli.app, ["refresh", "--max-concurrent-sports", "1"])
 
     assert result.exit_code == 1
     assert [s for s, _ in rec.trained] == ["hockey", "soccer", "baseball", "football"]

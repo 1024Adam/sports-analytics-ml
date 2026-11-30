@@ -16,7 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 from rich.console import Console
 
 from sports_ml.config import Settings
-from sports_ml.core.data.concurrency import ConcurrencyLimits
+from sports_ml.core.data.concurrency import ConcurrencyLimits, ExecutionBudget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.watchlist.watchlist import TeamResolver, WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
@@ -88,9 +88,18 @@ class SportPlugin(Protocol):
         ...
 
     def refresh_ingest(
-        self, settings: Settings, *, league: str, report: IngestionReport, console: Console
+        self,
+        settings: Settings,
+        *,
+        league: str,
+        report: IngestionReport,
+        console: Console,
+        budget: ExecutionBudget | None = None,
     ) -> None:
-        """Catch up the active season for `sports-ml refresh`, recording outcomes on `report`."""
+        """Catch up the active season for `sports-ml refresh`, recording outcomes on `report`.
+
+        `budget` is the run's opt-in shared concurrency budget (`None` means sequential).
+        """
         ...
 
     def sync_current_season(self, settings: Settings, console: Console, *, debug: bool) -> None:

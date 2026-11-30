@@ -19,6 +19,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from enum import StrEnum
@@ -28,7 +29,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict
 
 from sports_ml.config import get_settings
-from sports_ml.core.data.concurrency import ExecutionBudget, use_budget
+from sports_ml.core.data.concurrency import ExecutionBudget, map_ordered, use_budget
 from sports_ml.core.modeling.ledger import replay_ledger_writes, run_matchups
 
 WATCHLIST_FILE_ENV = "SPORTS_ML_WATCHLIST_FILE"
@@ -428,6 +429,78 @@ def _predict_teams(
             yield entry, _TeamOutcome(predictions, seconds)
 
 
+def _run_sport(
+    sport: str,
+    teams: list[WatchedTeam],
+    adapter: WatchlistSportAdapter | None,
+    n_games: int,
+    budget: ExecutionBudget | None,
+    say: Callable[[str], None],
+) -> WatchlistRunResult:
+    """Preflight, sync, load and predict one sport's teams; never raises for expected failures."""
+    result = WatchlistRunResult()
+    if adapter is None:
+        result.skips.extend(
+            WatchedSkip(t, WatchedSkipReason.SOURCE_UNAVAILABLE, f"no adapter for '{sport}'")
+            for t in teams
+        )
+        return result
+    if adapter.preflight is not None:
+        try:
+            adapter.preflight()
+        except (ArtifactsMissingError, FileNotFoundError) as exc:
+            say(f"{sport}: skipped (NO_TRAINED_ARTIFACTS)")
+            result.skips.extend(
+                WatchedSkip(t, WatchedSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
+            )
+            return result
+    say(f"{sport}: syncing live data...")
+    started = time.perf_counter()
+    try:
+        adapter.sync()
+    except Exception as exc:
+        result.warnings.append(f"{sport}: live sync failed ({exc}); using cached data.")
+        say(f"{sport}: live sync failed; using cached data")
+    else:
+        say(f"{sport}: sync done in {time.perf_counter() - started:.0f}s")
+    try:
+        predictor = adapter.load_predictor()
+    except (ArtifactsMissingError, FileNotFoundError) as exc:
+        say(f"{sport}: skipped (NO_TRAINED_ARTIFACTS)")
+        result.skips.extend(
+            WatchedSkip(t, WatchedSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
+        )
+        return result
+    except Exception as exc:
+        say(f"{sport}: skipped (SOURCE_UNAVAILABLE)")
+        result.skips.extend(
+            WatchedSkip(t, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc)) for t in teams
+        )
+        return result
+
+    for entry, outcome in _predict_teams(adapter, predictor, teams, n_games, budget, say):
+        if outcome.error is not None:
+            say(f"{sport} {entry.team}: skipped (SOURCE_UNAVAILABLE)")
+            result.skips.append(
+                WatchedSkip(entry, WatchedSkipReason.SOURCE_UNAVAILABLE, str(outcome.error))
+            )
+            continue
+        upcoming = []
+        for pred in outcome.predictions:
+            slot = adapter.locate(pred)
+            if not slot.is_final:
+                upcoming.append(WatchedPrediction(entry, pred, _as_utc(slot.kickoff_utc)))
+        if not upcoming:
+            say(f"{sport} {entry.team}: skipped (NO_UPCOMING_GAME)")
+            result.skips.append(
+                WatchedSkip(entry, WatchedSkipReason.NO_UPCOMING_GAME, "no scheduled game")
+            )
+            continue
+        result.predictions.extend(upcoming)
+        say(f"{sport} {entry.team}: predicted in {outcome.seconds:.0f}s")
+    return result
+
+
 def run_watchlist_predictions(
     entries: Iterable[WatchedTeam],
     adapters: Mapping[str, WatchlistSportAdapter],
@@ -444,8 +517,10 @@ def run_watchlist_predictions(
     returned sorted by kickoff time. `on_event` receives a progress line as each step starts or
     finishes (sync, predictor load, per-team result).
 
-    With an opt-in `budget` (matchup workers > 1) a sport's teams are predicted concurrently. Each
-    team's work runs with its ledger writes captured; they are replayed here in team order, so
+    With an opt-in `budget` a sport's teams are predicted concurrently (matchup workers > 1) and
+    sports run at the same time (sport workers > 1; each sport's sync, predictor load and
+    predictions stay in order). Each team's work runs with its ledger writes captured; they are
+    replayed in team order, and per-sport results are merged in the original sport order, so
     ledger rows, results, skips and their order match the sequential run.
     """
 
@@ -453,72 +528,26 @@ def run_watchlist_predictions(
         if on_event is not None:
             on_event(message)
 
-    result = WatchlistRunResult()
     by_sport: dict[str, list[WatchedTeam]] = {}
     for entry in entries:
         by_sport.setdefault(entry.sport, []).append(entry)
 
-    for sport, teams in by_sport.items():
-        adapter = adapters.get(sport)
-        if adapter is None:
-            result.skips.extend(
-                WatchedSkip(t, WatchedSkipReason.SOURCE_UNAVAILABLE, f"no adapter for '{sport}'")
-                for t in teams
-            )
-            continue
-        if adapter.preflight is not None:
-            try:
-                adapter.preflight()
-            except (ArtifactsMissingError, FileNotFoundError) as exc:
-                say(f"{sport}: skipped (NO_TRAINED_ARTIFACTS)")
-                result.skips.extend(
-                    WatchedSkip(t, WatchedSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
-                )
-                continue
-        say(f"{sport}: syncing live data...")
-        started = time.perf_counter()
-        try:
-            adapter.sync()
-        except Exception as exc:
-            result.warnings.append(f"{sport}: live sync failed ({exc}); using cached data.")
-            say(f"{sport}: live sync failed; using cached data")
-        else:
-            say(f"{sport}: sync done in {time.perf_counter() - started:.0f}s")
-        try:
-            predictor = adapter.load_predictor()
-        except (ArtifactsMissingError, FileNotFoundError) as exc:
-            say(f"{sport}: skipped (NO_TRAINED_ARTIFACTS)")
-            result.skips.extend(
-                WatchedSkip(t, WatchedSkipReason.NO_TRAINED_ARTIFACTS, str(exc)) for t in teams
-            )
-            continue
-        except Exception as exc:
-            say(f"{sport}: skipped (SOURCE_UNAVAILABLE)")
-            result.skips.extend(
-                WatchedSkip(t, WatchedSkipReason.SOURCE_UNAVAILABLE, str(exc)) for t in teams
-            )
-            continue
+    def run_sport(item: tuple[str, list[WatchedTeam]]) -> WatchlistRunResult:
+        sport, teams = item
+        slot = budget.sport_slot() if budget is not None else nullcontext()
+        with slot, use_budget(budget):
+            return _run_sport(sport, teams, adapters.get(sport), n_games, budget, say)
 
-        for entry, outcome in _predict_teams(adapter, predictor, teams, n_games, budget, say):
-            if outcome.error is not None:
-                say(f"{sport} {entry.team}: skipped (SOURCE_UNAVAILABLE)")
-                result.skips.append(
-                    WatchedSkip(entry, WatchedSkipReason.SOURCE_UNAVAILABLE, str(outcome.error))
-                )
-                continue
-            upcoming = []
-            for pred in outcome.predictions:
-                slot = adapter.locate(pred)
-                if not slot.is_final:
-                    upcoming.append(WatchedPrediction(entry, pred, _as_utc(slot.kickoff_utc)))
-            if not upcoming:
-                say(f"{sport} {entry.team}: skipped (NO_UPCOMING_GAME)")
-                result.skips.append(
-                    WatchedSkip(entry, WatchedSkipReason.NO_UPCOMING_GAME, "no scheduled game")
-                )
-                continue
-            result.predictions.extend(upcoming)
-            say(f"{sport} {entry.team}: predicted in {outcome.seconds:.0f}s")
+    workers = budget.limits.sport_workers if budget is not None else 1
+    result = WatchlistRunResult()
+    for outcome in map_ordered(run_sport, list(by_sport.items()), workers=workers):
+        if outcome.error is not None:
+            raise outcome.error  # `_run_sport` isolates every expected failure itself
+        part = outcome.value
+        assert part is not None
+        result.predictions.extend(part.predictions)
+        result.skips.extend(part.skips)
+        result.warnings.extend(part.warnings)
 
     result.predictions.sort(key=lambda p: (p.kickoff_utc, p.entry.sport, p.entry.team))
     return result

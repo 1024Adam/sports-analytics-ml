@@ -9,9 +9,12 @@ one sport is isolated from the next, and how results are summarized.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sports_ml.core.data.concurrency import ExecutionBudget, map_ordered, use_budget
+from sports_ml.core.data.locks import FileLockTimeoutError, file_lock
 from sports_ml.core.modeling.registry import ModelMetadata
 
 BACKFILL_HINT = (
@@ -134,10 +137,36 @@ IngestFn = Callable[[str, IngestionReport], None]
 TrainFn = Callable[[str], TrainingSummary]
 
 
-def refresh_sport(sport: str, ingest: IngestFn, train: TrainFn) -> SportRefreshResult:
-    """Ingest then train one sport; any failure is captured on the result, never raised."""
+def refresh_sport(
+    sport: str, ingest: IngestFn, train: TrainFn, *, lock_target: Path | None = None
+) -> SportRefreshResult:
+    """Ingest then train one sport; any failure is captured on the result, never raised.
+
+    With `lock_target`, the whole ingest -> check -> train -> publish run holds a non-blocking
+    lock on it, so a second refresh of the same sport (another terminal, another worker) is
+    rejected visibly instead of interleaving its ingestion or publication with this one.
+    """
     report = IngestionReport(sport=sport)
     result = SportRefreshResult(sport=sport, ingestion=report)
+    try:
+        with file_lock(lock_target, timeout=0) if lock_target is not None else nullcontext():
+            _refresh_locked(sport, ingest, train, report, result)
+    except FileLockTimeoutError:
+        report.fail(f"Another refresh of {sport} is already running")
+        result.error = (
+            f"Another refresh of {sport} is already running; nothing was ingested or published. "
+            "Wait for it to finish and run refresh again."
+        )
+    return result
+
+
+def _refresh_locked(
+    sport: str,
+    ingest: IngestFn,
+    train: TrainFn,
+    report: IngestionReport,
+    result: SportRefreshResult,
+) -> None:
     try:
         ingest(sport, report)
     except Exception as exc:
@@ -145,7 +174,7 @@ def refresh_sport(sport: str, ingest: IngestFn, train: TrainFn) -> SportRefreshR
 
     if not report.complete:
         result.error = "Ingestion incomplete; training skipped to avoid publishing stale models."
-        return result
+        return
 
     try:
         result.training = train(sport)
@@ -153,11 +182,41 @@ def refresh_sport(sport: str, ingest: IngestFn, train: TrainFn) -> SportRefreshR
         result.error = f"{exc} {backfill_hint(sport)}"
     except Exception as exc:
         result.error = f"Training failed: {type(exc).__name__}: {exc}"
-    return result
 
 
 def run_refresh(
-    sports: Sequence[str], ingest: IngestFn, train: TrainFn
+    sports: Sequence[str],
+    ingest: IngestFn,
+    train: TrainFn,
+    *,
+    budget: ExecutionBudget | None = None,
+    lock_dir: Path | None = None,
 ) -> list[SportRefreshResult]:
-    """Refresh `sports` sequentially, continuing past per-sport failures."""
-    return [refresh_sport(sport, ingest, train) for sport in sports]
+    """Refresh `sports`, continuing past per-sport failures; results keep the input order.
+
+    Sequential by default. With an opt-in `budget` (sport workers > 1) the sports run at the same
+    time, each through its own complete ingest -> check -> train -> publish pipeline; a failure in
+    one never stops or alters another. Sports touch disjoint Silver, Gold and artifact paths, and
+    training is single-threaded per model (`n_jobs=1`), so the sport-worker cap is also the CPU
+    budget; nested request pools draw from the same `budget`. `lock_dir` holds one refresh lock
+    per sport.
+    """
+
+    def one(sport: str) -> SportRefreshResult:
+        slot = budget.sport_slot() if budget is not None else nullcontext()
+        with slot, use_budget(budget):
+            return refresh_sport(
+                sport,
+                ingest,
+                train,
+                lock_target=lock_dir / f"{sport}.refresh" if lock_dir is not None else None,
+            )
+
+    workers = budget.limits.sport_workers if budget is not None else 1
+    results: list[SportRefreshResult] = []
+    for outcome in map_ordered(one, list(sports), workers=workers):
+        if outcome.error is not None:
+            raise outcome.error  # refresh_sport captures failures, so this is a programming error
+        assert outcome.value is not None
+        results.append(outcome.value)
+    return results
