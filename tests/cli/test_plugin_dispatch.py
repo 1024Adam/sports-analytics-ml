@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -409,10 +410,16 @@ def test_refresh_concurrency_defaults_and_is_validated_before_any_work(golf: Fak
     assert len(golf.calls) == calls_before  # nothing was ingested, trained or published
 
 
+def _plain(output: str) -> str:
+    """Strip ANSI colors and rich panel borders, then collapse wrapping (CI forces color)."""
+    return re.sub(r"[│╭╮╰╯─\s]+", " ", re.sub(r"\x1b\[[0-9;]*m", "", output))
+
+
 def test_concurrent_sports_only_apply_to_watched_predictions(golf: FakePlugin) -> None:
     result = runner.invoke(app, ["predict", "--sport", "golf", "--max-concurrent-sports", "2"])
     assert result.exit_code == 2
-    assert "only applies to --watched" in result.output
+    assert "only applies to --watched" in _plain(result.output)
 
     bad = runner.invoke(app, ["predict", "--watched", "--max-concurrent-sports", "5"])
-    assert bad.exit_code == 2 and "sport_workers must be between 1 and 4" in bad.output
+    assert bad.exit_code == 2
+    assert "sport_workers must be between 1 and 4" in _plain(bad.output)
