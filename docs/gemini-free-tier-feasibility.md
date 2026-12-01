@@ -27,8 +27,8 @@ records the following blockers rather than treating the incomplete proof as succ
   missing-key validator was inspected but not executed with an empty key; the
   repository-setting-specific issue-fallback path was also not tested live. A denied
   GH AW PR request can leave a synthetic branch requiring manual cleanup.
-- **Request budget:** The proposal-only backoff is tested offline, not live, and its
-  three-request per-run cap does not enforce the maintainer-reported 20-request daily
+- **Request budget:** The proposal-only fallback is tested offline, not live, and its
+  two-request per-run limit does not enforce the maintainer-reported 20-request daily
   quota across workflows. GH AW's internal provider retries remain uncontrolled.
 
 Both proofs remain disabled. A maintainer can review this as an evaluation with
@@ -37,38 +37,36 @@ available quota, verified spend controls and, for GH AW, bounded provider reques
 Review and merge the implementation PR before closing the issue; do not imply that
 closing it demonstrates the unverified end-to-end behavior.
 
-## Proposed future worker pool
+## Synthetic worker-pool proof
 
-The maintainer supports exploring a model pool for availability. **This is a plan, not
-implemented or validated behavior**; it does not change either disabled proof:
+The disabled proposal-only proof implements an offline-tested, synthetic-only pool:
 
 1. `gemini-4-hydrogen` is the primary proposal worker.
-2. `gemini-3.8-flash` is the first fallback if the primary is unavailable.
-3. `gemini-3.5-flash-lite` is strictly the last resort, considered only when the first
-   two are unavailable. Whether to restrict it to a reviewer role instead of allowing
-   proposals is an open design decision; do not assume it can replace either worker.
+2. `gemini-3.8-flash` is tried only after a retryable HTTP 503 from Hydrogen.
+3. `gemini-3.5-flash-lite` is reserved for a possible future reviewer role, not
+   proposal, implementation, or remediation. It is not called by this proof. If both
+   proposal models return 503, the run fails; review is deferred until a real candidate
+   exists. Reviewer invocation, quality and any last-resort review policy are untested.
 
-A future coordinator should switch models only for transient HTTP 503 availability
-failures, using bounded backoff with jitter and a circuit breaker to avoid repeated
-requests to unavailable models. It should stop visibly on quota, authentication,
-transport, other HTTP, or invalid-response failures, without switching models to
-evade quota exhaustion or using a paid fallback. Apply a single limit of at most three
-API attempts across the entire run, including any reviewer requests, rather than three
-per model; how those attempts are allocated and how breaker recovery works require
-design and deterministic tests. This would replace, not add to, the current
-Hydrogen-only proof's three-attempt policy.
+The pool attempts each proposal model at most once per run, with a 12-15 second
+jittered delay before the fallback. This run-local suppression prevents retrying a
+failed model during that run; it does not persist breaker state across runs or
+implement timed recovery. The proof makes at most two API attempts, below the agreed
+three-attempt total budget. It stops visibly on quota, authentication, transport,
+other HTTP, or invalid-response failures, without switching to evade quota exhaustion
+or using a paid fallback. No reviewer request is included in this proof.
 
-All models would receive the same approved data restrictions and output validation.
-They would suggest changes or review them, not apply changes or receive repository
-write tools; any application remains a separate controlled process. A model review
-would not substitute for the required independent human approval. The existing
+Both workers receive the same synthetic prompt, have no model or GitHub write tools,
+and must pass the same output validation; application is a separate controlled job.
+A future model review would not substitute for independent human approval. The existing
 synthetic allowlist is not a general-purpose patch safety mechanism.
 
-The pool's daily usage must be budgeted across all requests and models; project-specific
-quotas, billing controls and availability must be verified before use. The models share
-a provider, so their outages may be correlated. One Flash-Lite synthetic response does
-not establish that it is highly available or suitable for code review. No fallback,
-circuit-breaker, reviewer-quality or cross-model budget behavior has been tested.
+The pool's daily usage must be budgeted manually across all requests and models;
+project-specific quotas, billing controls and availability must be verified before use.
+The models share a provider, so their outages may be correlated. Offline tests verify
+the selection order and failure paths, but this pool and its run-local suppression
+have not been tested with live provider failures. One Flash-Lite synthetic response
+does not establish that it is highly available or suitable for code review.
 
 ## Result
 
@@ -177,12 +175,12 @@ Its proposal job has no GitHub token permissions, no repository checkout, no mod
 and sends only a synthetic prompt. It accepts exactly one complete response matching
 one of three fixed single-line suggestions.
 
-The proof now retries HTTP 503 at most twice: three total requests per run, with delays
-of 12-15 seconds and then 24-30 seconds (12 and 24 seconds plus up to 25% jitter).
+The proof now makes at most two requests per run: Hydrogen first and, on HTTP 503,
+Flash after a 12-15 second delay (12 seconds plus up to 25% jitter).
 Other HTTP statuses, including 429 quota errors and authentication failures, transport
 errors, and invalid HTTP 200 responses fail without another request. A 503 response
 explicitly reporting `RESOURCE_EXHAUSTED`, `UNAUTHENTICATED`, or `PERMISSION_DENIED`
-also stops immediately. There is no model or paid fallback. The five-minute proposal-job
+also stops immediately. There is no paid fallback. The five-minute proposal-job
 timeout accommodates the request and delay budgets. The policy does not use
 `Retry-After` or coordinate across workflow runs. It has been tested offline, but not
 with a live provider request.
@@ -310,11 +308,12 @@ disabled and removed.
 ## Limits, failure handling, and disablement
 
 - Free quotas are project-specific, can require account verification, and can change.
-  Treat quota errors and unavailable services as a failed proof; do not switch projects,
-  models, or billing tiers automatically.
+  Treat quota errors as a failed proof; do not switch projects, models, or billing tiers
+  to evade them. Only the direct proposal-only proof switches models automatically, and
+  only after an eligible HTTP 503.
 - The maintainer reports a 20-request daily cap. Account for all requests to the
   relevant provider quota, including other workflows and manual calls, before authorizing
-  a run; reserve up to three requests for each proposal-only run. This per-run limit
+  a run; reserve up to two requests for each proposal-only run. This per-run limit
   does not enforce or track the shared daily budget. Do not start a run if its full
   request budget is unavailable. The exact quota scope, reset time, and remaining
   requests were not independently verified.
@@ -322,7 +321,7 @@ disabled and removed.
   22 requests in AI Studio. `max-turns` does not cap API retries, and the numbered log
   messages are not a complete provider request count. That run's GH AW summary recorded
   zero tokens, but provider-side billing/accounting was not independently verified.
-  The new three-attempt policy applies only to the direct proposal-only workflow, not
+  The new two-attempt pool applies only to the direct proposal-only workflow, not
   GH AW's internal Gemini CLI retries. Keep the GH AW proof disabled unless its request
   consumption can be bounded and a maintainer separately authorizes a run.
 - Hydrogen GH AW runs demonstrated visible failure on denied tool permissions and on

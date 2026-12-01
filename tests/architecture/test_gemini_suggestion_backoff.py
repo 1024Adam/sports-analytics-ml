@@ -1,4 +1,4 @@
-"""Verify the synthetic Gemini workflow's bounded retry behavior offline."""
+"""Verify the synthetic Gemini workflow's bounded model fallback offline."""
 
 from __future__ import annotations
 
@@ -23,30 +23,44 @@ def _request_function() -> str:
 
 
 @pytest.mark.parametrize(
-    ("statuses", "expected_status", "attempts", "delay_ranges"),
+    ("statuses", "expected_status", "expected_calls", "delay_ranges"),
     [
-        ("200", "200", 1, []),
-        ("503,200", "200", 2, [(12, 15)]),
-        ("503,503,200", "200", 3, [(12, 15), (24, 30)]),
-        ("503,503,503", "503", 3, [(12, 15), (24, 30)]),
-        ("429", "429", 1, []),
-        ("503,429", "429", 2, [(12, 15)]),
-        ("401", "401", 1, []),
-        ("403", "403", 1, []),
-        ("500", "500", 1, []),
+        ("200", "200", ["200 gemini-4-hydrogen"], []),
+        (
+            "503,200",
+            "200",
+            ["503 gemini-4-hydrogen", "200 gemini-3.8-flash"],
+            [(12, 15)],
+        ),
+        (
+            "503,503,200",
+            "503",
+            ["503 gemini-4-hydrogen", "503 gemini-3.8-flash"],
+            [(12, 15)],
+        ),
+        ("429", "429", ["429 gemini-4-hydrogen"], []),
+        (
+            "503,429",
+            "429",
+            ["503 gemini-4-hydrogen", "429 gemini-3.8-flash"],
+            [(12, 15)],
+        ),
+        ("401", "401", ["401 gemini-4-hydrogen"], []),
+        ("403", "403", ["403 gemini-4-hydrogen"], []),
+        ("500", "500", ["500 gemini-4-hydrogen"], []),
     ],
 )
-def test_503_retries_are_bounded_and_other_statuses_stop(
+def test_503_fallback_is_bounded_and_other_statuses_stop(
     tmp_path: Path,
     statuses: str,
     expected_status: str,
-    attempts: int,
+    expected_calls: list[str],
     delay_ranges: list[tuple[int, int]],
 ) -> None:
     result, calls, delays = _run_request(tmp_path, statuses)
     assert result.returncode == 0, result.stderr
     assert f"FINAL_STATUS={expected_status}" in result.stdout
-    assert len(calls) == attempts
+    assert calls == expected_calls
     assert len(delays) == len(delay_ranges)
     for delay, (minimum, maximum) in zip(delays, delay_ranges, strict=True):
         assert minimum <= int(delay) <= maximum
@@ -84,9 +98,10 @@ def test_transport_errors_stop_without_retry(
             True,
             2,
         ),
-        ("200", '{"candidates":[]}', False, 1),
-        ("200", "not json", False, 1),
-        ("503,503,503", '{"error":{"status":"UNAVAILABLE"}}', False, 3),
+        ("200,200", '{"candidates":[]}', False, 1),
+        ("200,200", "not json", False, 1),
+        ("503,200,200", '{"candidates":[]}', False, 2),
+        ("503,503,200", '{"error":{"status":"UNAVAILABLE"}}', False, 2),
         ("429", '{"error":{"status":"RESOURCE_EXHAUSTED"}}', False, 1),
         ("503,200", '{"error":{"status":"RESOURCE_EXHAUSTED"}}', False, 1),
         ("503,200", '{"error":{"status":"UNAUTHENTICATED"}}', False, 1),
@@ -101,6 +116,8 @@ def test_full_proposal_step_fails_closed(
     output = (tmp_path / "output").read_text(encoding="utf-8")
     assert (result.returncode == 0) is succeeds
     assert len(calls) == expected_calls
+    expected_models = ["gemini-4-hydrogen", "gemini-3.8-flash"][:expected_calls]
+    assert [call.split()[1] for call in calls] == expected_models
     if succeeds:
         assert output == "suggestion=Synthetic factory proof: proposals are reviewed.\n"
     else:
@@ -130,23 +147,27 @@ def _run_request(
     mock_commands = textwrap.dedent(
         """\
             curl() {
-              local count code output_path
+              local count code output_path url
               local -a codes
               count=$(wc -l < "$CALL_LOG")
               IFS=, read -r -a codes <<< "$MOCK_STATUSES"
               code="${codes[$count]}"
-              printf '%s\\n' "$code" >> "$CALL_LOG"
-              if [ "$code" = network ]; then
-                return 7
-              fi
               while [ "$#" -gt 0 ]; do
                 if [ "$1" = --output ]; then
                   output_path="$2"
                   shift 2
                 else
+                  if [[ "$1" == https://generativelanguage.googleapis.com/* ]]; then
+                    url="$1"
+                  fi
                   shift
                 fi
               done
+              url="${url##*/}"
+              printf '%s %s\\n' "$code" "${url%:generateContent}" >> "$CALL_LOG"
+              if [ "$code" = network ]; then
+                return 7
+              fi
               cp "$MOCK_BODY" "$output_path"
               printf '%s' "$code"
             }
