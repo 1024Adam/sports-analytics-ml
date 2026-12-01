@@ -64,7 +64,7 @@ jobs:
             -H "x-goog-api-key: $GEMINI_API_KEY" \
             -H 'Content-Type: application/json' \
             -d '{"contents":[{"parts":[{"text":"Choose exactly one of these synthetic file lines and output only that line: Synthetic factory proof: proposals are reviewed. | Synthetic factory proof: changes require review. | Synthetic factory proof: validation precedes review."}]}],"generationConfig":{"maxOutputTokens":1024}}' \
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent')"
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent')"
           printf 'HTTP status: %s\n' "$status"
           if [ "$status" != "200" ]; then
             jq -r '"API error: \(.error.status // "unknown"): \(.error.message // "no message")"' "$response"
