@@ -5,21 +5,19 @@
 succeeded in GH AW, whose PR proof remains blocked. A separately authorized, one-off
 Flash-Lite synthetic proposal succeeded through the App-backed apply job and created
 [test PR #54](https://github.com/1024Adam/sports-analytics-ml/pull/54). Automatic required
-CI passed on its `pull_request` event; actual human approval is still pending. Both
+CI passed on its `pull_request` event, and the maintainer approved the same commit. Both
 normal proofs remain disabled, and the temporary Flash-Lite workflow was disabled and
 removed without changing Flash-Lite's normal reviewer-only role.
 
 ## Evaluation outcome and outstanding verification
 
 This evaluation establishes free-eligible Gemini inference and imported skill
-comprehension, but **does not establish an end-to-end software factory**. The report
-records the following blockers rather than treating the incomplete proof as successful:
+comprehension, and separately completes the constrained synthetic chain: model response,
+validated application, App-authored PR, automatic required CI and independent human
+approval. PR #54 has an `APPROVED` review from the maintainer on the same commit that
+passed CI and remains unmerged. **This does not establish an end-to-end GH AW or
+production software factory.** Remaining limitations are:
 
-- **Human approval:** The one-off proposal-only test created PR #54 as the
-  `sports-analytics-factory` App bot, distinct from the maintainer, and automatically
-  triggered the required CI. The maintainer has repository access, but no actual human
-  approval has been submitted. Do not treat distinct identity alone as a completed
-  approval test.
 - **GH AW PR proof:** The last GH AW run failed to commit and exhausted quota; its
   identity fix has only been checked offline. The separate App-backed PR success does
   not verify GH AW's generated PR flow.
@@ -255,8 +253,8 @@ without a default-token fallback.
 The configured variable and secret names were verified present, without reading the
 secret value. Offline tests verify missing-configuration failures, credential isolation,
 repository and permission scoping, and the apply script's existing fail-closed paths.
-The later one-off Flash-Lite test below verified App authentication, bot PR authorship
-and automatic required-CI triggering; actual human approval remains pending. This token
+The later one-off Flash-Lite test below verified App authentication, bot PR authorship,
+automatic required-CI triggering and actual independent human approval. This token
 change does not change GH AW's generated workflow. Do not bypass the required check or
 present a manual CI run as evidence of automatic triggering.
 
@@ -277,8 +275,8 @@ to remove that branch only if its tip is still the exact commit the job created.
 workflow never merges or bypasses repository protection. Its strict allowlist is for
 this synthetic proof, not a general-purpose patch validation mechanism.
 
-This experiment does not demonstrate GH AW's suggestion-only support, arbitrary
-patch safety or completed independent human approval. Automatic CI triggering was
+This experiment does not demonstrate GH AW's suggestion-only support or arbitrary
+patch safety. Automatic CI triggering and independent human approval were
 verified by the one-off test below. As with the earlier experiments, the workflow
 should be disabled after an authorized run and must not automatically retry quota or
 other non-503 errors.
@@ -308,12 +306,14 @@ and passed. Ruff check, Ruff format check, Mypy and the offline coverage gate al
 passed: 774 tests, 91.24% coverage on the test PR's main-based tree. This is separate
 from the implementation branch's 804-test, 91.09% gate.
 The existing main ruleset still requires one approval and the quality-gate check; no
-protection was changed or bypassed. The maintainer's account is distinct from the App
-author and has repository access, but actual human approval is still pending.
+protection was changed or bypassed. At 17:31:58 UTC on December 1, the maintainer
+submitted an `APPROVED` review on that same commit. GitHub reports the PR's review
+decision as `APPROVED`; the approving human account is distinct from the App author.
 
 The temporary workflow was disabled after its run was registered and removed afterward.
-Both normal proofs remained disabled throughout. PR #54 is retained unmerged for human
-review. This demonstrates synthetic proposal-to-PR orchestration, not GH AW skill
+Both normal proofs remained disabled throughout. PR #54 is retained approved and
+unmerged as evidence. This demonstrates synthetic proposal-to-PR orchestration with
+independent human approval, not GH AW skill
 handling in the same run, a production software factory, model review quality or a
 change to Flash-Lite's normal reviewer-only policy.
 
@@ -390,7 +390,7 @@ disabled and removed.
 | Runtime dependencies and permissions | The GH AW v1.2.2 compiler generated the workflow lock. Actions are pinned to commit SHAs and container images to digests. Workflow permissions are empty by default; only the safe-output and conclusion jobs receive `contents:write` and `pull-requests:write`. Issue/reporting outputs are disabled, and the compiled workflow has no `issues:write` permission. | Compiled `.github/workflows/gemini-free-tier-proof.lock.yml`; validated with `gh aw compile --strict --approve --actionlint --models --validate`. |
 | GitHub Actions spend | The owner's account-wide Actions budget screenshot shows $0 and Usage blocked; a separate usage screenshot shows no billable Actions usage. The public repository uses standard runners and GH AW's generated log/artifact uploads. Budget-boundary enforcement was not exercised. | Maintainer screenshots reviewed December 1, 2026; [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). |
 | Threat detection | GH AW's Gemini engine may otherwise fall back to Copilot for threat detection. The proof disables AI threat detection to avoid that separate provider call. This removes AI analysis and is acceptable only for the tightly constrained synthetic test; it is not evidence that a production workflow can safely disable detection. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/), [threat detection](https://github.github.com/gh-aw/reference/threat-detection/). |
-| Repository protection and CI | The active `main` ruleset requires one approval and the `Lint, Type Check & Offline Tests` check. The one-off App-backed Flash-Lite test created PR #54 with a bot author distinct from the maintainer, and automatically triggered required CI on its `pull_request` event; CI passed. Actual human approval remains pending. GH AW's own PR flow remains unverified. | [Active ruleset](https://github.com/1024Adam/sports-analytics-ml/rules/28434964), [test PR](https://github.com/1024Adam/sports-analytics-ml/pull/54), [automatic CI](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46702660883). |
+| Repository protection and CI | The active `main` ruleset requires one approval and the `Lint, Type Check & Offline Tests` check. The one-off App-backed Flash-Lite test created PR #54 with a bot author distinct from the maintainer, automatically triggered required CI on its `pull_request` event, and received the maintainer's APPROVED review on the same commit; CI passed. The PR remains unmerged. GH AW's own PR flow remains unverified. | [Active ruleset](https://github.com/1024Adam/sports-analytics-ml/rules/28434964), [test PR and approval](https://github.com/1024Adam/sports-analytics-ml/pull/54), [automatic CI](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46702660883). |
 | Command-policy fix | Generated `:*` patterns did not permit `safeoutputs --help` or `git branch -a`. Explicit command prefixes fixed these denials in an offline check against the pinned CLI and the subsequent live run. Direct pushes and unapproved commands remain denied. | [Initial denial](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474), [Gemini CLI command restrictions](https://geminicli.com/docs/tools/shell/#command-restrictions). |
 | Remaining blockers | The corrected run could not commit because Git lacked a usable author identity, then failed on the daily model quota. Local bot identity setup is prepared and checked offline, but needs a future authorized workflow run once quota is available. | [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474). |
 
@@ -471,5 +471,6 @@ has a different data-use tradeoff, account-specific quotas, a deprecated Agentic
 Workflows engine, and a Copilot threat-detection fallback that this bounded proof
 disables. Hydrogen inference and imported skill comprehension succeeded in GH AW.
 The command-policy fix was verified live, but a missing commit identity and exhausted
-quota blocked PR creation and its approval/CI checks. These results do not validate
-issue #46's proposed controls.
+quota blocked GH AW PR creation and its approval/CI checks. Separately, the authorized
+Flash-Lite synthetic exception completed App-authored PR creation, automatic CI and
+independent human approval. These results do not validate issue #46's proposed controls.
