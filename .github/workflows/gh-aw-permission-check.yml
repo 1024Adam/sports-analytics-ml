@@ -8,7 +8,7 @@ on:
       - .github/workflows/gh-aw-permission-check.yml
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
           printf '%s\n' '{"items":[{"type":"create_pull_request","title":"Synthetic GH AW permission test","body":"Synthetic permission failure test; no PR should be created.","branch":"gemini-free-tier-proof"}],"errors":[]}' > /tmp/gh-aw/agent_output.json
           git switch --detach origin/main
           git branch -D gemini-free-tier-proof
-      - name: Process safe output with read-only token
+      - name: Process safe output without PR write permission
         id: process
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -70,8 +70,8 @@ jobs:
             echo "::error::Safe-output handler did not fail as expected: $OUTCOME"
             exit 1
           fi
-          if ! printf '%s\n' "$ERRORS" | grep -Ei '403|permission|not accessible|write access|push failed|could not read'; then
+          if ! printf '%s\n' "$ERRORS" | grep -Ei '403|not accessible|permission'; then
             echo "::error::Handler failed for a reason other than the expected permission denial"
             exit 1
           fi
-          echo "PASS: safe-output handler reported a permission-related failure"
+          echo "Safe-output handler reported a permission-related failure; inspect logs for the failing operation."
