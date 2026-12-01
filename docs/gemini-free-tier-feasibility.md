@@ -148,9 +148,20 @@ responses. A missing API key stops before any request or output. Mocked GitHub 4
 responses during blob creation, branch creation, and PR creation propagate as failures.
 When PR creation is denied after branch creation, cleanup removes the branch if
 permitted; a simulated cleanup denial emits a warning and leaves the branch for manual
-removal. These permission tests exercise the proposal-only scripts, not GitHub's live
+removal. These offline tests exercise the proposal-only scripts, not GitHub's live
 permission enforcement or GH AW's generated safe-output handler. Actionlint also
 passed on the workflow.
+
+A separately authorized [live GitHub Actions permission check](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46668154948)
+executed the proposal-only scripts through a temporary test wrapper, without a Gemini
+request. With an explicitly empty key, the proposal script failed before any request
+or output. With a read-only contents token, GitHub returned 403 on blob creation and
+the apply script failed. With contents write but pull-request read permissions, GitHub
+returned 403 on PR creation; the apply script deleted its synthetic branch and propagated
+the denial. The wrapper recognized these expected errors, so the test jobs passed.
+An independent branch lookup confirmed the branch was absent afterward. This does not
+test GH AW's generated handler or real-secret removal; the temporary workflow was
+disabled and removed.
 
 ## Findings
 
@@ -214,9 +225,9 @@ passed on the workflow.
   GH AW's internal Gemini CLI retries. Keep the GH AW proof disabled unless its request
   consumption can be bounded and a maintainer separately authorizes a run.
 - Hydrogen GH AW runs demonstrated visible failure on denied tool permissions and on
-  model quota exhaustion, without a PR. Missing API credentials and GitHub write
-  permissions have been tested offline for the separate proposal-only proof, not for
-  GH AW or against live GitHub permission settings. A failed cleanup may leave the
+  model quota exhaustion, without a PR. The separate proposal-only proof's missing-key
+  guard and restricted GitHub token failures were checked live as well as offline; GH AW
+  missing-key and GitHub write failures remain untested. A failed cleanup may leave the
   synthetic branch behind; review the warning and remove it manually if appropriate.
 - The proof disables AI threat analysis and is constrained to one synthetic text file.
   Do not reuse it for general code changes or treat it as a production-safe workflow.
