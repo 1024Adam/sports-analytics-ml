@@ -152,6 +152,25 @@ removal. These offline tests exercise the proposal-only scripts, not GitHub's li
 permission enforcement or GH AW's generated safe-output handler. Actionlint also
 passed on the workflow.
 
+A separate GH AW safe-output test used the same pinned handler, synthetic agent output
+and patch, and restricted Actions tokens, without invoking Gemini. With contents and
+PR read-only, [the handler failed visibly](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46669579162)
+when the signed push and Git push were denied; the latter returned HTTP 403. With
+contents write but PR read-only, [a second run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46670251875)
+pushed the synthetic branch, then failed visibly on HTTP 403 when creating the PR.
+For that error, it reported fallback-as-issue was disabled and did not create an issue.
+Unlike the proposal-only apply job, the GH AW handler left the branch behind. The
+maintainer authorized this test and cleanup; the exact commit was verified and deleted
+with a lease. Neither run created a PR. The test wrapper marked expected handler
+failures as passing; the temporary workflow was disabled and removed.
+
+Source inspection of the pinned GH AW handler also shows a separate special case for
+the repository setting error `GitHub Actions is not permitted to create or approve
+pull requests`: it attempts an issue fallback before the `fallback_as_issue` check.
+That specific error path was not tested live. Keep issue write permission disabled and
+do not treat the configuration alone as a guarantee against that fallback attempt.
+GH AW's missing-key validator was not run in this test.
+
 A separately authorized [live GitHub Actions permission check](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46668154948)
 executed the proposal-only scripts through a temporary test wrapper, without a Gemini
 request. With an explicitly empty key, the proposal script failed before any request
@@ -226,9 +245,11 @@ disabled and removed.
   consumption can be bounded and a maintainer separately authorizes a run.
 - Hydrogen GH AW runs demonstrated visible failure on denied tool permissions and on
   model quota exhaustion, without a PR. The separate proposal-only proof's missing-key
-  guard and restricted GitHub token failures were checked live as well as offline; GH AW
-  missing-key and GitHub write failures remain untested. A failed cleanup may leave the
-  synthetic branch behind; review the warning and remove it manually if appropriate.
+  guard and restricted GitHub token failures were checked live as well as offline.
+  GH AW's safe-output handler also visibly failed on restricted contents and PR tokens,
+  but its missing-key validator remains untested. GH AW left a branch after PR denial;
+  inspect and remove an unchanged synthetic branch manually when appropriate. A failed
+  proposal-only cleanup may also leave a branch behind.
 - The proof disables AI threat analysis and is constrained to one synthetic text file.
   Do not reuse it for general code changes or treat it as a production-safe workflow.
 - The checked-out workspace contains the repository's `AGENTS.md`. The prompt directs
