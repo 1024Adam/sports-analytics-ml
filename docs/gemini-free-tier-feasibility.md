@@ -5,9 +5,10 @@
 succeeded in GH AW, whose PR proof remains blocked. A separately authorized, one-off
 Flash-Lite synthetic proposal succeeded through the App-backed apply job and created
 [test PR #54](https://github.com/1024Adam/sports-analytics-ml/pull/54). Automatic required
-CI passed on its `pull_request` event, and the maintainer approved the same commit. Both
-normal proofs remain disabled, and the temporary Flash-Lite workflow was disabled and
-removed. The maintainer subsequently approved Flash-Lite as the third proposal fallback
+CI passed on its `pull_request` event, and the maintainer approved the same commit before
+closing it without merging. Only the disabled proposal-pool proof is retained; the
+blocked GH AW workflow and the temporary Flash-Lite workflow were removed.
+The maintainer subsequently approved Flash-Lite as the third proposal fallback
 and as eligible for all future worker roles; broader role routing is not implemented.
 
 ## Evaluation outcome and outstanding verification
@@ -65,11 +66,24 @@ were reviewed in-session and are not committed. The 20-request daily limit is pe
 as displayed, not a single shared pool cap. Current remaining quota and reset time
 still need checking before an authorized run.
 
-Both proofs remain disabled. A maintainer can review this as an evaluation with
-blockers; further verification is optional and requires separate authorization,
-available quota, unchanged spend controls and, for GH AW, bounded provider requests.
+The retained proposal-pool proof remains disabled. The GH AW workflow was removed
+because its PR flow remained blocked and its internal provider retries were uncontrolled.
+A maintainer can review this as an evaluation with limitations; further verification
+is optional and requires separate authorization, available quota and unchanged spend
+controls. Resuming GH AW would require a separately scoped restoration and bounded
+provider requests, not simply re-enabling a workflow.
 Review and merge the implementation PR before closing the issue; do not imply that
 closing it demonstrates the unverified GH AW or production behavior.
+
+### Archived GH AW evidence
+
+The removed GH AW [source](https://github.com/1024Adam/sports-analytics-ml/blob/c8e68e4da4c80658ca9d2ac925079eca5279ebc4/.github/workflows/gemini-free-tier-proof.md)
+and [compiled workflow](https://github.com/1024Adam/sports-analytics-ml/blob/c8e68e4da4c80658ca9d2ac925079eca5279ebc4/.github/workflows/gemini-free-tier-proof.lock.yml)
+remain available at a fixed commit, alongside the linked Actions runs and findings
+below. GH AW configuration, compilation and execution details in this report describe
+that archived experiment, not a workflow retained in the current tree. Its now-unused
+action lock and generated-file marker were also removed; the downloaded-log ignore
+rule remains to keep local historical logs out of version control.
 
 ## Synthetic worker-pool proof
 
@@ -392,21 +406,24 @@ disabled and removed.
 | Area | Finding | Verification |
 | --- | --- | --- |
 | Model and quota | The selected project's screenshot shows Free tier and per-model limits: Hydrogen and Flash each have 5 RPM, 250,000 TPM and 20 RPD; Flash-Lite has 15 RPM, 250,000 TPM and 500 RPD. Limits can change; remaining quota must be checked before use. | Maintainer screenshot reviewed December 1, 2026; [rate limits](https://aistudio.google.com/docs/rate-limits). |
-| Agentic Workflows engine | The Gemini CLI engine accepts `GEMINI_API_KEY` and exact model IDs. The engine is deprecated but remains supported; there is no published removal date. The compiled proof pins its actions and container images. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/). |
+| Agentic Workflows engine | The evaluated Gemini CLI engine accepted `GEMINI_API_KEY` and exact model IDs. At evaluation it was deprecated but supported, with no published removal date. The archived compiled proof pinned actions and container images; it is no longer retained as an executable workflow. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/), [archived workflow](https://github.com/1024Adam/sports-analytics-ml/blob/c8e68e4da4c80658ca9d2ac925079eca5279ebc4/.github/workflows/gemini-free-tier-proof.lock.yml). |
 | Repository skills | Repository skills live under `.github/skills/`, not Gemini CLI's workspace skill directories (`.gemini/skills/` or `.agents/skills/`). The proof imports `.github/skills/create-issue/SKILL.md` as prompt context. Hydrogen correctly identified the skill and its draft/confirmation rule in the workflow run. This demonstrates prompt-context availability and comprehension, not native discovery or general compliance with every skill procedure. | [Hydrogen workflow run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Gemini CLI skills](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/skills.md), [Agentic Workflows imports](https://github.github.com/gh-aw/reference/imports/). |
 | Gemini API spend and data | The screenshot shows Free tier and Set up billing, supporting the maintainer's confirmation that billing is disabled; no paid fallback is configured. This is configuration evidence, not an independent billing audit. Free-tier Gemini prompts and responses may be used by Google to improve its products, and human reviewers may process them. The GH AW workflow imports public context and asks the model not to inspect other repository files, but repository access is not technically isolated to that context. | Maintainer screenshot reviewed December 1, 2026; [billing](https://aistudio.google.com/docs/billing), [Gemini API terms](https://aistudio.google.com/docs/terms). |
-| Runtime dependencies and permissions | The GH AW v1.2.2 compiler generated the workflow lock. Actions are pinned to commit SHAs and container images to digests. Workflow permissions are empty by default; only the safe-output and conclusion jobs receive `contents:write` and `pull-requests:write`. Issue/reporting outputs are disabled, and the compiled workflow has no `issues:write` permission. | Compiled `.github/workflows/gemini-free-tier-proof.lock.yml`; validated with `gh aw compile --strict --approve --actionlint --models --validate`. |
+| Archived GH AW dependencies and permissions | The GH AW v1.2.2 compiler generated the removed workflow lock, with actions pinned to SHAs and container images to digests. Permissions were empty by default; only safe-output and conclusion jobs received `contents:write` and `pull-requests:write`. Issue/reporting outputs and `issues:write` were absent. This is historical evidence, not the retained proposal pool's permission design. | [Archived compiled workflow](https://github.com/1024Adam/sports-analytics-ml/blob/c8e68e4da4c80658ca9d2ac925079eca5279ebc4/.github/workflows/gemini-free-tier-proof.lock.yml); previously validated with `gh aw compile --strict --approve --actionlint --models --validate`. |
 | GitHub Actions spend | The owner's account-wide Actions budget screenshot shows $0 and Usage blocked; a separate usage screenshot shows no billable Actions usage. The public repository uses standard runners and GH AW's generated log/artifact uploads. Budget-boundary enforcement was not exercised. | Maintainer screenshots reviewed December 1, 2026; [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). |
 | Threat detection | GH AW's Gemini engine may otherwise fall back to Copilot for threat detection. The proof disables AI threat detection to avoid that separate provider call. This removes AI analysis and is acceptable only for the tightly constrained synthetic test; it is not evidence that a production workflow can safely disable detection. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/), [threat detection](https://github.github.com/gh-aw/reference/threat-detection/). |
 | Repository protection and CI | The active `main` ruleset requires one approval and the `Lint, Type Check & Offline Tests` check. The one-off App-backed Flash-Lite test created PR #54 with a bot author distinct from the maintainer, automatically triggered required CI on its `pull_request` event, and received the maintainer's APPROVED review on the same commit; CI passed. The PR remains unmerged. GH AW's own PR flow remains unverified. | [Active ruleset](https://github.com/1024Adam/sports-analytics-ml/rules/28434964), [test PR and approval](https://github.com/1024Adam/sports-analytics-ml/pull/54), [automatic CI](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46702660883). |
 | Command-policy fix | Generated `:*` patterns did not permit `safeoutputs --help` or `git branch -a`. Explicit command prefixes fixed these denials in an offline check against the pinned CLI and the subsequent live run. Direct pushes and unapproved commands remain denied. | [Initial denial](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474), [Gemini CLI command restrictions](https://geminicli.com/docs/tools/shell/#command-restrictions). |
-| Remaining blockers | The corrected run could not commit because Git lacked a usable author identity, then failed on the daily model quota. Local bot identity setup is prepared and checked offline, but needs a future authorized workflow run once quota is available. | [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474). |
+| Archived GH AW limitations | The corrected run could not commit because Git lacked a usable author identity, then failed on the daily model quota. The subsequent local bot identity setup was checked offline only. The GH AW files were removed rather than treating those gaps as resolved. | [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474). |
 
-## Bounded proof design and remaining verification
+## Archived GH AW proof design and remaining verification
+
+This section describes the removed GH AW experiment; see the fixed source links above.
+The retained proposal-pool workflow is described separately and does not use GH AW.
 
 - The workflow triggers only on a push to `issue-51-verify-gemini-free-tier` that changes
   `.github/workflows/gemini-free-tier-proof.md`.
-- The current workflow uses `gemini-4-hydrogen`, no GitHub tools, and the imported public
+- The archived workflow used `gemini-4-hydrogen`, no GitHub tools, and the imported public
   `create-issue` skill, repository PR template, and synthetic task text as intended prompt
   context. The prompt directs the model not to inspect other repository files; the
   checked-out workspace is nevertheless available, so that instruction is not an
@@ -428,9 +445,10 @@ disabled and removed.
 - All three authorized GH AW runs are complete. Flash failed on provider availability;
   Hydrogen inference and skill comprehension succeeded. The command-policy correction
   was demonstrated live, but the last run could not commit and then exhausted quota.
-  No issue or test PR was created, and the proof workflow is manually disabled. A later
-  provider run requires maintainer authorization and available quota; do not switch
-  model, project, credentials, or billing tier to evade the exhausted quota.
+  No GH AW issue or test PR was created. Its Actions entry remains disabled, and the
+  source and compiled workflow were removed. Resumption would require separate scope,
+  bounded provider requests, maintainer authorization and available quota; do not switch
+  model, project, credentials or billing tier to evade exhausted quota.
 
 ## Limits, failure handling, and disablement
 
@@ -449,8 +467,8 @@ disabled and removed.
   messages are not a complete provider request count. That run's GH AW summary recorded
   zero tokens, but provider-side billing/accounting was not independently verified.
   The new three-attempt pool applies only to the direct proposal-only workflow, not
-  GH AW's internal Gemini CLI retries. Keep the GH AW proof disabled unless its request
-  consumption can be bounded and a maintainer separately authorizes a run.
+  GH AW's internal Gemini CLI retries. The GH AW proof was removed; do not restore it
+  unless request consumption can be bounded and a maintainer authorizes that work.
 - Hydrogen GH AW runs demonstrated visible failure on denied tool permissions and on
   model quota exhaustion, without a PR. The separate proposal-only proof's missing-key
   guard and restricted GitHub token failures were checked live as well as offline.
@@ -458,16 +476,17 @@ disabled and removed.
   but its missing-key validator remains untested. GH AW left a branch after PR denial;
   inspect and remove an unchanged synthetic branch manually when appropriate. A failed
   proposal-only cleanup may also leave a branch behind.
-- The proof disables AI threat analysis and is constrained to one synthetic text file.
-  Do not reuse it for general code changes or treat it as a production-safe workflow.
-- The checked-out workspace contains the repository's `AGENTS.md`. The prompt directs
-  the model not to inspect other repository files, but repository access is not
-  technically isolated to the imported skill.
+- The archived GH AW proof disabled AI threat analysis; the retained direct-API proof
+  gives the model no tools or checkout. Both were constrained to one synthetic text
+  file. Do not reuse either as a general or production-safe patch workflow.
+- The archived GH AW checkout contained the repository's `AGENTS.md`. Its prompt
+  directed the model not to inspect other files, but that was not a technical isolation
+  boundary. The retained proposal job does not check out the repository.
 - Do not send sensitive, confidential, or personal information to the Free-tier API.
 - To disable the test, disable its GitHub Actions workflow, revoke the API key in AI
   Studio, and remove the `GEMINI_API_KEY` repository secret. Do not remove or alter the
   existing `COPILOT_GITHUB_TOKEN` as part of this issue.
-- The proof workflow is currently manually disabled in GitHub Actions. Re-enable it only
+- The retained proposal-pool workflow is manually disabled in GitHub Actions. Re-enable it only
   if a maintainer separately authorizes another run.
 
 ## Comparison with issue #46
