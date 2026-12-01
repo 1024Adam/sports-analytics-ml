@@ -17,23 +17,45 @@ records the following blockers rather than treating the incomplete proof as succ
   unverified. The last GH AW run failed to commit and exhausted quota; the subsequent
   identity fix has only been checked offline. The separate proposal-only runs all
   received 503 responses before application.
-- **Zero paid spend:** The maintainer reports a Free-tier project with Cloud Billing
-  disabled, and the proof has no configured paid fallback. Provider billing attachment,
-  usage and account-specific limits were not independently verified, so enforceable
-  zero-paid-spend controls across the complete proof are not established. Treat that
-  absence of independently verified control as a blocker, not evidence of paid use.
 - **Failure handling:** Quota exhaustion, provider unavailability and restricted GitHub
   permissions were observed to fail visibly in the scenarios described below. The GH AW
   missing-key validator was inspected but not executed with an empty key; the
   repository-setting-specific issue-fallback path was also not tested live. A denied
   GH AW PR request can leave a synthetic branch requiring manual cleanup.
 - **Request budget:** The proposal-only fallback is tested offline, not live, and its
-  two-request per-run limit does not enforce the maintainer-reported 20-request daily
-  quota across workflows. GH AW's internal provider retries remain uncontrolled.
+  two-request per-run limit does not track remaining per-model daily quotas across
+  workflows. GH AW's internal provider retries remain uncontrolled.
+
+### Spending-control evidence received
+
+Maintainer-supplied screenshots reviewed on December 1, 2026 address the previously
+missing configuration evidence:
+
+- Gemini AI Studio labels the selected project **Free tier** and displays **Set up
+  billing**, consistent with the maintainer's confirmation that billing is disabled.
+  No paid fallback is configured in the proof.
+- The repository owner's account-wide GitHub Actions budget is **$0**, with **Usage
+  blocked** displayed. A separate usage screenshot shows no billable Actions usage.
+  The repository is public and the proofs use standard GitHub-hosted runners.
+- The Gemini rate-limit screen shows the following limits for the selected project:
+
+  | Model | Requests/minute | Tokens/minute | Requests/day |
+  | --- | ---: | ---: | ---: |
+  | Gemini 4 Hydrogen | 5 | 250,000 | 20 |
+  | Gemini 3.8 Flash | 5 | 250,000 | 20 |
+  | Gemini 3.5 Flash Lite | 15 | 250,000 | 500 |
+
+These are screenshot-verified settings, not an independently executed billing audit or
+a test of enforcement at the budget boundary. They resolve the spending-configuration
+evidence blocker for the current constrained proof; do not infer a future guarantee
+if the account settings, repository, runners or dependencies change. The screenshots
+were reviewed in-session and are not committed. The 20-request daily limit is per model
+as displayed, not a single shared pool cap. Current remaining quota and reset time
+still need checking before an authorized run.
 
 Both proofs remain disabled. A maintainer can review this as an evaluation with
 blockers; further verification is optional and requires separate authorization,
-available quota, verified spend controls and, for GH AW, bounded provider requests.
+available quota, unchanged spend controls and, for GH AW, bounded provider requests.
 Review and merge the implementation PR before closing the issue; do not imply that
 closing it demonstrates the unverified end-to-end behavior.
 
@@ -61,8 +83,9 @@ and must pass the same output validation; application is a separate controlled j
 A future model review would not substitute for independent human approval. The existing
 synthetic allowlist is not a general-purpose patch safety mechanism.
 
-The pool's daily usage must be budgeted manually across all requests and models;
-project-specific quotas, billing controls and availability must be verified before use.
+The pool's daily usage must be budgeted manually per model across workflows and manual
+calls; remaining quotas, unchanged billing controls and availability must be checked
+before use.
 The models share a provider, so their outages may be correlated. Offline tests verify
 the selection order and failure paths, but this pool and its run-local suppression
 have not been tested with live provider failures. One Flash-Lite synthetic response
@@ -264,12 +287,12 @@ disabled and removed.
 
 | Area | Finding | Verification |
 | --- | --- | --- |
-| Model and quota | `gemini-3.8-flash` and `gemini-4-hydrogen` are stable models with free standard text-token pricing. The direct Hydrogen request succeeded with this key; project quotas are account-dependent and may change. The maintainer reports the selected project is Free tier with billing disabled; its live quota and billing attachment have not been independently checked. | [Flash model and pricing](https://aistudio.google.com/docs/models/gemini-3.8-flash), [Hydrogen model and pricing](https://aistudio.google.com/docs/models/gemini-4-hydrogen), [billing](https://aistudio.google.com/docs/billing), [rate limits](https://aistudio.google.com/docs/rate-limits). |
+| Model and quota | The selected project's screenshot shows Free tier and per-model limits: Hydrogen and Flash each have 5 RPM, 250,000 TPM and 20 RPD; Flash-Lite has 15 RPM, 250,000 TPM and 500 RPD. Limits can change; remaining quota must be checked before use. | Maintainer screenshot reviewed December 1, 2026; [rate limits](https://aistudio.google.com/docs/rate-limits). |
 | Agentic Workflows engine | The Gemini CLI engine accepts `GEMINI_API_KEY` and exact model IDs. The engine is deprecated but remains supported; there is no published removal date. The compiled proof pins its actions and container images. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/). |
 | Repository skills | Repository skills live under `.github/skills/`, not Gemini CLI's workspace skill directories (`.gemini/skills/` or `.agents/skills/`). The proof imports `.github/skills/create-issue/SKILL.md` as prompt context. Hydrogen correctly identified the skill and its draft/confirmation rule in the workflow run. This demonstrates prompt-context availability and comprehension, not native discovery or general compliance with every skill procedure. | [Hydrogen workflow run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Gemini CLI skills](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/skills.md), [Agentic Workflows imports](https://github.github.com/gh-aw/reference/imports/). |
-| Gemini API spend and data | The maintainer reconfirmed a Free-tier project with Cloud Billing disabled. Hydrogen succeeded and later hit the model's daily quota; no paid fallback is configured. CLI token statistics are not independently verified provider billing or request counts. Free-tier Gemini prompts and responses may be used by Google to improve its products, and human reviewers may process them. The GH AW workflow imports the public `create-issue` skill and PR template and asks the model not to inspect other repository files, but repository access is not technically isolated to that context. | [Billing and project tiers](https://aistudio.google.com/docs/billing), [Gemini API terms](https://aistudio.google.com/docs/terms). |
+| Gemini API spend and data | The screenshot shows Free tier and Set up billing, supporting the maintainer's confirmation that billing is disabled; no paid fallback is configured. This is configuration evidence, not an independent billing audit. Free-tier Gemini prompts and responses may be used by Google to improve its products, and human reviewers may process them. The GH AW workflow imports public context and asks the model not to inspect other repository files, but repository access is not technically isolated to that context. | Maintainer screenshot reviewed December 1, 2026; [billing](https://aistudio.google.com/docs/billing), [Gemini API terms](https://aistudio.google.com/docs/terms). |
 | Runtime dependencies and permissions | The GH AW v1.2.2 compiler generated the workflow lock. Actions are pinned to commit SHAs and container images to digests. Workflow permissions are empty by default; only the safe-output and conclusion jobs receive `contents:write` and `pull-requests:write`. Issue/reporting outputs are disabled, and the compiled workflow has no `issues:write` permission. | Compiled `.github/workflows/gemini-free-tier-proof.lock.yml`; validated with `gh aw compile --strict --approve --actionlint --models --validate`. |
-| GitHub Actions spend | Standard GitHub-hosted runner usage is free for public repositories. The workflow uses standard runners and GH AW's generated log/artifact uploads; no paid external service is configured. | [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). |
+| GitHub Actions spend | The owner's account-wide Actions budget screenshot shows $0 and Usage blocked; a separate usage screenshot shows no billable Actions usage. The public repository uses standard runners and GH AW's generated log/artifact uploads. Budget-boundary enforcement was not exercised. | Maintainer screenshots reviewed December 1, 2026; [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). |
 | Threat detection | GH AW's Gemini engine may otherwise fall back to Copilot for threat detection. The proof disables AI threat detection to avoid that separate provider call. This removes AI analysis and is acceptable only for the tightly constrained synthetic test; it is not evidence that a production workflow can safely disable detection. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/), [threat detection](https://github.github.com/gh-aw/reference/threat-detection/). |
 | Repository protection and CI | The active `main` ruleset requires one approval and the `Lint, Type Check & Offline Tests` status check. Hydrogen inference and skill comprehension succeeded, but no test PR was created, so PR author identity, independent approval eligibility, and required CI behavior remain untested. The implementation PR's quality gate passed; that does not prove an agent-created PR triggers CI. | [Active ruleset](https://github.com/1024Adam/sports-analytics-ml/rules/28434964), [GitHub workflow event behavior](https://docs.github.com/actions/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow), [Corrected Hydrogen run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474). |
 | Command-policy fix | Generated `:*` patterns did not permit `safeoutputs --help` or `git branch -a`. Explicit command prefixes fixed these denials in an offline check against the pinned CLI and the subsequent live run. Direct pushes and unapproved commands remain denied. | [Initial denial](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474), [Gemini CLI command restrictions](https://geminicli.com/docs/tools/shell/#command-restrictions). |
@@ -311,12 +334,12 @@ disabled and removed.
   Treat quota errors as a failed proof; do not switch projects, models, or billing tiers
   to evade them. Only the direct proposal-only proof switches models automatically, and
   only after an eligible HTTP 503.
-- The maintainer reports a 20-request daily cap. Account for all requests to the
-  relevant provider quota, including other workflows and manual calls, before authorizing
-  a run; reserve up to two requests for each proposal-only run. This per-run limit
-  does not enforce or track the shared daily budget. Do not start a run if its full
-  request budget is unavailable. The exact quota scope, reset time, and remaining
-  requests were not independently verified.
+- The screenshot shows separate 20-request daily limits for Hydrogen and Flash, and
+  500 for Flash-Lite. Account for requests per model across workflows and manual calls.
+  Reserve one Hydrogen and one Flash request for a proposal-only pool run; Flash-Lite
+  is not called. The two-request per-run limit does not track remaining daily quotas.
+  Do not start a run if its full request budget is unavailable. Reset time and current
+  remaining requests must be checked before use.
 - The Flash run logged nine 503 retries before failing, while the maintainer reported
   22 requests in AI Studio. `max-turns` does not cap API retries, and the numbered log
   messages are not a complete provider request count. That run's GH AW summary recorded
