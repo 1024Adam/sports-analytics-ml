@@ -18,6 +18,12 @@ tools:
   github: false
   bash:
     - printf
+    - safeoutputs
+    - git status
+    - git branch
+    - git checkout
+    - git add
+    - git commit
 
 safe-outputs:
   create-issue: false
