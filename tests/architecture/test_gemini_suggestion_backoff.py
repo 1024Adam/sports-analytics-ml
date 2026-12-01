@@ -34,9 +34,23 @@ def _request_function() -> str:
         ),
         (
             "503,503,200",
+            "200",
+            [
+                "503 gemini-4-hydrogen",
+                "503 gemini-3.8-flash",
+                "200 gemini-3.5-flash-lite",
+            ],
+            [(12, 15), (24, 30)],
+        ),
+        (
+            "503,503,503,200",
             "503",
-            ["503 gemini-4-hydrogen", "503 gemini-3.8-flash"],
-            [(12, 15)],
+            [
+                "503 gemini-4-hydrogen",
+                "503 gemini-3.8-flash",
+                "503 gemini-3.5-flash-lite",
+            ],
+            [(12, 15), (24, 30)],
         ),
         ("429", "429", ["429 gemini-4-hydrogen"], []),
         (
@@ -68,7 +82,7 @@ def test_503_fallback_is_bounded_and_other_statuses_stop(
 
 @pytest.mark.parametrize(
     ("statuses", "expected_calls", "expected_sleeps"),
-    [("network,200", 1, 0), ("503,network,200", 2, 1)],
+    [("network,200", 1, 0), ("503,network,200", 2, 1), ("503,503,network,200", 3, 2)],
 )
 def test_transport_errors_stop_without_retry(
     tmp_path: Path, statuses: str, expected_calls: int, expected_sleeps: int
@@ -98,11 +112,20 @@ def test_transport_errors_stop_without_retry(
             True,
             2,
         ),
+        (
+            "503,503,200",
+            '{"candidates":[{"finishReason":"STOP","content":{"parts":'
+            '[{"text":"Synthetic factory proof: proposals are reviewed."}]}}]}',
+            True,
+            3,
+        ),
         ("200,200", '{"candidates":[]}', False, 1),
         ("200,200", "not json", False, 1),
         ("503,200,200", '{"candidates":[]}', False, 2),
-        ("503,503,200", '{"error":{"status":"UNAVAILABLE"}}', False, 2),
+        ("503,503,200,200", '{"candidates":[]}', False, 3),
+        ("503,503,503,200", '{"error":{"status":"UNAVAILABLE"}}', False, 3),
         ("429", '{"error":{"status":"RESOURCE_EXHAUSTED"}}', False, 1),
+        ("503,429,200", '{"error":{"status":"UNAVAILABLE"}}', False, 2),
         ("503,200", '{"error":{"status":"RESOURCE_EXHAUSTED"}}', False, 1),
         ("503,200", '{"error":{"status":"UNAUTHENTICATED"}}', False, 1),
         ("503,200", '{"error":{"status":"PERMISSION_DENIED"}}', False, 1),
@@ -116,8 +139,8 @@ def test_full_proposal_step_fails_closed(
     output = (tmp_path / "output").read_text(encoding="utf-8")
     assert (result.returncode == 0) is succeeds
     assert len(calls) == expected_calls
-    expected_models = ["gemini-4-hydrogen", "gemini-3.8-flash"][:expected_calls]
-    assert [call.split()[1] for call in calls] == expected_models
+    expected_models = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert [call.split()[1] for call in calls] == expected_models[:expected_calls]
     if succeeds:
         assert output == "suggestion=Synthetic factory proof: proposals are reviewed.\n"
     else:

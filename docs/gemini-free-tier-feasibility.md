@@ -7,7 +7,8 @@ Flash-Lite synthetic proposal succeeded through the App-backed apply job and cre
 [test PR #54](https://github.com/1024Adam/sports-analytics-ml/pull/54). Automatic required
 CI passed on its `pull_request` event, and the maintainer approved the same commit. Both
 normal proofs remain disabled, and the temporary Flash-Lite workflow was disabled and
-removed without changing Flash-Lite's normal reviewer-only role.
+removed. The maintainer subsequently approved Flash-Lite as the third proposal fallback
+and as eligible for all future worker roles; broader role routing is not implemented.
 
 ## Evaluation outcome and outstanding verification
 
@@ -26,12 +27,14 @@ production software factory.** Remaining limitations are:
   missing-key validator was inspected but not executed with an empty key; the
   repository-setting-specific issue-fallback path was also not tested live. A denied
   GH AW PR request can leave a synthetic branch requiring manual cleanup.
-- **Request budget:** The proposal-only fallback's two-503 failure path is now verified
-  live, but its two-request per-run limit does not track remaining per-model daily
-  quotas across workflows. GH AW's internal provider retries remain uncontrolled.
-- **Provider availability:** The latest authorized pool run received 503 from both
-  models and stopped without a PR. Successful Hydrogen-to-Flash fallback remains
-  unverified live. The one-off Flash-Lite exception verified App authentication,
+- **Request budget:** The earlier two-model pool's two-503 failure path is verified
+  live; the expanded three-model pool is offline-tested only. Its three-request per-run
+  limit does not track remaining per-model daily quotas across workflows. GH AW's
+  internal provider retries remain uncontrolled.
+- **Provider availability:** The latest authorized normal-pool run tested Hydrogen
+  and Flash only; both returned 503. Successful fallback through the expanded
+  Hydrogen-to-Flash-to-Flash-Lite pool remains unverified live. The one-off Flash-Lite
+  exception verified App authentication,
   proposal-to-PR application, bot identity and automatic CI triggering, not successful
   availability of either normal proposal model.
 
@@ -70,29 +73,31 @@ closing it demonstrates the unverified GH AW or production behavior.
 
 ## Synthetic worker-pool proof
 
-The disabled proposal-only proof implements a synthetic-only pool with offline tests
-and a live two-503 failure-path check:
+The disabled proposal-only proof implements an offline-tested synthetic-only pool.
+An earlier two-model version also has a live two-503 failure-path check:
 
 1. `gemini-4-hydrogen` is the primary proposal worker.
 2. `gemini-3.8-flash` is tried only after a retryable HTTP 503 from Hydrogen.
-3. `gemini-3.5-flash-lite` is reserved for a possible future reviewer role, not
-   proposal, implementation, or remediation. It is not called by this proof. If both
-   proposal models return 503, the run fails; review is deferred until a real candidate
-   exists. Reviewer invocation, quality and any last-resort review policy are untested.
+3. `gemini-3.5-flash-lite` is the last proposal fallback, attempted once only after
+   eligible HTTP 503s from both preceding models. If all three return 503, the run fails.
 
-The maintainer explicitly approved a one-off synthetic proposal exception for the
-Flash-Lite PR test below. It does not add Flash-Lite to the normal proposal pool or
-authorize future proposal, implementation or remediation use.
+Following the successful one-off synthetic exception below, the maintainer removed
+Flash-Lite's reviewer-only policy restriction. It is now eligible for proposal, review,
+implementation and remediation in the future worker design. The current POC implements
+only synthetic proposal selection and a separate deterministic apply job, not reviewer,
+implementation or remediation orchestration. Broader role eligibility does not relax
+data restrictions, output validation, CI or independent human approval. Model review
+quality and non-synthetic implementation/remediation quality remain untested.
 
 The pool attempts each proposal model at most once per run, with a 12-15 second
-jittered delay before the fallback. This run-local suppression prevents retrying a
-failed model during that run; it does not persist breaker state across runs or
-implement timed recovery. The proof makes at most two API attempts, below the agreed
-three-attempt total budget. It stops visibly on quota, authentication, transport,
-other HTTP, or invalid-response failures, without switching to evade quota exhaustion
+jittered delay before Flash and a 24-30 second delay before Flash-Lite. This run-local
+suppression prevents retrying a failed model during that run; it does not persist
+breaker state across runs or implement timed recovery. The proof makes at most three
+API attempts, matching the agreed three-attempt total budget. It stops visibly on quota,
+authentication, transport, other HTTP, or invalid-response failures, without switching to evade quota exhaustion
 or using a paid fallback. No reviewer request is included in this proof.
 
-Both workers receive the same synthetic prompt, have no model or GitHub write tools,
+All three workers receive the same synthetic prompt, have no model or GitHub write tools,
 and must pass the same output validation; application is a separate controlled job.
 A future model review would not substitute for independent human approval. The existing
 synthetic allowlist is not a general-purpose patch safety mechanism.
@@ -212,8 +217,9 @@ Its proposal job has no GitHub token permissions, no repository checkout, no mod
 and sends only a synthetic prompt. It accepts exactly one complete response matching
 one of three fixed single-line suggestions.
 
-The proof now makes at most two requests per run: Hydrogen first and, on HTTP 503,
-Flash after a 12-15 second delay (12 seconds plus up to 25% jitter).
+The proof now makes at most three requests per run: Hydrogen first and, on eligible
+HTTP 503s, Flash after a 12-15 second delay, then Flash-Lite after a 24-30 second delay
+(12 and 24 seconds plus up to 25% jitter).
 Other HTTP statuses, including 429 quota errors and authentication failures, transport
 errors, and invalid HTTP 200 responses fail without another request. A 503 response
 explicitly reporting `RESOURCE_EXHAUSTED`, `UNAUTHENTICATED`, or `PERMISSION_DENIED`
@@ -283,7 +289,8 @@ other non-503 errors.
 
 ### One-off Flash-Lite synthetic proposal exception
 
-The maintainer explicitly approved one isolated Flash-Lite proposal-to-PR attempt,
+Before broadening Flash-Lite's role policy, the maintainer explicitly approved one
+isolated Flash-Lite proposal-to-PR attempt,
 with at most one request and no merge or protection bypass:
 [run 46702591044](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46702591044).
 The temporary workflow differed from the normal proof only in its name, trigger path,
@@ -313,9 +320,10 @@ decision as `APPROVED`; the approving human account is distinct from the App aut
 The temporary workflow was disabled after its run was registered and removed afterward.
 Both normal proofs remained disabled throughout. PR #54 is retained approved and
 unmerged as evidence. This demonstrates synthetic proposal-to-PR orchestration with
-independent human approval, not GH AW skill
-handling in the same run, a production software factory, model review quality or a
-change to Flash-Lite's normal reviewer-only policy.
+independent human approval, not GH AW skill handling in the same run, a production
+software factory or a quality evaluation of Flash-Lite for broader roles. The later
+decision to allow all future roles and add it as the third proposal fallback is documented above; it was not
+part of this one-off run.
 
 The [authorized run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46657419319/attempts/1)
 and one [separately authorized retry](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46657419319/attempts/2)
@@ -432,15 +440,15 @@ disabled and removed.
   only after an eligible HTTP 503.
 - The screenshot shows separate 20-request daily limits for Hydrogen and Flash, and
   500 for Flash-Lite. Account for requests per model across workflows and manual calls.
-  Reserve one Hydrogen and one Flash request for a proposal-only pool run; Flash-Lite
-  is not called. The two-request per-run limit does not track remaining daily quotas.
+  Reserve one request for each of Hydrogen, Flash and Flash-Lite for a proposal-only
+  pool run. The three-request per-run limit does not track remaining daily quotas.
   Do not start a run if its full request budget is unavailable. Reset time and current
   remaining requests must be checked before use.
 - The Flash run logged nine 503 retries before failing, while the maintainer reported
   22 requests in AI Studio. `max-turns` does not cap API retries, and the numbered log
   messages are not a complete provider request count. That run's GH AW summary recorded
   zero tokens, but provider-side billing/accounting was not independently verified.
-  The new two-attempt pool applies only to the direct proposal-only workflow, not
+  The new three-attempt pool applies only to the direct proposal-only workflow, not
   GH AW's internal Gemini CLI retries. Keep the GH AW proof disabled unless its request
   consumption can be bounded and a maintainer separately authorizes a run.
 - Hydrogen GH AW runs demonstrated visible failure on denied tool permissions and on
