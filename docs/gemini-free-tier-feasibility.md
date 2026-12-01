@@ -22,9 +22,13 @@ records the following blockers rather than treating the incomplete proof as succ
   missing-key validator was inspected but not executed with an empty key; the
   repository-setting-specific issue-fallback path was also not tested live. A denied
   GH AW PR request can leave a synthetic branch requiring manual cleanup.
-- **Request budget:** The proposal-only fallback is tested offline, not live, and its
-  two-request per-run limit does not track remaining per-model daily quotas across
-  workflows. GH AW's internal provider retries remain uncontrolled.
+- **Request budget:** The proposal-only fallback's two-503 failure path is now verified
+  live, but its two-request per-run limit does not track remaining per-model daily
+  quotas across workflows. GH AW's internal provider retries remain uncontrolled.
+- **Provider availability:** The latest authorized pool run received 503 from both
+  models and stopped without a PR. Successful fallback and proposal-to-PR application
+  remain unverified live. The apply job uses `GITHUB_TOKEN`, whose PR events normally
+  do not trigger CI; the required check must not be bypassed.
 
 ### Spending-control evidence received
 
@@ -61,7 +65,8 @@ closing it demonstrates the unverified end-to-end behavior.
 
 ## Synthetic worker-pool proof
 
-The disabled proposal-only proof implements an offline-tested, synthetic-only pool:
+The disabled proposal-only proof implements a synthetic-only pool with offline tests
+and a live two-503 failure-path check:
 
 1. `gemini-4-hydrogen` is the primary proposal worker.
 2. `gemini-3.8-flash` is tried only after a retryable HTTP 503 from Hydrogen.
@@ -87,8 +92,8 @@ The pool's daily usage must be budgeted manually per model across workflows and 
 calls; remaining quotas, unchanged billing controls and availability must be checked
 before use.
 The models share a provider, so their outages may be correlated. Offline tests verify
-the selection order and failure paths, but this pool and its run-local suppression
-have not been tested with live provider failures. One Flash-Lite synthetic response
+the selection order and failure paths. A live run verified model switching and stopping
+after two 503s, but successful fallback remains untested live. One Flash-Lite synthetic response
 does not establish that it is highly available or suitable for code review.
 
 ## Result
@@ -205,8 +210,23 @@ errors, and invalid HTTP 200 responses fail without another request. A 503 respo
 explicitly reporting `RESOURCE_EXHAUSTED`, `UNAUTHENTICATED`, or `PERMISSION_DENIED`
 also stops immediately. There is no paid fallback. The five-minute proposal-job
 timeout accommodates the request and delay budgets. The policy does not use
-`Retry-After` or coordinate across workflow runs. It has been tested offline, but not
-with a live provider request.
+`Retry-After` or coordinate across workflow runs. Offline tests cover the failure and
+success paths; the live pool run below verified the two-503 failure path only.
+
+The maintainer authorized an end-to-end attempt on December 1:
+[worker-pool run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46683555656).
+Hydrogen returned HTTP 503; the coordinator waited 14 seconds, then Flash returned
+HTTP 503 `UNAVAILABLE` for high demand. Exactly two requests were logged; Flash-Lite
+was not called. The proposal job failed visibly and the apply job was skipped.
+No synthetic branch or PR was created. The workflow was disabled again after the
+authorized run was registered, and the GH AW proof remained disabled throughout.
+This validates bounded fallback on real provider failures, not an end-to-end PR.
+
+The deterministic apply job uses `GITHUB_TOKEN`; GitHub normally suppresses subsequent
+workflow runs triggered by its PR events. If proposal generation succeeds in a later
+authorized attempt, automatic required-CI triggering is a separate expected blocker
+with the current credential. Do not bypass the required check or present a manual
+CI run as evidence of automatic triggering.
 
 A separate job independently checks the allowlist and uses GitHub's API to create a
 single fixed text file on a new branch based on `main`, then requests a non-draft test
