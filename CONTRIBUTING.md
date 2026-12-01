@@ -41,14 +41,14 @@ uv sync --dev
 ## 3. Testing & Quality Gates
 <a id="quality-gate"></a>
 
-This section is the single source of truth for the gate commands; skills and docs link here instead of repeating them. The required sports-ml check runs in `.github/workflows/ci.yml`. Before opening a PR, run the applicable local verification suite:
+This section is the single source of truth for the gate commands; skills and docs link here instead of repeating them. All pull requests are gated by `.github/workflows/ci.yml`. Before opening a PR, run the full local verification suite:
 
 ```bash
 # 1. Linting & import sorting
-uv run ruff check . --extend-exclude factory
+uv run ruff check .
 
 # 2. Code formatting check
-uv run ruff format --check . --extend-exclude factory
+uv run ruff format --check .
 
 # 3. Strict static type checking
 uv run mypy src tests
@@ -57,21 +57,10 @@ uv run mypy src tests
 uv run pytest --cov=sports_ml --cov-fail-under=90
 ```
 
-Or as one command: `uv run ruff check . --extend-exclude factory && uv run ruff format --check . --extend-exclude factory && uv run mypy src tests && uv run pytest --cov=sports_ml --cov-fail-under=90`.
-
-Factory changes have a separate, non-required `.github/workflows/factory-ci.yml` check.
-It runs on PRs and pushes to `main`, makes no provider calls, and requires `jq` and
-Node.js for the offline workflow tests. For factory changes also run:
-
-```bash
-uv run ruff check factory
-uv run ruff format --check factory
-uv run mypy factory/tests
-uv run pytest factory/tests
-```
+Or as one command: `uv run ruff check . && uv run ruff format --check . && uv run mypy src tests && uv run pytest --cov=sports_ml --cov-fail-under=90`.
 
 ### Test Suite Rules
-- **100% Offline & Deterministic**: Unit and integration tests in `tests/` and `factory/tests/` must **never** make live network calls to external APIs. Mock HTTP transports (`httpx.MockTransport`) or use local fixtures.
+- **100% Offline & Deterministic**: Unit and integration tests in `tests/` must **never** make live network calls to external APIs (NHL Web API, MoneyPuck, FPL, Understat, etc.). Mock HTTP transports (`httpx.MockTransport`) or use local fixtures.
 - **Future-Mutation Invariance**: When adding a new rolling or rating feature, add or extend an anti-leakage test verifying that mutating box-score statistics of games at $t \ge T$ produces **bit-identical** pre-game feature values at timestamp $T$.
 
 ---
