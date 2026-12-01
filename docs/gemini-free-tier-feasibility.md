@@ -112,11 +112,12 @@ patch safety, independent human approval, or CI triggering until each is separat
 verified. As with the earlier experiments, the workflow should be disabled after the
 authorized run and must not automatically retry on quota or provider errors.
 
-The [authorized run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46657419319)
-made one request and received HTTP 503 `UNAVAILABLE` for high demand. The proposal job
-failed visibly, the application job was skipped, and no test branch or PR was created.
-The workflow was manually disabled. No successful live model proposal or end-to-end
-application was demonstrated; retrying requires a separate authorized run.
+The [authorized run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46657419319/attempts/1)
+and one [separately authorized retry](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46657419319/attempts/2)
+each made one request and received HTTP 503 `UNAVAILABLE` for high demand. Both proposal
+jobs failed visibly, both application jobs were skipped, and no test branch or PR was
+created. The workflow was manually disabled. No successful live model proposal or
+end-to-end application was demonstrated; retrying requires a separate authorized run.
 
 Offline checks exercised eight response-validation cases, including incomplete,
 multi-part, unexpected, and tool-call responses. Mocked GitHub API tests verified the
