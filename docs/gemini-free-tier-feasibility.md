@@ -57,6 +57,19 @@ used no repository checkout, tools, or automatic retries; its temporary workflow
 disabled and removed after the run. This direct test did not exercise GH AW, skill
 behavior, PR creation, or CI.
 
+At the maintainer's request, a later [single-request direct API test](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46672638288)
+used `gemini-3.5-flash-lite`. Google lists it as stable and free for standard input
+and output on the Free tier; its [deprecation schedule](https://aistudio.google.com/docs/deprecations)
+currently lists no announced shutdown date. The synthetic request returned HTTP 200
+and the allowlisted line `Synthetic factory proof: proposals are reviewed.` The API
+reported 40 prompt tokens, 8 output tokens, and 48 total tokens. The test made one
+request without retries, checkout, model tools, or GitHub write permissions; its
+temporary workflow was disabled and removed. This validates inference and the response
+shape only, not GH AW, skill availability, application, PR creation, or CI.
+Google's [model documentation](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite)
+does not establish this project's actual requests-per-day limit; quota is account- and
+project-dependent, and provider billing was not independently verified.
+
 The initial Flash proof workflow compiled and passed actionlint, then ran as
 [Actions run 46560669270](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46560669270).
 GH AW validated that the `GEMINI_API_KEY` secret was present, and Gemini CLI initialized
@@ -110,9 +123,9 @@ local Git config before agent execution, without expanding the agent's Git permi
 An offline isolated-repository check verified that Git resolves both author and committer
 identities from this configuration with no author/committer environment variables.
 Compilation and actionlint passed. The identity preparation has not been tested in a live
-workflow; no further provider request was made after quota exhaustion. A later authorized
-run requires quota to be available. PR author identity, human approval eligibility, and
-CI triggering for an agent-created PR remain untested.
+GH AW workflow; subsequent direct API experiments did not exercise it. A later authorized
+GH AW run requires quota to be available. PR author identity, human approval eligibility,
+and CI triggering for an agent-created PR remain untested.
 
 The workflow imports the public `create-issue` skill as prompt context, disables GitHub
 tools and AI threat detection, and limits safe output to one synthetic text-file PR. The
