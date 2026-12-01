@@ -212,7 +212,7 @@ explicitly reporting `RESOURCE_EXHAUSTED`, `UNAUTHENTICATED`, or `PERMISSION_DEN
 also stops immediately. There is no paid fallback. The five-minute proposal-job
 timeout accommodates the request and delay budgets. The policy does not use
 `Retry-After` or coordinate across workflow runs. Offline tests cover the failure and
-success paths; the live pool run below verified the two-503 failure path only.
+success paths; the live pool runs below verified the two-503 failure path only.
 
 The maintainer authorized an end-to-end attempt on December 1:
 [worker-pool run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46683555656).
@@ -223,8 +223,8 @@ No synthetic branch or PR was created. The workflow was disabled again after the
 authorized run was registered, and the GH AW proof remained disabled throughout.
 This validates bounded fallback on real provider failures, not an end-to-end PR.
 
-The failed live attempt used `GITHUB_TOKEN` for application; GitHub normally suppresses
-subsequent workflow runs triggered by that token's PR events. The deterministic apply
+The failed live attempt was configured with `GITHUB_TOKEN` for application; GitHub
+normally suppresses subsequent workflow runs triggered by that token's PR events. The deterministic apply
 job now mints a short-lived GitHub App installation token using the pinned
 `actions/create-github-app-token` action. The token is restricted to this repository
 and requests only Contents write and Pull requests write (plus implicit Metadata read).
@@ -249,6 +249,15 @@ Actual App authentication, bot PR authorship, human approval eligibility and aut
 required-CI triggering remain unverified until a separately authorized successful run.
 This token change does not change GH AW's generated workflow. Do not bypass the required
 check or present a manual CI run as evidence of automatic triggering.
+
+After App-token integration, the maintainer authorized another
+[end-to-end attempt](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46701278526)
+on December 1 at 17:17 UTC. Hydrogen returned HTTP 503; after a 13-second delay,
+Flash also returned HTTP 503 `UNAVAILABLE` for high demand. Exactly two requests were
+logged; no Flash-Lite request was made. Apply was skipped, so no App token was minted
+and neither authentication nor PR creation nor automatic CI was exercised. Independent
+lookups found no synthetic branch or PR. Both proof workflows were confirmed disabled
+afterward. No additional provider attempts were made.
 
 A separate job independently checks the allowlist and uses GitHub's API to create a
 single fixed text file on a new branch based on `main`, then requests a non-draft test
