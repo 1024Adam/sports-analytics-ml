@@ -1,4 +1,4 @@
-name: Synthetic Gemini suggestion proof
+name: Synthetic Gemini worker-pool proof
 
 on:
   push:
