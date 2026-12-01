@@ -212,7 +212,7 @@ sports-analytics-ml/
 │   └── workflows/
 │       ├── ci.yml                   # Required sports-ml offline CI gate
 │       ├── factory-ci.yml           # Separate non-required factory offline checks
-│       ├── issue-automation.yml     # Manual, opt-in, privilege-separated issue factory
+│       ├── issue-automation.yml     # Manual, opt-in, documentation-only fixture workflow
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
 ├── factory/
 │   ├── docs/                        # Factory evaluation and operational findings
@@ -575,6 +575,12 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    Runs separately on PRs and pushes to `main`, linting and type-checking `factory/`
    and running its offline tests. It does not call Gemini or require factory credentials.
    It is not a required PR check; the sports-ml gate excludes factory tests and linting.
+   The separate manual `.github/workflows/issue-automation.yml` is limited to an
+   exact synthetic issue and one Markdown fixture, rejects issue comments, and
+   makes one Gemini request. It validates the untrusted diff in a read-only job,
+   then opens a draft PR through a scoped GitHub App token. It is not a general
+   implementation agent and must remain disabled until maintainers confirm the
+   spending controls documented in [`factory/README.md`](../factory/README.md).
 3. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
    Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources` for hockey and soccer, verifying live reachability and schema contracts without coupling PR checks to third-party uptime. Both sports are checked even if one fails; the workflow still fails for any unhealthy source. Upstream outages or access restrictions (such as an Understat maintenance page or a DailyFaceoff HTTP 403) require the provider to restore access.
 

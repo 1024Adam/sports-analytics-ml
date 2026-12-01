@@ -1,4 +1,4 @@
-"""Static fail-safe checks for the issue automation workflow."""
+"""Static fail-safe checks for the documentation fixture workflow."""
 
 from __future__ import annotations
 
@@ -7,49 +7,88 @@ from pathlib import Path
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "issue-automation.yml"
 
 
-def test_workflow_is_manual_and_serialized_per_issue() -> None:
+def _job(workflow: str, name: str, next_name: str | None) -> str:
+    section = workflow.split(f"  {name}:\n", 1)[1]
+    return section.split(f"  {next_name}:\n", 1)[0] if next_name else section
+
+
+def test_workflow_is_manual_and_serializes_issue_runs() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "workflow_dispatch:" in workflow
-    assert "issue_number:" in workflow
-    assert "maintainer_confirmation:" in workflow
+    assert "workflow_run:" not in workflow
+    assert "issues:" not in workflow.split("jobs:", 1)[0]
+    assert "pull_request:" not in workflow.split("jobs:", 1)[0]
     assert "group: factory-issue-${{ inputs.issue_number }}" in workflow
     assert "cancel-in-progress: false" in workflow
+    assert "listWorkflowRuns" in workflow
+    assert "['queued', 'in_progress']" in workflow
 
 
-def test_authorization_requires_live_opt_in_label_and_maintainer_permission() -> None:
+def test_authorization_requires_maintainer_label_confirmation_and_single_target() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "${{ vars.FACTORY_LIVE_ENABLED }}" in workflow
-    assert "maintainer_confirmation" in workflow
-    assert "factory-approved" in workflow
-    assert "['admin', 'maintain', 'write']" in workflow
-    assert "issue.data.state !== 'open'" in workflow
-    assert "Duplicate or concurrent run found" in workflow
+    authorize = _job(workflow, "authorize", "plan")
+    assert "MAINTAINER_CONFIRMATION" in authorize
+    assert "FACTORY_LIVE_ENABLED" in authorize
+    assert "permission.data.role_name" in authorize
+    assert "['admin', 'maintain']" in authorize
+    assert "factory-approved" in authorize
+    assert "Only open issues" in authorize
+    assert "context.payload.repository.fork" in authorize
+    assert "Factory fixture target" in authorize
+    assert "Factory fixture: append completion sentence" in authorize
+    assert "factory/fixtures/documentation-fixture.md" in authorize
+    assert "comments.length !== 0" in authorize
+    assert "A factory branch already exists" in authorize
+    assert "A factory pull request already exists" in authorize
+    assert "issues.listComments" in authorize
 
 
-def test_untrusted_job_has_no_provider_or_write_credentials() -> None:
+def test_provider_gets_only_bounded_issue_and_repository_document_context() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    validate = workflow.split("  validate-and-test:\n", 1)[1].split("  create-draft-pr:\n", 1)[0]
+    plan = _job(workflow, "plan", "validate-and-test")
+    assert "GEMINI_API_KEY" in plan
+    assert "persist-credentials: false" in plan
+    assert ".github/skills/implement-issue/SKILL.md" in plan
+    assert ".github/skills/update-documentation/SKILL.md" in plan
+    assert ".github/skills/create-pull-request/SKILL.md" in plan
+    assert ".github/pull_request_template.md" in plan
+    assert "python -m factory.issue_automation generate" in plan
+    assert "MAX_SOURCE_BYTES" in plan
+    assert "permissions:\n      contents: read" in plan
+    assert "FACTORY_APP_PRIVATE_KEY" not in plan
+
+
+def test_untrusted_validation_has_no_secrets_write_permissions_or_persisted_checkout_token() -> (
+    None
+):
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    validate = _job(workflow, "validate-and-test", "create-draft-pr")
+    assert "permissions:\n      contents: read" in validate
     assert "GEMINI_API_KEY" not in validate
     assert "FACTORY_APP_PRIVATE_KEY" not in validate
-    assert "permissions: {}" in validate
     assert "persist-credentials: false" in validate
+    assert "uv sync --locked --dev" in validate
+    assert "uv run ruff check ." in validate
+    assert "uv run ruff format --check ." in validate
+    assert "uv run mypy src tests" in validate
+    assert "uv run pytest --cov=sports_ml --cov-fail-under=90" in validate
+    assert "uv run mypy factory/tests" in validate
+    assert "uv run pytest factory/tests" in validate
+    assert "EXPECTED_PATCH_SHA" in validate
+    assert "EXPECTED_PLAN_SHA" in validate
 
 
-def test_provider_is_single_request_no_fallback_and_429_stops() -> None:
+def test_trusted_job_revalidates_exact_patch_and_does_not_execute_it() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    plan = workflow.split("  plan:\n", 1)[1].split("  validate-and-test:\n", 1)[0]
-    assert plan.count("generativelanguage.googleapis.com") == 1
-    assert "gemini-3.5-flash-lite" in plan
-    assert '"$status" = "429"' in plan
-    assert "no retry or model switch" in plan
-    assert "curl " in plan
-
-
-def test_pr_creation_is_separate_and_patch_is_validated_twice() -> None:
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    pr = workflow.split("  create-draft-pr:\n", 1)[1]
-    assert "Independent" in pr
-    assert "patch_sha" in pr
-    assert "git apply --check" in pr
+    pr = _job(workflow, "create-draft-pr", None)
+    assert "needs: [authorize, plan, validate-and-test]" in workflow
+    assert "permissions: {}" in pr
+    assert "EXPECTED_PATCH_SHA" in pr
+    assert "EXPECTED_PLAN_SHA" in pr
+    assert "python -m factory.issue_automation verify" in pr
+    assert "git apply --check proposal/change.diff" in pr
+    assert "pytest" not in pr
+    assert ".github/pull_request_template.md" in pr
     assert "--draft" in pr
-    assert "needs: [authorize, validate-and-test]" in workflow
+    assert "permission-contents: write" in pr
+    assert "permission-pull-requests: write" in pr

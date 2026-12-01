@@ -1,14 +1,15 @@
-name: Trusted issue implementation
+name: Trusted documentation fixture
+run-name: Issue ${{ inputs.issue_number }} implementation
 
 on:
   workflow_dispatch:
     inputs:
       issue_number:
-        description: Existing open issue opted in with factory-approved
+        description: Existing open documentation issue opted in with factory-approved
         required: true
         type: number
       maintainer_confirmation:
-        description: Enter approve to authorize a live implementation attempt
+        description: Enter approve to authorize one live provider request
         required: true
         type: string
 
@@ -23,25 +24,40 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
-      issues: read
+      actions: read
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
       approved: ${{ steps.check.outputs.approved }}
-      issue_title: ${{ steps.check.outputs.issue_title }}
-      issue_body: ${{ steps.check.outputs.issue_body }}
+      issue_scope: ${{ steps.check.outputs.issue_scope }}
+      target: ${{ steps.check.outputs.target }}
       base_sha: ${{ steps.check.outputs.base_sha }}
     steps:
-      - name: Fail closed unless the issue is explicitly opted in
+      - name: Require explicit maintainer opt-in
         id: check
         uses: actions/github-script@v7
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          MAINTAINER_CONFIRMATION: ${{ inputs.maintainer_confirmation }}
+          FACTORY_LIVE_ENABLED: ${{ vars.FACTORY_LIVE_ENABLED }}
         with:
           script: |
-            if ('${{ inputs.maintainer_confirmation }}' !== 'approve') {
+            const issueNumber = Number(process.env.ISSUE_NUMBER);
+            if (context.payload.repository.fork) {
+              core.setFailed('Factory runs are not allowed from forks');
+              return;
+            }
+            if (process.env.MAINTAINER_CONFIRMATION !== 'approve') {
               core.setFailed('Maintainer confirmation is missing');
               return;
             }
-            if ('${{ vars.FACTORY_LIVE_ENABLED }}' !== 'true') {
+            if (process.env.FACTORY_LIVE_ENABLED !== 'true') {
               core.setFailed('Live factory execution is disabled');
+              return;
+            }
+            if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+              core.setFailed('Issue number is invalid');
               return;
             }
             const permission = await github.rest.repos.getCollaboratorPermissionLevel({
@@ -49,13 +65,8 @@ jobs:
               repo: context.repo.repo,
               username: context.actor,
             });
-            if (!['admin', 'maintain', 'write'].includes(permission.data.permission)) {
-              core.setFailed('Trigger actor is not an authorized maintainer');
-              return;
-            }
-            const issueNumber = Number('${{ inputs.issue_number }}');
-            if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-              core.setFailed('Issue number is invalid');
+            if (!['admin', 'maintain'].includes(permission.data.role_name)) {
+              core.setFailed('Trigger actor must have admin or maintain permission');
               return;
             }
             const issue = await github.rest.issues.get({
@@ -71,15 +82,74 @@ jobs:
               core.setFailed('Issue is missing the factory-approved label');
               return;
             }
-            const pulls = await github.rest.pulls.list({
+            const target = 'factory/fixtures/documentation-fixture.md';
+            const expectedTitle = 'Factory fixture: append completion sentence';
+            const expectedBody = [
+              `Factory fixture target: ${target}`,
+              '',
+              'Append the exact sentence `Factory fixture implementation complete.` beneath the `Generated note` heading.',
+            ].join('\n');
+            const normalizedBody = (issue.data.body || '').replace(/\r\n/g, '\n').trim();
+            if (issue.data.title !== expectedTitle || normalizedBody !== expectedBody) {
+              core.setFailed('Issue does not match the exact approved documentation fixture');
+              return;
+            }
+            const branch = `factory/issue-${issueNumber}`;
+            const existingPulls = await github.paginate(github.rest.pulls.list, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              state: 'open',
-              head: `${context.repo.owner}:factory/issue-${issueNumber}-`,
+              state: 'all',
               per_page: 100,
             });
-            if (pulls.data.length > 0) {
-              core.setFailed('Duplicate or concurrent run found for this issue');
+            if (existingPulls.some(pull => pull.head.ref === branch)) {
+              core.setFailed('A factory pull request already exists for this issue');
+              return;
+            }
+            try {
+              await github.rest.git.getRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `heads/${branch}`,
+              });
+              core.setFailed('A factory branch already exists for this issue');
+              return;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            const runName = `Issue ${issueNumber} implementation`;
+            for (const status of ['queued', 'in_progress']) {
+              const runs = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: 'issue-automation.yml',
+                event: 'workflow_dispatch',
+                status,
+                per_page: 100,
+              });
+              if (runs.data.workflow_runs.some(run =>
+                String(run.id) !== String(context.runId) && run.display_title === runName
+              )) {
+                core.setFailed('A duplicate or concurrent factory run exists for this issue');
+                return;
+              }
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              per_page: 100,
+            });
+            if (comments.length !== 0) {
+              core.setFailed('The documentation fixture must not have comments');
+              return;
+            }
+            const issueScope = JSON.stringify({
+              title: issue.data.title,
+              body: expectedBody,
+              comments: [],
+            });
+            if (Buffer.byteLength(issueScope, 'utf8') > 100000) {
+              core.setFailed('Issue and comment context exceeds the configured limit');
               return;
             }
             const base = await github.rest.repos.getBranch({
@@ -88,8 +158,8 @@ jobs:
               branch: 'main',
             });
             core.setOutput('approved', 'true');
-            core.setOutput('issue_title', issue.data.title);
-            core.setOutput('issue_body', issue.data.body || '');
+            core.setOutput('issue_scope', issueScope);
+            core.setOutput('target', target);
             core.setOutput('base_sha', base.data.commit.sha);
 
   plan:
@@ -97,63 +167,95 @@ jobs:
     if: needs.authorize.outputs.approved == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
+    outputs:
+      patch_sha: ${{ steps.proposal.outputs.patch_sha }}
+      plan_sha: ${{ steps.proposal.outputs.plan_sha }}
     steps:
-      - name: Request one bounded implementation proposal
+      - name: Checkout approved base without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.authorize.outputs.base_sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Prepare bounded repository context
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          ISSUE_SCOPE: ${{ needs.authorize.outputs.issue_scope }}
+          TARGET: ${{ needs.authorize.outputs.target }}
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          from factory.issue_automation import MAX_SOURCE_BYTES, validate_fixture_target
+
+          target = validate_fixture_target(os.environ["TARGET"])
+          root = Path.cwd().resolve()
+          document = (root / target).resolve()
+          if root not in document.parents or not document.is_file():
+              raise SystemExit("Authorized fixture target is not an existing repository file")
+          source = document.read_text(encoding="utf-8")
+          if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
+              raise SystemExit("Target document exceeds the configured context limit")
+          proposal_input = {
+              "issue": json.loads(os.environ["ISSUE_SCOPE"]),
+              "issue_number": int(os.environ["ISSUE_NUMBER"]),
+              "target": target,
+              "source": source,
+              "base_sha": os.environ["BASE_SHA"],
+              "implementation_guidance": Path(
+                  ".github/skills/implement-issue/SKILL.md"
+              ).read_text(encoding="utf-8"),
+              "documentation_guidance": Path(
+                  ".github/skills/update-documentation/SKILL.md"
+              ).read_text(encoding="utf-8"),
+              "pull_request_guidance": Path(
+                  ".github/skills/create-pull-request/SKILL.md"
+              ).read_text(encoding="utf-8"),
+              "pull_request_template": Path(
+                  ".github/pull_request_template.md"
+              ).read_text(encoding="utf-8"),
+          }
+          Path(os.environ["RUNNER_TEMP"], "factory-input.json").write_text(
+              json.dumps(proposal_input), encoding="utf-8"
+          )
+          PY
+      - name: Request one bounded documentation proposal
+        id: proposal
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          ISSUE_TITLE: ${{ needs.authorize.outputs.issue_title }}
-          ISSUE_BODY: ${{ needs.authorize.outputs.issue_body }}
-          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
-        shell: bash
         run: |
           set -euo pipefail
-          test -n "$GEMINI_API_KEY" || { echo "::error::GEMINI_API_KEY is missing"; exit 1; }
-          test -n "$BASE_SHA" || { echo "::error::Base revision is missing"; exit 1; }
-          mkdir -p proposal
-          response="$(mktemp)"
-          trap 'rm -f "$response"' EXIT
-
-          status="$(
-            curl --silent --show-error --connect-timeout 10 --max-time 60 \
-              --max-filesize 1048576 --output "$response" --write-out '%{http_code}' \
-              -H "x-goog-api-key: $GEMINI_API_KEY" \
-              -H 'Content-Type: application/json' \
-              -d "{\"contents\":[{\"parts\":[{\"text\":\"You are implementing GitHub issue ${{ inputs.issue_number }}. Return only a unified diff. Title: $ISSUE_TITLE\\nScope: $ISSUE_BODY\"}]}],\"generationConfig\":{\"maxOutputTokens\":8192}}" \
-              "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
-          )"
-          if [ "$status" = "429" ]; then
-            echo "::error::HTTP 429: rate limit or quota stop; no retry or model switch"
-            exit 1
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is missing"; exit 1
           fi
-          if [ "$status" != "200" ]; then
-            echo "::error::Provider unavailable or rejected; HTTP $status; no retry"
-            exit 1
-          fi
-          if ! jq -e '.candidates | length == 1 and .[0].finishReason == "STOP"' "$response" >/dev/null; then
-            echo "::error::Provider proposal is incomplete or ambiguous"
-            exit 1
-          fi
-          jq -r '.candidates[0].content.parts[] | select(.thought != true) | .text' "$response" > proposal/change.diff
-          jq -n --arg base "$BASE_SHA" \
-                --arg patch "$(sha256sum proposal/change.diff | cut -d' ' -f1)" \
-                --argjson issue "${{ inputs.issue_number }}" \
-                --arg plan "Implement issue ${{ inputs.issue_number }} using the generated patch." \
-                '{base_sha:$base,patch_sha:$patch,issue_number:$issue,plan:$plan}' \
-                > proposal/manifest.json
+          hashes="$(python -m factory.issue_automation generate \
+            "$RUNNER_TEMP/factory-input.json" proposal)"
+          printf '%s\n' "$hashes" >> "$GITHUB_OUTPUT"
       - name: Upload untrusted proposal artifact
         uses: actions/upload-artifact@v4
         with:
           name: issue-${{ inputs.issue_number }}-proposal
-          path: proposal/
+          path: |
+            proposal/change.diff
+            proposal/manifest.json
+            proposal/plan.md
           if-no-files-found: error
           retention-days: 1
 
   validate-and-test:
     needs: [authorize, plan]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions: {}
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Checkout base without persisted credentials
         uses: actions/checkout@v4
@@ -165,55 +267,61 @@ jobs:
         with:
           name: issue-${{ inputs.issue_number }}-proposal
           path: proposal
-      - name: Validate patch and base revision
-        shell: bash
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v4
+      - name: Install locked development dependencies
+        run: uv sync --locked --dev
+      - name: Independently validate proposal and apply documentation patch
+        env:
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          TARGET: ${{ needs.authorize.outputs.target }}
+          EXPECTED_PATCH_SHA: ${{ needs.plan.outputs.patch_sha }}
+          EXPECTED_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
         run: |
           set -euo pipefail
-          test "$(jq -r .base_sha proposal/manifest.json)" = "$(git rev-parse HEAD)"
-          test "$(jq -r .patch_sha proposal/manifest.json)" = "$(sha256sum proposal/change.diff | cut -d' ' -f1)"
-          test "$(jq -r .issue_number proposal/manifest.json)" = "${{ inputs.issue_number }}"
-          grep -q '^diff --git ' proposal/change.diff
-          if grep -q '^GIT binary patch$' proposal/change.diff; then
-            echo "::error::Binary patches are prohibited"; exit 1
-          fi
+          python -m factory.issue_automation verify \
+            proposal/manifest.json proposal/change.diff proposal/plan.md \
+            --base-sha "$BASE_SHA" \
+            --issue-number "$ISSUE_NUMBER" \
+            --target "$TARGET" \
+            --expected-patch-sha "$EXPECTED_PATCH_SHA" \
+            --expected-plan-sha "$EXPECTED_PLAN_SHA"
           git apply --check proposal/change.diff
           git apply proposal/change.diff
-          if git diff --name-only | grep -E '(^|/)data/|(^|/)artifacts/|(^|/)\.env($|.)'; then
-            echo "::error::Patch touches prohibited data, artifacts, or secrets"; exit 1
+          mapfile -t changed_files < <(git diff --name-only)
+          if [ "${#changed_files[@]}" -ne 1 ] || [ "${changed_files[0]}" != "$TARGET" ]; then
+            echo "::error::Proposal changed files outside the approved documentation target"
+            exit 1
           fi
-      - name: Run full quality gate
-        shell: bash
+      - name: Run repository quality gate
         run: |
           set -euo pipefail
-          uv run ruff check . --extend-exclude factory
-          uv run ruff format --check . --extend-exclude factory
+          uv run ruff check .
+          uv run ruff format --check .
           uv run mypy src tests
           uv run pytest --cov=sports_ml --cov-fail-under=90
+          uv run mypy factory/tests
+          uv run pytest factory/tests
 
   create-draft-pr:
-    needs: [authorize, validate-and-test]
+    needs: [authorize, plan, validate-and-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Download validated proposal
-        uses: actions/download-artifact@v4
-        with:
-          name: issue-${{ inputs.issue_number }}-proposal
-          path: proposal
-      - name: Checkout validated base
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: ${{ needs.authorize.outputs.base_sha }}
-      - name: Independently validate artifact integrity
-        shell: bash
+      - name: Validate App configuration
+        env:
+          FACTORY_APP_ID: ${{ vars.FACTORY_APP_ID }}
+          FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          test "$(jq -r .base_sha proposal/manifest.json)" = "$(git rev-parse HEAD)"
-          test "$(jq -r .patch_sha proposal/manifest.json)" = "$(sha256sum proposal/change.diff | cut -d' ' -f1)"
-          test "$(jq -r .issue_number proposal/manifest.json)" = "${{ inputs.issue_number }}"
-          git apply --check proposal/change.diff
+          if [ -z "$FACTORY_APP_ID" ]; then
+            echo "::error::FACTORY_APP_ID is missing"; exit 1
+          fi
+          if [ -z "$FACTORY_APP_PRIVATE_KEY" ]; then
+            echo "::error::FACTORY_APP_PRIVATE_KEY is missing"; exit 1
+          fi
       - name: Create least-privileged factory App token
         id: app-token
         uses: actions/create-github-app-token@v2
@@ -224,40 +332,80 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
-      - name: Apply validated patch and open draft PR
+      - name: Checkout approved base using scoped App token
+        uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true
+          ref: ${{ needs.authorize.outputs.base_sha }}
+      - name: Download proposal and revalidate trusted hashes
+        uses: actions/download-artifact@v4
+        with:
+          name: issue-${{ inputs.issue_number }}-proposal
+          path: proposal
+      - name: Verify the exact tested patch and apply without executing it
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        shell: bash
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          TARGET: ${{ needs.authorize.outputs.target }}
+          EXPECTED_PATCH_SHA: ${{ needs.plan.outputs.patch_sha }}
+          EXPECTED_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
         run: |
           set -euo pipefail
+          python -m factory.issue_automation verify \
+            proposal/manifest.json proposal/change.diff proposal/plan.md \
+            --base-sha "$BASE_SHA" \
+            --issue-number "$ISSUE_NUMBER" \
+            --target "$TARGET" \
+            --expected-patch-sha "$EXPECTED_PATCH_SHA" \
+            --expected-plan-sha "$EXPECTED_PLAN_SHA"
+          git apply --check proposal/change.diff
           git apply proposal/change.diff
+          mapfile -t changed_files < <(git diff --name-only)
+          if [ "${#changed_files[@]}" -ne 1 ] || [ "${changed_files[0]}" != "$TARGET" ]; then
+            echo "::error::Proposal changed files outside the approved documentation target"
+            exit 1
+          fi
+      - name: Render pull request body from repository template
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          TARGET: ${{ needs.authorize.outputs.target }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from factory.issue_automation import render_pr_body
+
+          body = render_pr_body(
+              Path(".github/pull_request_template.md"),
+              int(os.environ["ISSUE_NUMBER"]),
+              os.environ["TARGET"],
+              Path("proposal/plan.md").read_text(encoding="utf-8"),
+          )
+          Path("proposal/pr-body.md").write_text(body, encoding="utf-8")
+          PY
+      - name: Commit only the approved documentation file
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          TARGET: ${{ needs.authorize.outputs.target }}
+        run: |
+          set -euo pipefail
           git config user.name "Factory Bot"
           git config user.email "factory-bot@users.noreply.github.com"
-          git add -A
+          git add -- "$TARGET"
           git diff --cached --quiet && { echo "::error::Patch is empty"; exit 1; }
-          git commit -m "Implement issue ${{ inputs.issue_number }}
-
-          Closes #${{ inputs.issue_number }}
-
-          Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
-          branch="factory/issue-${{ inputs.issue_number }}-$(git rev-parse --short HEAD)"
-          git push origin "HEAD:refs/heads/$branch"
-          gh pr create --draft --base main --head "$branch" \
-            --title "Implement issue ${{ inputs.issue_number }}" \
-            --body "## Summary
-
-          Implements #${{ inputs.issue_number }} with an audited, bounded factory proposal.
-
-          ## Changes
-          See the committed patch.
-
-          ## Verification
-          - Full repository quality gate passed in the isolated validate-and-test job.
-
-          ## Checklist
-          - [x] Patch and base revision validated before PR creation
-          - [x] Proposed code executed only in a no-write-token validation job
-          - [x] No merge performed
-          - [x] Human review required
-
-          Closes #${{ inputs.issue_number }}"
+          git commit -m "Implement documentation fixture for issue #$ISSUE_NUMBER" \
+            -m "Closes #$ISSUE_NUMBER" \
+            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          git push origin "HEAD:refs/heads/factory/issue-$ISSUE_NUMBER"
+      - name: Open linked draft pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: |
+          set -euo pipefail
+          gh pr create --draft --base main \
+            --head "factory/issue-$ISSUE_NUMBER" \
+            --title "Implement documentation fixture for issue #$ISSUE_NUMBER" \
+            --body-file proposal/pr-body.md
