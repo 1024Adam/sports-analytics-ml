@@ -105,15 +105,33 @@ jobs:
     needs: propose
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    permissions:
-      contents: write
-      pull-requests: write
+    permissions: {}
     steps:
+      - name: Validate factory App configuration
+        env:
+          FACTORY_APP_ID: ${{ vars.FACTORY_APP_ID }}
+          FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$FACTORY_APP_ID" || { echo "::error::FACTORY_APP_ID is missing"; exit 1; }
+          test -n "$FACTORY_APP_PRIVATE_KEY" || { echo "::error::FACTORY_APP_PRIVATE_KEY is missing"; exit 1; }
+      - name: Create repository-scoped factory App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
       - name: Apply validated suggestion and open test PR
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           SUGGESTION: ${{ needs.propose.outputs.suggestion }}
         with:
+          github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const suggestion = process.env.SUGGESTION;
             const allowed = [

@@ -27,8 +27,9 @@ records the following blockers rather than treating the incomplete proof as succ
   quotas across workflows. GH AW's internal provider retries remain uncontrolled.
 - **Provider availability:** The latest authorized pool run received 503 from both
   models and stopped without a PR. Successful fallback and proposal-to-PR application
-  remain unverified live. The apply job uses `GITHUB_TOKEN`, whose PR events normally
-  do not trigger CI; the required check must not be bypassed.
+  remain unverified live. The apply job now uses a repository-scoped GitHub App token
+  to allow normal PR CI triggering, but App authentication, PR identity and automatic
+  CI triggering have not yet been verified live; the required check must not be bypassed.
 
 ### Spending-control evidence received
 
@@ -222,15 +223,36 @@ No synthetic branch or PR was created. The workflow was disabled again after the
 authorized run was registered, and the GH AW proof remained disabled throughout.
 This validates bounded fallback on real provider failures, not an end-to-end PR.
 
-The deterministic apply job uses `GITHUB_TOKEN`; GitHub normally suppresses subsequent
-workflow runs triggered by its PR events. If proposal generation succeeds in a later
-authorized attempt, automatic required-CI triggering is a separate expected blocker
-with the current credential. Do not bypass the required check or present a manual
-CI run as evidence of automatic triggering.
+The failed live attempt used `GITHUB_TOKEN` for application; GitHub normally suppresses
+subsequent workflow runs triggered by that token's PR events. The deterministic apply
+job now mints a short-lived GitHub App installation token using the pinned
+`actions/create-github-app-token` action. The token is restricted to this repository
+and requests only Contents write and Pull requests write (plus implicit Metadata read).
+The job's default `GITHUB_TOKEN` has no permissions, and there is no fallback to it.
+The action revokes the installation token at job completion by default; installation
+tokens also expire after one hour. No token, private key or App configuration is passed
+to the proposal job or Gemini.
+
+Configure a dedicated GitHub App installed only on this repository with Contents and
+Pull requests read/write permissions, no administration permission and no ruleset bypass.
+Under repository Settings > Secrets and variables > Actions, set repository variable
+`FACTORY_APP_ID` to the App ID (not the Client ID) and repository secret
+`FACTORY_APP_PRIVATE_KEY` to the complete PEM private key. No GitHub Environment is
+required. The apply job reports missing configuration before attempting token creation;
+invalid credentials or insufficient installation permissions must fail the action
+without a default-token fallback.
+
+The configured variable and secret names were verified present, without reading the
+secret value. Offline tests verify missing-configuration failures, credential isolation,
+repository and permission scoping, and the apply script's existing fail-closed paths.
+Actual App authentication, bot PR authorship, human approval eligibility and automatic
+required-CI triggering remain unverified until a separately authorized successful run.
+This token change does not change GH AW's generated workflow. Do not bypass the required
+check or present a manual CI run as evidence of automatic triggering.
 
 A separate job independently checks the allowlist and uses GitHub's API to create a
 single fixed text file on a new branch based on `main`, then requests a non-draft test
-PR. It refuses to overwrite an existing branch or file and grants write permissions
+PR. It refuses to overwrite an existing branch or file and grants the App token
 only to this application job. If PR creation fails after branch creation, it attempts
 to remove that branch only if its tip is still the exact commit the job created. The
 workflow never merges or bypasses repository protection. Its strict allowlist is for

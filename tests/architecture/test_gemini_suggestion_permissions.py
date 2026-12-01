@@ -17,6 +17,60 @@ WORKFLOW = (
 )
 
 
+@pytest.mark.parametrize(
+    ("app_id", "private_key", "missing"),
+    [
+        ("", "synthetic-private-key", "FACTORY_APP_ID"),
+        ("123", "", "FACTORY_APP_PRIVATE_KEY"),
+        ("123", "synthetic-private-key", None),
+    ],
+)
+def test_app_configuration_fails_closed(app_id: str, private_key: str, missing: str | None) -> None:
+    apply = WORKFLOW.read_text(encoding="utf-8").split("\n  apply:\n", 1)[1]
+    script = apply.split("        run: |\n", 1)[1].split("      - name:", 1)[0]
+    result = subprocess.run(
+        ["bash", "-c", textwrap.dedent(script)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env={
+            **os.environ,
+            "FACTORY_APP_ID": app_id,
+            "FACTORY_APP_PRIVATE_KEY": private_key,
+        },
+    )
+    assert (result.returncode == 0) is (missing is None)
+    if missing:
+        assert f"::error::{missing} is missing" in result.stdout
+    assert "synthetic-private-key" not in result.stdout + result.stderr
+
+
+def test_app_token_is_scoped_to_apply_without_default_token_fallback() -> None:
+    proposal, apply = WORKFLOW.read_text(encoding="utf-8").split("\n  apply:\n", 1)
+    assert "FACTORY_APP" not in proposal
+    assert "app-token" not in proposal
+    assert "    permissions: {}\n" in apply
+    assert "    needs: propose\n" in apply
+    token_step = apply.split("        id: app-token\n", 1)[1].split("      - name:", 1)[0]
+    inputs = dict(
+        line.strip().split(": ", 1)
+        for line in token_step.split("        with:\n", 1)[1].splitlines()
+        if line.strip()
+    )
+    assert inputs == {
+        "app-id": "${{ vars.FACTORY_APP_ID }}",
+        "private-key": "${{ secrets.FACTORY_APP_PRIVATE_KEY }}",
+        "owner": "${{ github.repository_owner }}",
+        "repositories": "${{ github.event.repository.name }}",
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+    }
+    apply_action = apply.split("      - name: Apply validated suggestion", 1)[1]
+    assert "          github-token: ${{ steps.app-token.outputs.token }}\n" in apply_action
+    assert "github.token" not in apply_action
+    assert "GITHUB_TOKEN" not in apply_action
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="github-script requires Node.js")
 @pytest.mark.parametrize(
     ("failure", "expected_calls", "expected_warnings"),
