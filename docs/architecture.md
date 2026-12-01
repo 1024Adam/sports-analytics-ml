@@ -210,8 +210,12 @@ sports-analytics-ml/
 │   │   └── update-documentation/
 │   │       └── SKILL.md             # Review and synchronize directly affected documentation
 │   └── workflows/
-│       ├── ci.yml                   # Fast offline CI gate (ruff, mypy, pytest)
+│       ├── ci.yml                   # Required sports-ml offline CI gate
+│       ├── factory-ci.yml           # Separate non-required factory offline checks
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
+├── factory/
+│   ├── docs/                        # Factory evaluation and operational findings
+│   └── tests/                       # Offline tests for factory workflows
 ├── docs/
 │   ├── architecture.md              # This system architecture blueprint
 │   ├── hockey-data-and-features.md  # NHL schemas, data sources & feature specs
@@ -532,7 +536,8 @@ full_pred = predictor.predict_matchup(
 ### 8.1 Coding Standards, Linting & Type Checking
 All code quality rules are configured centrally in `pyproject.toml` and enforced locally and in CI:
 1. **`ruff` (Linting + Formatting)**:
-   * Enforces `ruff check .` and `ruff format --check .`.
+   * The sports-ml gate checks the repository excluding `factory/`; Factory CI checks
+     `factory/` separately. Gate commands are in [CONTRIBUTING.md](../CONTRIBUTING.md#quality-gate).
    * Enabled rule sets: `E` / `F` (pycodestyle & Pyflakes), `I` (import sorting), `B` (flake8-bugbear), `UP` (pyupgrade for Python 3.11+ syntax), `SIM` (code simplification), and `NPY` (NumPy/array best practices).
 2. **`mypy` (Static Type Checking)**:
    * Enforces explicit type annotations on all public functions, methods, and `SportAdapter` protocol implementations across `src/sports_ml/` and `tests/`.
@@ -554,18 +559,22 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
 4. **Ingestion Parser & Fallback Tests (`test_ingestion.py`)**:
    * Validates NHL API JSON and MoneyPuck CSV reconciliation, historical team tricode normalization (`ARI` $\rightarrow$ `UTA`, `S.J` $\rightarrow$ `SJS`), and graceful fallback when MoneyPuck data lags behind NHL API boxscores.
 
-### 8.3 GitHub Actions Continuous Integration (`.github/workflows/ci.yml` & `data-sources-health.yml`)
+### 8.3 GitHub Actions Continuous Integration
 1. **PR & Push Quality Gate (`.github/workflows/ci.yml`)**:
    A fast, least-privilege CI workflow runs on every `push` and `pull_request` to `main`:
    * **Permissions**: `contents: read` (least privilege).
    * **Environment**: Ubuntu runner, Python 3.11+ with `uv` / lockfile (`uv.lock`) dependency caching.
    * **Verification Steps (< 60 seconds, 100% offline)**:
      1. **Git Hygiene / Large-File Check**: Fails if any files under `data/`, `artifacts/`, or binary `.parquet`/`.pkl` files are tracked in git.
-     2. `ruff check .` (linting)
-     3. `ruff format --check .` (formatting check)
+     2. `ruff check . --extend-exclude factory` (linting)
+     3. `ruff format --check . --extend-exclude factory` (formatting check)
      4. `mypy src tests` (static type checking)
      5. `pytest --cov=sports_ml --cov-fail-under=<floor>` (unit, schema, anti-leakage, golden and architecture test suite; the coverage floor is ratcheted in `ci.yml`)
-2. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
+2. **Factory Offline Checks (`.github/workflows/factory-ci.yml`)**:
+   Runs separately on PRs and pushes to `main`, linting and type-checking `factory/`
+   and running its offline tests. It does not call Gemini or require factory credentials.
+   It is not a required PR check; the sports-ml gate excludes factory tests and linting.
+3. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
    Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources` for hockey and soccer, verifying live reachability and schema contracts without coupling PR checks to third-party uptime. Both sports are checked even if one fails; the workflow still fails for any unhealthy source. Upstream outages or access restrictions (such as an Understat maintenance page or a DailyFaceoff HTTP 403) require the provider to restore access.
 
 ---

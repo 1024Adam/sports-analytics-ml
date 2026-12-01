@@ -1,0 +1,48 @@
+name: Factory CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  factory-checks:
+    name: Factory Offline Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Install dependencies from lockfile
+        run: uv sync --locked --dev
+
+      - name: Verify offline test prerequisites
+        run: |
+          command -v jq
+          command -v node
+
+      - name: Run Ruff linter
+        run: uv run ruff check factory
+
+      - name: Run Ruff format check
+        run: uv run ruff format --check factory
+
+      - name: Run Mypy static type checker
+        run: uv run mypy factory/tests
+
+      - name: Run factory offline tests
+        run: uv run pytest factory/tests

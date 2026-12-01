@@ -40,10 +40,10 @@ jobs:
         run: uv sync --locked --dev
 
       - name: Run Ruff linter
-        run: uv run ruff check .
+        run: uv run ruff check . --extend-exclude factory
 
       - name: Run Ruff format check
-        run: uv run ruff format --check .
+        run: uv run ruff format --check . --extend-exclude factory
 
       - name: Run Mypy static type checker
         run: uv run mypy src tests
