@@ -31,6 +31,7 @@ Every sport plugin executes a unified **Two-Stage Prediction Pipeline** built on
 - [MLB & NPB Baseball Data Contracts & Feature Specification](./docs/baseball-data-and-features.md)
 - [NFL Football Data Contracts & Feature Specification](./docs/football-data-and-features.md)
 - [Operations Guide (ingest, train, predict, evaluate)](./docs/operations.md)
+- [Gemini Free-Tier Agentic Workflows Feasibility](./docs/gemini-free-tier-feasibility.md)
 - [Contributing & Anti-Leakage Guidelines](./CONTRIBUTING.md)
 - [Security Policy](./SECURITY.md)
 - [MIT License](./LICENSE)
