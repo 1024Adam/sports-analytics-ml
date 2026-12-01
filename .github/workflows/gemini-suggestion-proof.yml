@@ -1,4 +1,4 @@
-name: Synthetic Gemini worker-pool proof
+name: Synthetic Gemini App-backed worker-pool proof
 
 on:
   push:
