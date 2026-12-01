@@ -6,6 +6,37 @@ succeeded. The command-policy blocker was fixed and verified live, but the next 
 encountered a missing Git commit identity and exhausted the model's daily quota. No test
 PR was created. Local bot identity setup is prepared; the workflow remains disabled.
 
+## Evaluation outcome and outstanding verification
+
+This evaluation establishes free-eligible Gemini inference and imported skill
+comprehension, but **does not establish an end-to-end software factory**. The report
+records the following blockers rather than treating the incomplete proof as successful:
+
+- **Test PR and protection:** No workflow-created test PR was produced. Its author
+  identity, independent human approval eligibility, and required CI triggering remain
+  unverified. The last GH AW run failed to commit and exhausted quota; the subsequent
+  identity fix has only been checked offline. The separate proposal-only runs all
+  received 503 responses before application.
+- **Zero paid spend:** The maintainer reports a Free-tier project with Cloud Billing
+  disabled, and the proof has no configured paid fallback. Provider billing attachment,
+  usage and account-specific limits were not independently verified, so enforceable
+  zero-paid-spend controls across the complete proof are not established. Treat that
+  absence of independently verified control as a blocker, not evidence of paid use.
+- **Failure handling:** Quota exhaustion, provider unavailability and restricted GitHub
+  permissions were observed to fail visibly in the scenarios described below. The GH AW
+  missing-key validator was inspected but not executed with an empty key; the
+  repository-setting-specific issue-fallback path was also not tested live. A denied
+  GH AW PR request can leave a synthetic branch requiring manual cleanup.
+- **Request budget:** The proposal-only backoff is tested offline, not live, and its
+  three-request per-run cap does not enforce the maintainer-reported 20-request daily
+  quota across workflows. GH AW's internal provider retries remain uncontrolled.
+
+Both proofs remain disabled. A maintainer can review this as an evaluation with
+blockers; further verification is optional and requires separate authorization,
+available quota, verified spend controls and, for GH AW, bounded provider requests.
+Review and merge the implementation PR before closing the issue; do not imply that
+closing it demonstrates the unverified end-to-end behavior.
+
 ## Result
 
 Google documents `gemini-3.8-flash` as a stable Gemini API model with free-of-charge
@@ -169,7 +200,10 @@ the repository setting error `GitHub Actions is not permitted to create or appro
 pull requests`: it attempts an issue fallback before the `fallback_as_issue` check.
 That specific error path was not tested live. Keep issue write permission disabled and
 do not treat the configuration alone as a guarantee against that fallback attempt.
-GH AW's missing-key validator was not run in this test.
+The [pinned missing-key validator](https://github.com/github/gh-aw-actions/blob/53d0749e19424a918acd82b4d140264ce48f2f14/setup/sh/validate_multi_secret.sh)
+was inspected separately: it reports an error, sets a failed verification output and
+exits nonzero when the key is empty. The compiled workflow places it in activation
+before the agent job. This is source inspection only, not a missing-key execution test.
 
 A separately authorized [live GitHub Actions permission check](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46668154948)
 executed the proposal-only scripts through a temporary test wrapper, without a Gemini
@@ -211,8 +245,10 @@ disabled and removed.
   hard cap on provider request count.
 - A pre-agent step sets the bot commit identity in the local checkout's Git config.
   The agent does not receive additional `git config` or push permissions.
-- Issue creation, failure/report issues, threat detection, and merge are disabled. The
-  only safe output is at most one non-draft PR to `main`, from the fixed
+- Issue creation, failure/report issues, threat detection, and merge are disabled by
+  configuration; the special issue-fallback attempt described above is an exception to
+  that configuration guard. Issue write permission is not granted. The only configured
+  safe output is at most one non-draft PR to `main`, from the fixed
   `gemini-free-tier-proof` branch, changing only
   `docs/gemini-free-tier-proof.txt` with a one-line synthetic payload.
 - Workflow permissions are empty by default; only the generated safe-output and
