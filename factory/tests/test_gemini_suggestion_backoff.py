@@ -1,4 +1,4 @@
-"""Verify the synthetic Gemini workflow's bounded model fallback offline."""
+"""Verify the factory proof's bounded Gemini model fallback offline."""
 
 from __future__ import annotations
 

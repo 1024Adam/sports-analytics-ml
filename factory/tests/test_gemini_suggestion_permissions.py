@@ -1,4 +1,4 @@
-"""Verify the proposal proof's GitHub permission failures without network access."""
+"""Verify the factory proof's GitHub permission failures without network access."""
 
 from __future__ import annotations
 
