@@ -94,7 +94,8 @@ a general security guarantee.
 
 The maintainer requested a second, more restrictive proof: Gemini proposes synthetic
 content, while a separate deterministic process validates and applies it. The
-`gemini-suggestion-proof.yml` workflow uses a direct Hydrogen API request, not GH AW.
+`gemini-suggestion-proof.yml` workflow uses a direct Gemini API request, not GH AW.
+Its initial runs used Hydrogen; its current configured model is `gemini-3.8-flash`.
 Its proposal job has no GitHub token permissions, no repository checkout, no model tools,
 and no automatic request retries. It sends only a synthetic prompt and accepts exactly
 one complete response matching one of three fixed single-line suggestions.
@@ -118,6 +119,9 @@ each made one request and received HTTP 503 `UNAVAILABLE` for high demand. Both 
 jobs failed visibly, both application jobs were skipped, and no test branch or PR was
 created. The workflow was manually disabled. No successful live model proposal or
 end-to-end application was demonstrated; retrying requires a separate authorized run.
+At the maintainer's request, a subsequent [Flash run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46660603423)
+also made one request and received HTTP 503 `UNAVAILABLE` for high demand. Its apply
+job was skipped, and no test PR was created. The workflow was disabled again.
 
 Offline checks exercised eight response-validation cases, including incomplete,
 multi-part, unexpected, and tool-call responses. Mocked GitHub API tests verified the
