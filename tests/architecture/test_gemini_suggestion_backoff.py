@@ -107,8 +107,17 @@ def test_full_proposal_step_fails_closed(
         assert output == ""
 
 
+def test_missing_api_key_stops_before_request(tmp_path: Path) -> None:
+    result, calls, delays = _run_request(tmp_path, "200", body="{}", api_key="")
+    assert result.returncode != 0
+    assert "::error::GEMINI_API_KEY is missing" in result.stdout
+    assert calls == []
+    assert delays == []
+    assert (tmp_path / "output").read_text(encoding="utf-8") == ""
+
+
 def _run_request(
-    tmp_path: Path, statuses: str, *, body: str | None = None
+    tmp_path: Path, statuses: str, *, body: str | None = None, api_key: str = "synthetic-test-key"
 ) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
     call_log = tmp_path / "calls"
     sleep_log = tmp_path / "sleeps"
@@ -163,7 +172,7 @@ def _run_request(
         "MOCK_STATUSES": statuses,
         "MOCK_BODY": str(body_file),
         "GITHUB_OUTPUT": str(output),
-        "GEMINI_API_KEY": "synthetic-test-key",
+        "GEMINI_API_KEY": api_key,
     }
     result = subprocess.run(
         ["bash", "-c", script],

@@ -144,7 +144,13 @@ cleanup after a simulated PR-creation failure. These tests do not establish that
 repository permits the real workflow token to create PRs, or that its PR will trigger
 CI. Offline workflow tests exercise the actual retry and proposal-step logic with mocked
 requests and delays, including exhaustion, quota and transport failures, and invalid
-responses. Actionlint also passed on the workflow.
+responses. A missing API key stops before any request or output. Mocked GitHub 403
+responses during blob creation, branch creation, and PR creation propagate as failures.
+When PR creation is denied after branch creation, cleanup removes the branch if
+permitted; a simulated cleanup denial emits a warning and leaves the branch for manual
+removal. These permission tests exercise the proposal-only scripts, not GitHub's live
+permission enforcement or GH AW's generated safe-output handler. Actionlint also
+passed on the workflow.
 
 ## Findings
 
@@ -207,10 +213,11 @@ responses. Actionlint also passed on the workflow.
   The new three-attempt policy applies only to the direct proposal-only workflow, not
   GH AW's internal Gemini CLI retries. Keep the GH AW proof disabled unless its request
   consumption can be bounded and a maintainer separately authorizes a run.
-- Hydrogen runs demonstrated visible failure on denied tool permissions and on model
-  quota exhaustion, without a PR. Missing API credentials and missing GitHub write
-  permissions have not been independently exercised. These must not be described as
-  tested merely because other failures stopped visibly.
+- Hydrogen GH AW runs demonstrated visible failure on denied tool permissions and on
+  model quota exhaustion, without a PR. Missing API credentials and GitHub write
+  permissions have been tested offline for the separate proposal-only proof, not for
+  GH AW or against live GitHub permission settings. A failed cleanup may leave the
+  synthetic branch behind; review the warning and remove it manually if appropriate.
 - The proof disables AI threat analysis and is constrained to one synthetic text file.
   Do not reuse it for general code changes or treat it as a production-safe workflow.
 - The checked-out workspace contains the repository's `AGENTS.md`. The prompt directs
