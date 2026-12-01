@@ -1,8 +1,9 @@
 # Gemini Free-Tier Agentic Workflows Feasibility
 
 **Issue:** [#51](https://github.com/1024Adam/sports-analytics-ml/issues/51)
-**Status as of December 1, 2026:** the authorized proof ran but failed after repeated
-Gemini API `503 UNAVAILABLE` responses; it produced no model response or test PR.
+**Status as of December 1, 2026:** a direct synthetic request to `gemini-4-hydrogen`
+succeeded. The separate Agentic Workflows proof using `gemini-3.8-flash` failed after
+repeated `503 UNAVAILABLE` responses and produced no test PR.
 
 ## Result
 
@@ -13,6 +14,15 @@ confirmed that the selected Google project is on the Free tier with billing disa
 added `GEMINI_API_KEY` as a repository Actions secret, and explicitly authorized one
 synthetic API request and a separate, non-destructive test-PR workflow. Only the secret's
 name and timestamp were verified; its value was not accessed.
+
+A subsequent authorized [direct API test](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46563790399)
+used `gemini-4-hydrogen`, which Google documents as stable and free for standard input
+and output on the Free tier. One `generateContent` request containing only synthetic text
+returned HTTP 200 and the expected text, `Hydrogen synthetic proof OK`. The API reported
+42 prompt tokens, 5 response tokens, 51 thinking tokens, and 98 total tokens. The test
+used no repository checkout, tools, or automatic retries; its temporary workflow was
+disabled and removed after the run. This demonstrates direct API access to Hydrogen,
+not compatibility with GH AW, skill behavior, PR creation, or CI.
 
 The proof workflow compiled and passed actionlint, then ran as
 [Actions run 46560669270](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46560669270).
@@ -37,10 +47,10 @@ a general security guarantee.
 
 | Area | Finding | Verification |
 | --- | --- | --- |
-| Model and quota | `gemini-3.8-flash` is stable and has free standard text-token pricing. Free-tier access is project/account-dependent; some projects require verification. The maintainer reports the selected project is Free tier with billing disabled; its live quota and regional availability have not been independently checked. | [Model and pricing](https://aistudio.google.com/docs/models/gemini-3.8-flash), [billing](https://aistudio.google.com/docs/billing), [rate limits](https://aistudio.google.com/docs/rate-limits). |
+| Model and quota | `gemini-3.8-flash` and `gemini-4-hydrogen` are stable models with free standard text-token pricing. The direct Hydrogen request succeeded with this key; project quotas are account-dependent and may change. The maintainer reports the selected project is Free tier with billing disabled; its live quota and billing attachment have not been independently checked. | [Flash model and pricing](https://aistudio.google.com/docs/models/gemini-3.8-flash), [Hydrogen model and pricing](https://aistudio.google.com/docs/models/gemini-4-hydrogen), [billing](https://aistudio.google.com/docs/billing), [rate limits](https://aistudio.google.com/docs/rate-limits). |
 | Agentic Workflows engine | The Gemini CLI engine accepts `GEMINI_API_KEY` and exact model IDs. The engine is deprecated but remains supported; there is no published removal date. The compiled proof pins its actions and container images. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/). |
 | Repository skills | Repository skills live under `.github/skills/`, not Gemini CLI's workspace skill directories (`.gemini/skills/` or `.agents/skills/`). The proof explicitly imports `.github/skills/create-issue/SKILL.md` as prompt context. This is not native Gemini skill discovery and does not prove that the model follows the skill. | [Gemini CLI skills](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/skills.md), [Agentic Workflows imports](https://github.github.com/gh-aw/reference/imports/). |
-| Gemini API spend and data | The maintainer reports a Free-tier project with Cloud Billing disabled, and the proof specifies a free-eligible model with no paid fallback. The API returned repeated 503 high-demand errors; GH AW recorded zero input/output tokens, but provider billing was not independently checked and account eligibility was not established. Free-tier Gemini prompts and responses may be used by Google to improve its products, and human reviewers may process them. The workflow imports the public `create-issue` skill and asks the model not to inspect other repository files, but repository access is not technically isolated to that skill. | [Billing and project tiers](https://aistudio.google.com/docs/billing), [Gemini API terms](https://aistudio.google.com/docs/terms). |
+| Gemini API spend and data | The maintainer reports a Free-tier project with Cloud Billing disabled. The direct Hydrogen test used a free-eligible model and reported 98 total tokens; provider-side billing was not independently checked. The separate Flash GH AW run failed with repeated 503 errors and reported zero tokens. Free-tier Gemini prompts and responses may be used by Google to improve its products, and human reviewers may process them. The GH AW workflow imports the public `create-issue` skill and asks the model not to inspect other repository files, but repository access is not technically isolated to that skill. | [Billing and project tiers](https://aistudio.google.com/docs/billing), [Gemini API terms](https://aistudio.google.com/docs/terms). |
 | Runtime dependencies and permissions | The GH AW v1.2.2 compiler generated the workflow lock. Actions are pinned to commit SHAs and container images to digests. Workflow permissions are empty by default; only the safe-output and conclusion jobs receive `contents:write` and `pull-requests:write`. Issue/reporting outputs are disabled, and the compiled workflow has no `issues:write` permission. | Compiled `.github/workflows/gemini-free-tier-proof.lock.yml`; validated with `gh aw compile --strict --approve --actionlint --models --validate`. |
 | GitHub Actions spend | Standard GitHub-hosted runner usage is free for public repositories. The workflow uses standard runners and does not configure paid external services or artifact retention. | [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). |
 | Threat detection | GH AW's Gemini engine may otherwise fall back to Copilot for threat detection. The proof disables AI threat detection to avoid that separate provider call. This removes AI analysis and is acceptable only for the tightly constrained synthetic test; it is not evidence that a production workflow can safely disable detection. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/), [threat detection](https://github.github.com/gh-aw/reference/threat-detection/). |
@@ -91,7 +101,8 @@ a general security guarantee.
 
 Issue #46 evaluates Copilot Free and remains separate and unchanged. Its current findings
 report failed Copilot authentication/upstream attempts and unverified PR identity,
-approval, and CI behavior. Gemini offers a distinct documented Free-tier API model, but
+approval, and CI behavior. Gemini offers distinct documented Free-tier API models, but
 has a different data-use tradeoff, account-specific quotas, a deprecated Agentic
 Workflows engine, and a Copilot threat-detection fallback that this bounded proof
-disables. The proof is not yet run and does not validate issue #46's proposed controls.
+disables. Hydrogen succeeded in a direct API test, but its Agentic Workflows behavior
+remains unverified; these results do not validate issue #46's proposed controls.
