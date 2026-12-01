@@ -1,0 +1,52 @@
+name: Temporary Gemini 3.5 Flash-Lite test
+
+on:
+  push:
+    branches:
+      - issue-51-verify-gemini-free-tier
+    paths:
+      - .github/workflows/gemini-flash-lite-test.yml
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send one synthetic request
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GEMINI_API_KEY" || { echo "::error::GEMINI_API_KEY is missing"; exit 1; }
+          response="$(mktemp)"
+          trap 'rm -f "$response"' EXIT
+          status="$(curl --silent --show-error --connect-timeout 10 --max-time 60 \
+            --max-filesize 16384 --output "$response" --write-out '%{http_code}' \
+            -H "x-goog-api-key: $GEMINI_API_KEY" \
+            -H 'Content-Type: application/json' \
+            -d '{"contents":[{"parts":[{"text":"Choose exactly one of these synthetic file lines and output only that line: Synthetic factory proof: proposals are reviewed. | Synthetic factory proof: changes require review. | Synthetic factory proof: validation precedes review."}]}],"generationConfig":{"maxOutputTokens":1024}}' \
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent')"
+          printf 'HTTP status: %s\n' "$status"
+          if [ "$status" != "200" ]; then
+            jq -r '"API error: \(.error.status // "unknown"): \(.error.message // "no message")"' "$response"
+            exit 1
+          fi
+          jq -er '
+            if (.candidates | type) != "array" or (.candidates | length) != 1
+               or .candidates[0].finishReason != "STOP" then
+              error("Expected one completed candidate")
+            else
+              [.candidates[0].content.parts[]? | select(.thought != true) | .text]
+              | if length != 1 then error("Expected exactly one text part")
+                elif .[0] == "Synthetic factory proof: proposals are reviewed."
+                  or .[0] == "Synthetic factory proof: changes require review."
+                  or .[0] == "Synthetic factory proof: validation precedes review."
+                then .[0]
+                else error("Suggestion is not an allowed synthetic line")
+                end
+            end
+          ' "$response"
+          jq '{modelVersion, usageMetadata}' "$response"
