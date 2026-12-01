@@ -97,8 +97,18 @@ content, while a separate deterministic process validates and applies it. The
 `gemini-suggestion-proof.yml` workflow uses a direct Gemini API request, not GH AW.
 Its initial runs used Hydrogen; after a Flash test it was switched back to Hydrogen.
 Its proposal job has no GitHub token permissions, no repository checkout, no model tools,
-and no automatic request retries. It sends only a synthetic prompt and accepts exactly
-one complete response matching one of three fixed single-line suggestions.
+and sends only a synthetic prompt. It accepts exactly one complete response matching
+one of three fixed single-line suggestions.
+
+The proof now retries HTTP 503 at most twice: three total requests per run, with delays
+of 12-15 seconds and then 24-30 seconds (12 and 24 seconds plus up to 25% jitter).
+Other HTTP statuses, including 429 quota errors and authentication failures, transport
+errors, and invalid HTTP 200 responses fail without another request. A 503 response
+explicitly reporting `RESOURCE_EXHAUSTED`, `UNAUTHENTICATED`, or `PERMISSION_DENIED`
+also stops immediately. There is no model or paid fallback. The five-minute proposal-job
+timeout accommodates the request and delay budgets. The policy does not use
+`Retry-After` or coordinate across workflow runs. It has been tested offline, but not
+with a live provider request.
 
 A separate job independently checks the allowlist and uses GitHub's API to create a
 single fixed text file on a new branch based on `main`, then requests a non-draft test
@@ -110,8 +120,8 @@ this synthetic proof, not a general-purpose patch validation mechanism.
 
 This experiment does not demonstrate GH AW's suggestion-only support, arbitrary
 patch safety, independent human approval, or CI triggering until each is separately
-verified. As with the earlier experiments, the workflow should be disabled after the
-authorized run and must not automatically retry on quota or provider errors.
+verified. As with the earlier experiments, the workflow should be disabled after an
+authorized run and must not automatically retry quota or other non-503 errors.
 
 The [authorized run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46657419319/attempts/1)
 and one [separately authorized retry](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46657419319/attempts/2)
@@ -132,7 +142,9 @@ multi-part, unexpected, and tool-call responses. Mocked GitHub API tests verifie
 fixed-file application, rejection of unexpected input and existing targets, and branch
 cleanup after a simulated PR-creation failure. These tests do not establish that the
 repository permits the real workflow token to create PRs, or that its PR will trigger
-CI. Actionlint also passed on the workflow.
+CI. Offline workflow tests exercise the actual retry and proposal-step logic with mocked
+requests and delays, including exhaustion, quota and transport failures, and invalid
+responses. Actionlint also passed on the workflow.
 
 ## Findings
 
@@ -182,10 +194,19 @@ CI. Actionlint also passed on the workflow.
 - Free quotas are project-specific, can require account verification, and can change.
   Treat quota errors and unavailable services as a failed proof; do not switch projects,
   models, or billing tiers automatically.
+- The maintainer reports a 20-request daily cap. Account for all requests to the
+  relevant provider quota, including other workflows and manual calls, before authorizing
+  a run; reserve up to three requests for each proposal-only run. This per-run limit
+  does not enforce or track the shared daily budget. Do not start a run if its full
+  request budget is unavailable. The exact quota scope, reset time, and remaining
+  requests were not independently verified.
 - The Flash run logged nine 503 retries before failing, while the maintainer reported
   22 requests in AI Studio. `max-turns` does not cap API retries, and the numbered log
   messages are not a complete provider request count. That run's GH AW summary recorded
   zero tokens, but provider-side billing/accounting was not independently verified.
+  The new three-attempt policy applies only to the direct proposal-only workflow, not
+  GH AW's internal Gemini CLI retries. Keep the GH AW proof disabled unless its request
+  consumption can be bounded and a maintainer separately authorizes a run.
 - Hydrogen runs demonstrated visible failure on denied tool permissions and on model
   quota exhaustion, without a PR. Missing API credentials and missing GitHub write
   permissions have not been independently exercised. These must not be described as

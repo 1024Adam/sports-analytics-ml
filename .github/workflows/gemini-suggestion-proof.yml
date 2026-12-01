@@ -12,7 +12,7 @@ permissions: {}
 jobs:
   propose:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     permissions: {}
     outputs:
       suggestion: ${{ steps.request.outputs.suggestion }}
@@ -59,13 +59,39 @@ jobs:
             exit 1
           fi
 
-          status="$(curl --silent --show-error --connect-timeout 10 --max-time 60 \
-            --max-filesize 16384 --output "$response" --write-out '%{http_code}' \
-            -H "x-goog-api-key: $GEMINI_API_KEY" \
-            -H 'Content-Type: application/json' \
-            -d '{"contents":[{"parts":[{"text":"Choose exactly one of these synthetic file lines and output only that line: Synthetic factory proof: proposals are reviewed. | Synthetic factory proof: changes require review. | Synthetic factory proof: validation precedes review."}]}],"generationConfig":{"maxOutputTokens":1024}}' \
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent')"
-          printf 'HTTP status: %s\n' "$status"
+          request_with_backoff() {
+            local attempt base_delay delay result
+            for attempt in 1 2 3; do
+              if status="$(curl --silent --show-error --connect-timeout 10 --max-time 60 \
+                --max-filesize 16384 --output "$response" --write-out '%{http_code}' \
+                -H "x-goog-api-key: $GEMINI_API_KEY" \
+                -H 'Content-Type: application/json' \
+                -d '{"contents":[{"parts":[{"text":"Choose exactly one of these synthetic file lines and output only that line: Synthetic factory proof: proposals are reviewed. | Synthetic factory proof: changes require review. | Synthetic factory proof: validation precedes review."}]}],"generationConfig":{"maxOutputTokens":1024}}' \
+                'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent')"; then
+                printf 'Attempt %s/3: HTTP %s\n' "$attempt" "$status"
+              else
+                result=$?
+                echo "::error::Gemini request failed with curl exit code $result; not retrying"
+                return "$result"
+              fi
+              if [ "$status" != "503" ] || [ "$attempt" -eq 3 ]; then
+                return 0
+              fi
+              # Non-JSON 503 bodies still use the HTTP status for retry decisions.
+              if jq -e '.error.status == "RESOURCE_EXHAUSTED" or
+                         .error.status == "UNAUTHENTICATED" or
+                         .error.status == "PERMISSION_DENIED"' "$response" >/dev/null 2>&1; then
+                echo "Quota or authentication error: not retrying"
+                return 0
+              fi
+              base_delay=$((12 << (attempt - 1)))
+              delay=$((base_delay + RANDOM % (base_delay / 4 + 1)))
+              printf 'HTTP 503: retrying in %s seconds\n' "$delay"
+              sleep "$delay"
+            done
+          }
+
+          request_with_backoff
           if [ "$status" != "200" ]; then
             jq -r '"API error: \(.error.status // "unknown"): \(.error.message // "no message")"' "$response"
             exit 1
