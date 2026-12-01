@@ -10,7 +10,19 @@ engine:
   model: auto
 timeout-minutes: 5
 tools:
+  edit: false
+  github: false
+  cli-proxy: false
   bash: ["cat"]
+safe-outputs:
+  create-issue: false
+  report-failed-jobs: false
+  report-failure-as-issue: false
+  report-incomplete: false
+  report-missing-tool:
+    create-issue: false
+  threat-detection:
+    report-as-issue: false
 ---
 
 # Free-tier feasibility test
