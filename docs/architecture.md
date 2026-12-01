@@ -212,6 +212,7 @@ sports-analytics-ml/
 │   └── workflows/
 │       ├── ci.yml                   # Required sports-ml offline CI gate
 │       ├── factory-ci.yml           # Separate non-required factory offline checks
+│       ├── issue-automation.yml     # Manual, opt-in, privilege-separated issue factory
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
 ├── factory/
 │   ├── docs/                        # Factory evaluation and operational findings
