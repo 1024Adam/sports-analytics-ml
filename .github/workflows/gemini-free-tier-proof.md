@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+pre-agent-steps:
+  - name: Configure local bot commit identity
+    run: |
+      git config --local user.name 'github-actions[bot]'
+      git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
 engine: gemini
 model: gemini-4-hydrogen
 max-turns: 10
@@ -77,6 +83,8 @@ exactly one safe pull request with:
   `Gemini free-tier proof: synthetic request with imported create-issue skill; no issue created.`
 
 Do not modify any other file. Do not merge the pull request.
+Use the configured bot Git identity and include this commit trailer:
+`Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
 
 ## Repository PR template
 

@@ -1,9 +1,10 @@
 # Gemini Free-Tier Agentic Workflows Feasibility
 
 **Issue:** [#51](https://github.com/1024Adam/sports-analytics-ml/issues/51)
-**Status as of December 1, 2026:** Hydrogen succeeded through both the direct API and
-Agentic Workflows, and demonstrated imported skill comprehension. Test PR creation is
-blocked by the generated Gemini CLI command policy. The proof workflow is disabled.
+**Status as of December 1, 2026:** Hydrogen inference and imported skill comprehension
+succeeded. The command-policy blocker was fixed and verified live, but the next run
+encountered a missing Git commit identity and exhausted the model's daily quota. No test
+PR was created. Local bot identity setup is prepared; the workflow remains disabled.
 
 ## Result
 
@@ -56,11 +57,31 @@ that report as `report_incomplete`; its handler was deliberately disabled to pre
 issue creation, so the safe-output and conclusion jobs visibly failed. No test PR was
 created, and the workflow was manually disabled again.
 
-The next prerequisite is an engine-compatible command allowlist for the safe-output CLI
-and necessary Git operations, validated offline without broadening GitHub permissions
-or the output path restriction. A further provider run needs separate maintainer
-authorization. PR author identity, human approval eligibility, and required CI triggering
-for an agent-created PR remain untested; no human review approval is needed yet.
+With additional maintainer authorization, explicit Gemini-compatible command prefixes
+were added for `safeoutputs`, `git status`, `git branch`, `git checkout`, `git add`, and
+`git commit`. An offline check against the actual Gemini CLI 0.64.0 policy engine
+reproduced both original denials, then verified eight required commands were allowed
+and five unrelated or compound commands were denied. No shell tools or provider calls
+were executed by that check. Direct `git push`, `gh pr create`, external `curl`, and
+chaining an allowed command with `curl` remained denied. GitHub permissions and the
+single-file output restriction were unchanged.
+
+The corrected [Hydrogen run 46565618474](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474)
+successfully invoked the safe-output CLI help and Git commands, wrote the exact synthetic
+file, and created a local branch. Its commit failed with `Author identity unknown`;
+the agent then received `You have exhausted your daily quota on this model` and exited
+with code 173. Gemini CLI reported 113,389 total tokens and six tool calls. No test PR
+was created, no model/billing fallback was attempted, and the workflow was disabled.
+This demonstrates visible quota-exhaustion failure without a GitHub write.
+
+The workflow now configures the public `github-actions[bot]` identity in the checkout's
+local Git config before agent execution, without expanding the agent's Git permissions.
+An offline isolated-repository check verified that Git resolves both author and committer
+identities from this configuration with no author/committer environment variables.
+Compilation and actionlint passed. The identity preparation has not been tested in a live
+workflow; no further provider request was made after quota exhaustion. A later authorized
+run requires quota to be available. PR author identity, human approval eligibility, and
+CI triggering for an agent-created PR remain untested.
 
 The workflow imports the public `create-issue` skill as prompt context, disables GitHub
 tools and AI threat detection, and limits safe output to one synthetic text-file PR. The
@@ -76,12 +97,13 @@ a general security guarantee.
 | Model and quota | `gemini-3.8-flash` and `gemini-4-hydrogen` are stable models with free standard text-token pricing. The direct Hydrogen request succeeded with this key; project quotas are account-dependent and may change. The maintainer reports the selected project is Free tier with billing disabled; its live quota and billing attachment have not been independently checked. | [Flash model and pricing](https://aistudio.google.com/docs/models/gemini-3.8-flash), [Hydrogen model and pricing](https://aistudio.google.com/docs/models/gemini-4-hydrogen), [billing](https://aistudio.google.com/docs/billing), [rate limits](https://aistudio.google.com/docs/rate-limits). |
 | Agentic Workflows engine | The Gemini CLI engine accepts `GEMINI_API_KEY` and exact model IDs. The engine is deprecated but remains supported; there is no published removal date. The compiled proof pins its actions and container images. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/). |
 | Repository skills | Repository skills live under `.github/skills/`, not Gemini CLI's workspace skill directories (`.gemini/skills/` or `.agents/skills/`). The proof imports `.github/skills/create-issue/SKILL.md` as prompt context. Hydrogen correctly identified the skill and its draft/confirmation rule in the workflow run. This demonstrates prompt-context availability and comprehension, not native discovery or general compliance with every skill procedure. | [Hydrogen workflow run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Gemini CLI skills](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/skills.md), [Agentic Workflows imports](https://github.github.com/gh-aw/reference/imports/). |
-| Gemini API spend and data | The maintainer reports a Free-tier project with Cloud Billing disabled. The direct Hydrogen test used a free-eligible model and reported 98 total tokens; provider-side billing was not independently checked. The separate Flash GH AW run failed with repeated 503 errors and reported zero tokens. Free-tier Gemini prompts and responses may be used by Google to improve its products, and human reviewers may process them. The GH AW workflow imports the public `create-issue` skill and asks the model not to inspect other repository files, but repository access is not technically isolated to that skill. | [Billing and project tiers](https://aistudio.google.com/docs/billing), [Gemini API terms](https://aistudio.google.com/docs/terms). |
+| Gemini API spend and data | The maintainer reconfirmed a Free-tier project with Cloud Billing disabled. Hydrogen succeeded and later hit the model's daily quota; no paid fallback is configured. CLI token statistics are not independently verified provider billing or request counts. Free-tier Gemini prompts and responses may be used by Google to improve its products, and human reviewers may process them. The GH AW workflow imports the public `create-issue` skill and PR template and asks the model not to inspect other repository files, but repository access is not technically isolated to that context. | [Billing and project tiers](https://aistudio.google.com/docs/billing), [Gemini API terms](https://aistudio.google.com/docs/terms). |
 | Runtime dependencies and permissions | The GH AW v1.2.2 compiler generated the workflow lock. Actions are pinned to commit SHAs and container images to digests. Workflow permissions are empty by default; only the safe-output and conclusion jobs receive `contents:write` and `pull-requests:write`. Issue/reporting outputs are disabled, and the compiled workflow has no `issues:write` permission. | Compiled `.github/workflows/gemini-free-tier-proof.lock.yml`; validated with `gh aw compile --strict --approve --actionlint --models --validate`. |
-| GitHub Actions spend | Standard GitHub-hosted runner usage is free for public repositories. The workflow uses standard runners and does not configure paid external services or artifact retention. | [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). |
+| GitHub Actions spend | Standard GitHub-hosted runner usage is free for public repositories. The workflow uses standard runners and GH AW's generated log/artifact uploads; no paid external service is configured. | [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). |
 | Threat detection | GH AW's Gemini engine may otherwise fall back to Copilot for threat detection. The proof disables AI threat detection to avoid that separate provider call. This removes AI analysis and is acceptable only for the tightly constrained synthetic test; it is not evidence that a production workflow can safely disable detection. | [Gemini engine reference](https://github.github.com/gh-aw/reference/engines/gemini/), [threat detection](https://github.github.com/gh-aw/reference/threat-detection/). |
-| Repository protection and CI | The active `main` ruleset requires one approval and the `Lint, Type Check & Offline Tests` status check. Hydrogen inference and skill comprehension succeeded, but command-policy denials prevented a test PR, so author identity, independent approval eligibility, and required CI behavior remain untested. The implementation PR's quality gate passed; that does not prove an agent-created PR triggers CI. | [Active ruleset](https://github.com/1024Adam/sports-analytics-ml/rules/28434964), [GitHub workflow event behavior](https://docs.github.com/actions/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow), [Hydrogen workflow run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644). |
-| Command-policy blocker | The generated Gemini CLI command patterns did not allow `safeoutputs --help` or `git branch -a`. The model stopped without attempting an authenticated GitHub write or a workaround. Resolve the engine-compatible allowlist before another live PR test. | [Observed run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Gemini CLI command restrictions](https://geminicli.com/docs/tools/shell/#command-restrictions). |
+| Repository protection and CI | The active `main` ruleset requires one approval and the `Lint, Type Check & Offline Tests` status check. Hydrogen inference and skill comprehension succeeded, but no test PR was created, so PR author identity, independent approval eligibility, and required CI behavior remain untested. The implementation PR's quality gate passed; that does not prove an agent-created PR triggers CI. | [Active ruleset](https://github.com/1024Adam/sports-analytics-ml/rules/28434964), [GitHub workflow event behavior](https://docs.github.com/actions/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow), [Corrected Hydrogen run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474). |
+| Command-policy fix | Generated `:*` patterns did not permit `safeoutputs --help` or `git branch -a`. Explicit command prefixes fixed these denials in an offline check against the pinned CLI and the subsequent live run. Direct pushes and unapproved commands remain denied. | [Initial denial](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46564537644), [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474), [Gemini CLI command restrictions](https://geminicli.com/docs/tools/shell/#command-restrictions). |
+| Remaining blockers | The corrected run could not commit because Git lacked a usable author identity, then failed on the daily model quota. Local bot identity setup is prepared and checked offline, but needs a future authorized workflow run once quota is available. | [Corrected run](https://github.com/1024Adam/sports-analytics-ml/actions/runs/46565618474). |
 
 ## Bounded proof design and remaining verification
 
@@ -95,6 +117,8 @@ a general security guarantee.
 - The Hydrogen workflow allows up to 10 agent turns for file creation, committing, and
   the safe-output request, with a 10-minute agent execution timeout. Neither limit is a
   hard cap on provider request count.
+- A pre-agent step sets the bot commit identity in the local checkout's Git config.
+  The agent does not receive additional `git config` or push permissions.
 - Issue creation, failure/report issues, threat detection, and merge are disabled. The
   only safe output is at most one non-draft PR to `main`, from the fixed
   `gemini-free-tier-proof` branch, changing only
@@ -102,11 +126,12 @@ a general security guarantee.
 - Workflow permissions are empty by default; only the generated safe-output and
   conclusion jobs have contents and pull-request write access. The workflow does not use
   a ruleset bypass.
-- Both authorized GH AW runs are complete. Flash failed on provider availability;
-  Hydrogen inference and skill comprehension succeeded but command-policy denials
-  prevented PR creation. No issue or test PR was created, and the proof workflow is
-  manually disabled. Do not repeat the API request without renewed maintainer
-  authorization. A retry or alternate model/project would be a separate provider call.
+- All three authorized GH AW runs are complete. Flash failed on provider availability;
+  Hydrogen inference and skill comprehension succeeded. The command-policy correction
+  was demonstrated live, but the last run could not commit and then exhausted quota.
+  No issue or test PR was created, and the proof workflow is manually disabled. A later
+  provider run requires maintainer authorization and available quota; do not switch
+  model, project, credentials, or billing tier to evade the exhausted quota.
 
 ## Limits, failure handling, and disablement
 
@@ -117,10 +142,10 @@ a general security guarantee.
   22 requests in AI Studio. `max-turns` does not cap API retries, and the numbered log
   messages are not a complete provider request count. That run's GH AW summary recorded
   zero tokens, but provider-side billing/accounting was not independently verified.
-- The Hydrogen run demonstrated visible failure on denied tool permissions and emitted
-  no PR. Quota exhaustion, missing API credentials, and missing GitHub write permissions
-  have not been independently exercised. These must not be described as tested merely
-  because the unavailable-service and command-policy failures stopped visibly.
+- Hydrogen runs demonstrated visible failure on denied tool permissions and on model
+  quota exhaustion, without a PR. Missing API credentials and missing GitHub write
+  permissions have not been independently exercised. These must not be described as
+  tested merely because other failures stopped visibly.
 - The proof disables AI threat analysis and is constrained to one synthetic text file.
   Do not reuse it for general code changes or treat it as a production-safe workflow.
 - The checked-out workspace contains the repository's `AGENTS.md`. The prompt directs
@@ -140,6 +165,7 @@ report failed Copilot authentication/upstream attempts and unverified PR identit
 approval, and CI behavior. Gemini offers distinct documented Free-tier API models, but
 has a different data-use tradeoff, account-specific quotas, a deprecated Agentic
 Workflows engine, and a Copilot threat-detection fallback that this bounded proof
-disables. Hydrogen inference and imported skill comprehension succeeded in GH AW, but
-command-policy denials blocked PR creation and its approval/CI checks. These results do
-not validate issue #46's proposed controls.
+disables. Hydrogen inference and imported skill comprehension succeeded in GH AW.
+The command-policy fix was verified live, but a missing commit identity and exhausted
+quota blocked PR creation and its approval/CI checks. These results do not validate
+issue #46's proposed controls.
