@@ -90,6 +90,28 @@ checked-out repository is available in the runtime; this is not a hard filesyste
 isolation boundary. This deliberately narrow proof is not a production-ready workflow or
 a general security guarantee.
 
+## Separate proposal-only experiment
+
+The maintainer requested a second, more restrictive proof: Gemini proposes synthetic
+content, while a separate deterministic process validates and applies it. The
+`gemini-suggestion-proof.yml` workflow uses a direct Hydrogen API request, not GH AW.
+Its proposal job has no GitHub token permissions, no repository checkout, no model tools,
+and no automatic request retries. It sends only a synthetic prompt and accepts exactly
+one complete response matching one of three fixed single-line suggestions.
+
+A separate job independently checks the allowlist and uses GitHub's API to create a
+single fixed text file on a new branch based on `main`, then requests a non-draft test
+PR. It refuses to overwrite an existing branch or file and grants write permissions
+only to this application job. If PR creation fails after branch creation, it attempts
+to remove that branch only if its tip is still the exact commit the job created. The
+workflow never merges or bypasses repository protection. Its strict allowlist is for
+this synthetic proof, not a general-purpose patch validation mechanism.
+
+This experiment does not demonstrate GH AW's suggestion-only support, arbitrary
+patch safety, independent human approval, or CI triggering until each is separately
+verified. As with the earlier experiments, the workflow should be disabled after the
+authorized run and must not automatically retry on quota or provider errors.
+
 ## Findings
 
 | Area | Finding | Verification |
