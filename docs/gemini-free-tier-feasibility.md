@@ -37,6 +37,39 @@ available quota, verified spend controls and, for GH AW, bounded provider reques
 Review and merge the implementation PR before closing the issue; do not imply that
 closing it demonstrates the unverified end-to-end behavior.
 
+## Proposed future worker pool
+
+The maintainer supports exploring a model pool for availability. **This is a plan, not
+implemented or validated behavior**; it does not change either disabled proof:
+
+1. `gemini-4-hydrogen` is the primary proposal worker.
+2. `gemini-3.8-flash` is the first fallback if the primary is unavailable.
+3. `gemini-3.5-flash-lite` is strictly the last resort, considered only when the first
+   two are unavailable. Whether to restrict it to a reviewer role instead of allowing
+   proposals is an open design decision; do not assume it can replace either worker.
+
+A future coordinator should switch models only for transient HTTP 503 availability
+failures, using bounded backoff with jitter and a circuit breaker to avoid repeated
+requests to unavailable models. It should stop visibly on quota, authentication,
+transport, other HTTP, or invalid-response failures, without switching models to
+evade quota exhaustion or using a paid fallback. Apply a single limit of at most three
+API attempts across the entire run, including any reviewer requests, rather than three
+per model; how those attempts are allocated and how breaker recovery works require
+design and deterministic tests. This would replace, not add to, the current
+Hydrogen-only proof's three-attempt policy.
+
+All models would receive the same approved data restrictions and output validation.
+They would suggest changes or review them, not apply changes or receive repository
+write tools; any application remains a separate controlled process. A model review
+would not substitute for the required independent human approval. The existing
+synthetic allowlist is not a general-purpose patch safety mechanism.
+
+The pool's daily usage must be budgeted across all requests and models; project-specific
+quotas, billing controls and availability must be verified before use. The models share
+a provider, so their outages may be correlated. One Flash-Lite synthetic response does
+not establish that it is highly available or suitable for code review. No fallback,
+circuit-breaker, reviewer-quality or cross-model budget behavior has been tested.
+
 ## Result
 
 Google documents `gemini-3.8-flash` as a stable Gemini API model with free-of-charge
