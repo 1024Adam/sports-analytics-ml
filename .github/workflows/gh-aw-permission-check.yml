@@ -47,6 +47,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           GH_AW_AGENT_OUTPUT: /tmp/gh-aw/agent_output.json
+          GH_AW_JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
           GH_AW_WORKFLOW_ID: gemini-free-tier-proof
           GH_AW_WORKFLOW_NAME: Synthetic Gemini free-tier proof
           GH_AW_ENGINE_ID: gemini
@@ -63,9 +64,14 @@ jobs:
       - name: Verify the handler failed
         env:
           OUTCOME: ${{ steps.process.outcome }}
+          ERRORS: ${{ steps.process.outputs.code_push_failure_errors }}
         run: |
           if [ "$OUTCOME" != failure ]; then
             echo "::error::Safe-output handler did not fail as expected: $OUTCOME"
             exit 1
           fi
-          echo "Safe-output handler failed; inspect logs for the specific reason."
+          if ! printf '%s\n' "$ERRORS" | grep -Ei '403|permission|not accessible|write access|push failed|could not read'; then
+            echo "::error::Handler failed for a reason other than the expected permission denial"
+            exit 1
+          fi
+          echo "PASS: safe-output handler reported a permission-related failure"
