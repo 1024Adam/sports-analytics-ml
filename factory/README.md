@@ -43,8 +43,12 @@ issue. Any deviation stops before provider access.
    gate and factory offline tests.
 5. A separate job obtains a repository-scoped GitHub App token with contents and
    pull-request write permissions. It independently verifies the same trusted
-   hashes and base, applies the documentation diff without executing it, renders
-   the repository PR template, and opens one linked draft PR. It does not merge.
+   hashes and base, applies the documentation diff without executing it, and
+   opens one linked PR ready for review. It checks that repository rulesets require
+   at least one approval and the required CI check and that the App cannot bypass
+   them, then requests squash auto-merge. If the check or request fails, the job
+   fails visibly; an already-created PR remains open without confirmed auto-merge.
+   GitHub performs the merge only after its current branch requirements are met.
 
 GitHub issue text is untrusted and can instruct a provider. It is accepted only
 when it exactly matches the synthetic fixture; comments are rejected, not sent.
@@ -62,7 +66,10 @@ pull-requests-write permissions used by the final job. Before setting the live
 flag, a maintainer must confirm the Gemini account remains on the intended free
 tier with billing disabled and Actions spending is blocked at the configured
 budget. A secret or setting name alone is not evidence that spending is bounded.
-Live requests require separate maintainer authorization.
+Live requests require separate maintainer authorization. Auto-merge must be enabled
+in repository settings; maintainers must preserve the required approval and CI
+rules after auto-merge is requested. The guard checks repository rulesets only
+and stops if it cannot verify the App's bypass status or finds organization rules.
 
 The predecessor investigation in [issue #51](https://github.com/1024Adam/sports-analytics-ml/issues/51)
 records maintainer confirmation that Gemini billing was disabled, settings showing
@@ -73,9 +80,9 @@ or a live test of this workflow. The maintainer confirmed no separate billing au
 or budget-boundary test was required for that prerequisite.
 
 This fixture does not implement arbitrary issues, source-code changes, iterative
-tool use, issue creation, automated review, or merging. No live run is considered
+tool use, issue creation, or automated review. No live run is considered
 validated until a maintainer creates and opts in the exact fixture issue, separately
-authorizes the request, and reviews the resulting draft PR. The [feasibility report](./docs/gemini-free-tier-feasibility.md)
+authorizes the request, and reviews the resulting PR. The [feasibility report](./docs/gemini-free-tier-feasibility.md)
 records prior provider evidence and its limitations. The existing synthetic
 proposal proof remains disabled and is not evidence of this workflow's live
 operation.
