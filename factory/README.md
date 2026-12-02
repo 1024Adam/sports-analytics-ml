@@ -1,8 +1,41 @@
 # Software Factory
 
 This directory contains experimental factory tooling, separate from the sports-ml
-application. The retained workflow is a **documentation-only fixture**, not a
-general issue implementation agent or a live automated issue-to-PR system.
+application. The retained workflows are narrowly scoped proofs, not a general
+issue implementation agent.
+
+## Source-free code proof
+
+The manual `Trusted source-free issue proof` workflow accepts only issue #66,
+whose exact approved text is recorded in [`fixtures/code-issue.md`](./fixtures/code-issue.md).
+It requires the same maintainer authorization, live flag, opt-in label, spending
+controls, and App settings as the documentation fixture. The issue must be open,
+without comments, and have no existing factory branch or PR. This proof accepts
+only two previously nonexistent files: the specified odds-conversion module and
+its test. It sends the issue text and fixed instructions to Gemini, not repository
+source, tests, documentation, or secrets other than the provider credential.
+
+The untrusted response is bounded, validated against the exact file list, and
+bound to the base revision by a hash. After dependencies are installed, validation
+runs generated code in a network-disabled, non-root container with a read-only
+checkout and virtual environment; the same isolation applies to the required CI
+job for `factory/issue-66`. An independent acceptance check in the trusted
+checkout supplements the generated tests. The container is not given runner
+credentials or the Docker socket. It shares the host kernel, and isolation and
+tests do not prove generated code safe: reviewers must inspect the code and tests.
+The factory CI job does not execute the generated files.
+
+The privileged job independently verifies the same artifact and base, adds only
+the approved files without executing them, opens a ready PR, and requests guarded
+squash auto-merge. An inability to verify the App's branch-rule bypass status or
+request auto-merge fails visibly; an already-created PR may remain open without
+confirmed auto-merge. The App-token API access and the complete new workflow
+have not yet been verified live. The isolation requires Docker and network
+access during trusted image/dependency setup; generated code is run only after
+the container is started with networking disabled. The image build downloads a
+digest-pinned base image, Debian packages, and a checksum-verified jq binary.
+Maintainers must confirm these dependencies and Actions usage remain within the
+intended zero-spend setup before authorizing a live proof.
 
 ## Documentation fixture workflow
 

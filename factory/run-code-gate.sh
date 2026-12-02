@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+workspace="${GITHUB_WORKSPACE:-$PWD}"
+venv="${RUNNER_TEMP:?RUNNER_TEMP must name a private runner directory}/factory-code-venv"
+image="factory-code-gate:local"
+
+case "${1:-}" in
+  prepare)
+    mkdir -p "$venv"
+    docker build -t "$image" -f "$workspace/factory/Dockerfile.code-gate" "$workspace/factory"
+    docker run --rm --user "$(id -u):$(id -g)" \
+      --mount "type=bind,src=$workspace,dst=/workspace,readonly" \
+      --mount "type=bind,src=$venv,dst=/opt/factory-venv" \
+      --workdir /workspace \
+      --env HOME=/tmp \
+      --env UV_CACHE_DIR=/tmp/uv-cache \
+      --env UV_PROJECT_ENVIRONMENT=/opt/factory-venv \
+      "$image" uv sync --locked --dev
+    ;;
+  run)
+    docker run --rm --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges --pids-limit 512 \
+      --tmpfs /tmp:rw,nosuid,nodev,size=2g \
+      --user "$(id -u):$(id -g)" \
+      --mount "type=bind,src=$workspace,dst=/workspace,readonly" \
+      --mount "type=bind,src=$venv,dst=/opt/factory-venv,readonly" \
+      --workdir /workspace \
+      --env HOME=/tmp \
+      --env UV_CACHE_DIR=/tmp/uv-cache \
+      --env UV_PROJECT_ENVIRONMENT=/opt/factory-venv \
+      --env UV_NO_SYNC=1 \
+      --env UV_OFFLINE=1 \
+      --env PYTHONDONTWRITEBYTECODE=1 \
+      --env PYTEST_ADDOPTS="-p no:cacheprovider" \
+      --env COVERAGE_FILE=/tmp/coverage \
+      --env MYPY_CACHE_DIR=/tmp/mypy \
+      --env RUFF_CACHE_DIR=/tmp/ruff \
+      --env POLARS_MAX_THREADS=4 \
+      --env POLARS_ASYNC_THREAD_COUNT=2 \
+      --env POLARS_MAX_BLOCKING_THREAD_COUNT=8 \
+      --env OPENBLAS_NUM_THREADS=1 \
+      --env OMP_NUM_THREADS=1 \
+      "$image" sh -eu -c '
+        test ! -S /var/run/docker.sock
+        test ! -w /workspace
+        python -c "import socket; s = socket.socket(); s.settimeout(1); assert s.connect_ex((\"1.1.1.1\", 443)) != 0"
+        uv run ruff check .
+        uv run ruff format --check .
+        uv run mypy src tests
+        uv run python factory/fixtures/check_odds_conversion.py
+        uv run pytest --cov=sports_ml --cov-fail-under=90
+        uv run mypy factory/tests
+        uv run pytest factory/tests
+      '
+    ;;
+  *)
+    echo "Usage: bash factory/run-code-gate.sh prepare|run" >&2
+    exit 2
+    ;;
+esac
