@@ -159,7 +159,12 @@ def validate_unified_patch(patch_path: Path, target: str) -> None:
         elif not line.startswith((" ", "\\")):
             raise FactoryStop("Fixture patch contains malformed hunk data")
     if additions != [FIXTURE_LINE]:
-        raise FactoryStop("Fixture patch must add only the exact approved sentence")
+        raise FactoryStop(
+            "Fixture patch must add only the exact approved sentence "
+            f"(added lines: {len(additions)}; "
+            f"exact sentence lines: {additions.count(FIXTURE_LINE)}; "
+            f"blank added lines: {sum(not line.strip() for line in additions)})"
+        )
 
 
 def validate_manifest(
@@ -269,9 +274,11 @@ def _proposal_prompt(proposal_input: dict[str, Any]) -> str:
         f"character with the exact line `diff --git a/{target} b/{target}`, followed "
         f"by `--- a/{target}` and `+++ b/{target}` on separate lines. It must then "
         "contain exactly one valid hunk whose first line starts with `@@ ` and add "
-        f"only `{FIXTURE_LINE}`. Do not put any prefix or Markdown fences around the "
-        "diff string, and end it with a newline. Do not include prose outside the "
-        "JSON. The diff must update only the approved existing Markdown target."
+        f"exactly one addition line: `+{FIXTURE_LINE}`. Do not add blank lines, "
+        "extra text, or whitespace to that line. Do not put any prefix or Markdown "
+        "fences around the diff string, and end it with a newline. Do not include "
+        "prose outside the JSON. The diff must update only the approved existing "
+        "Markdown target."
     )
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise FactoryStop("Provider prompt exceeds the configured size limit")
