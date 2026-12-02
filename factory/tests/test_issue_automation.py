@@ -273,9 +273,10 @@ def test_proposal_prompt_requires_complete_git_diff_headers() -> None:
     assert f"`--- a/{FIXTURE_TARGET}` and `+++ b/{FIXTURE_TARGET}`" in prompt
     assert "exactly one valid hunk whose first line starts with `@@ `" in prompt
     assert "Do not put any prefix or Markdown fences around the diff string" in prompt
+    assert "end it with a newline" in prompt
 
 
-def test_proposal_request_is_single_bounded_json_safe_call(
+def test_proposal_request_is_single_bounded_and_normalizes_patch_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[dict[str, object]] = []
@@ -289,7 +290,7 @@ def test_proposal_request_is_single_bounded_json_safe_call(
         assert 'Fixture \\"title\\"' in prompt
         assert 'quoted phrase: \\"sample\\"' in prompt
         calls.append(payload)
-        return _FakeResponse(_provider_response("Update the guide.", PATCH))
+        return _FakeResponse(_provider_response("Update the guide.", PATCH.rstrip("\n")))
 
     monkeypatch.setattr(
         automation,
@@ -306,6 +307,26 @@ def test_proposal_request_is_single_bounded_json_safe_call(
         "plan_sha": sha256_file(output / "plan.md"),
     }
     assert (output / "manifest.json").is_file()
+    generated_patch = output / "change.diff"
+    assert generated_patch.read_text(encoding="utf-8") == PATCH
+
+    apply_root = tmp_path / "apply"
+    target_path = apply_root / FIXTURE_TARGET
+    target_path.parent.mkdir(parents=True)
+    target_path.write_text(
+        (Path(__file__).resolve().parents[1] / "fixtures" / "documentation-fixture.md").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    check = subprocess.run(
+        ["git", "apply", "--check", str(generated_patch)],
+        cwd=apply_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert check.returncode == 0, check.stderr
 
 
 def test_429_and_provider_failures_stop_without_retry(
