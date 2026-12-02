@@ -29,9 +29,11 @@ issue. Any deviation stops before provider access.
    implementation and documentation skill guidance, and the PR template to
    Gemini. It makes one Flash-Lite request only: HTTP 429, provider failure,
    missing credentials, or malformed output stops without retry or model switching.
-3. The proposal is a plan, one-file unified diff, and manifest. Hashes are passed
-   separately through the workflow job outputs so changing both an artifact and its
-   manifest does not bypass validation.
+3. The proposal is a plan, one-file Git unified diff (including `diff --git`,
+   `---`/`+++`, and one hunk), and manifest. Malformed output stops before artifact
+   upload; there is no retry or model switch. Hashes are passed separately through
+   the workflow job outputs so changing both an artifact and its manifest does not
+   bypass validation.
 4. The untrusted-code job has read-only contents permission, no provider/repository
    secrets or write token, and checkout credential persistence disabled. It
    revalidates the base, issue, target, patch and plan hashes; applies only the

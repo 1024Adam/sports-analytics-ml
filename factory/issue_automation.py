@@ -265,8 +265,13 @@ def _proposal_prompt(proposal_input: dict[str, Any]) -> str:
         "beneath the `Generated note` heading. Do not edit or remove other content.\n\n"
         "Return exactly one JSON object with exactly two string properties: "
         '"plan" (a concise, issue-specific implementation plan) and "diff" '
-        "(a complete unified diff). The diff must update only the approved existing "
-        "Markdown target. Do not include Markdown fences or prose outside the JSON."
+        "(a complete Git unified diff). The diff string must start at its first "
+        f"character with the exact line `diff --git a/{target} b/{target}`, followed "
+        f"by `--- a/{target}` and `+++ b/{target}` on separate lines. It must then "
+        "contain exactly one valid hunk whose first line starts with `@@ ` and add "
+        f"only `{FIXTURE_LINE}`. Do not put any prefix or Markdown fences around the "
+        "diff string. Do not include prose outside the JSON. The diff must update "
+        "only the approved existing Markdown target."
     )
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise FactoryStop("Provider prompt exceeds the configured size limit")
