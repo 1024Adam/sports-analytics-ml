@@ -270,8 +270,8 @@ def _proposal_prompt(proposal_input: dict[str, Any]) -> str:
         f"by `--- a/{target}` and `+++ b/{target}` on separate lines. It must then "
         "contain exactly one valid hunk whose first line starts with `@@ ` and add "
         f"only `{FIXTURE_LINE}`. Do not put any prefix or Markdown fences around the "
-        "diff string. Do not include prose outside the JSON. The diff must update "
-        "only the approved existing Markdown target."
+        "diff string, and end it with a newline. Do not include prose outside the "
+        "JSON. The diff must update only the approved existing Markdown target."
     )
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise FactoryStop("Provider prompt exceeds the configured size limit")
@@ -299,6 +299,8 @@ def _extract_provider_proposal(response_body: bytes) -> tuple[str, str]:
     plan, diff = proposal["plan"], proposal["diff"]
     if not isinstance(plan, str) or not plan.strip() or not isinstance(diff, str):
         raise FactoryStop("Provider proposal has an empty plan or invalid diff")
+    if not diff.endswith("\n"):
+        diff += "\n"
     return plan.strip() + "\n", diff
 
 
