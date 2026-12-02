@@ -117,11 +117,17 @@ def test_patch_must_change_only_one_approved_existing_markdown_file(tmp_path: Pa
         validate_unified_patch(patch, FIXTURE_TARGET)
 
 
-def test_fixture_patch_applies_to_the_real_fixture_document(tmp_path: Path) -> None:
+@pytest.mark.parametrize("existing_completion", [False, True])
+def test_fixture_patch_applies_to_the_real_fixture_document(
+    tmp_path: Path, existing_completion: bool
+) -> None:
     source = Path(__file__).resolve().parents[1] / "fixtures" / "documentation-fixture.md"
     target = tmp_path / FIXTURE_TARGET
     target.parent.mkdir(parents=True)
-    target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    original = source.read_text(encoding="utf-8")
+    if existing_completion and FIXTURE_LINE not in original:
+        original += f"{FIXTURE_LINE}\n"
+    target.write_text(original, encoding="utf-8")
     patch = tmp_path / "change.diff"
     patch.write_text(PATCH, encoding="utf-8")
 
@@ -141,7 +147,9 @@ def test_fixture_patch_applies_to_the_real_fixture_document(tmp_path: Path) -> N
         check=False,
     )
     assert apply.returncode == 0, apply.stderr
-    assert target.read_text(encoding="utf-8").count(FIXTURE_LINE) == 1
+    lines = original.splitlines(keepends=True)
+    expected = "".join(lines[:7]) + f"{FIXTURE_LINE}\n" + "".join(lines[7:])
+    assert target.read_text(encoding="utf-8") == expected
 
 
 def _write_proposal(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
