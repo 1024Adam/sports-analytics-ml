@@ -266,6 +266,15 @@ def _proposal_input() -> dict[str, object]:
     }
 
 
+def test_proposal_prompt_requires_complete_git_diff_headers() -> None:
+    prompt = automation._proposal_prompt(_proposal_input())
+
+    assert f"`diff --git a/{FIXTURE_TARGET} b/{FIXTURE_TARGET}`" in prompt
+    assert f"`--- a/{FIXTURE_TARGET}` and `+++ b/{FIXTURE_TARGET}`" in prompt
+    assert "exactly one valid hunk whose first line starts with `@@ `" in prompt
+    assert "Do not put any prefix or Markdown fences around the diff string" in prompt
+
+
 def test_proposal_request_is_single_bounded_json_safe_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
