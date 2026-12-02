@@ -319,7 +319,7 @@ jobs:
           uv run mypy factory/tests
           uv run pytest factory/tests
 
-  create-draft-pr:
+  create-pr:
     needs: [authorize, plan, validate-and-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -400,6 +400,11 @@ jobs:
           )
           Path("proposal/pr-body.md").write_text(body, encoding="utf-8")
           PY
+      - name: Verify auto-merge guardrails
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
       - name: Commit only the approved documentation file
         env:
           ISSUE_NUMBER: ${{ inputs.issue_number }}
@@ -414,13 +419,33 @@ jobs:
             -m "Closes #$ISSUE_NUMBER" \
             -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
           git push origin "HEAD:refs/heads/factory/issue-$ISSUE_NUMBER"
-      - name: Open linked draft pull request
+      - name: Open linked pull request
+        id: pull-request
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
         run: |
           set -euo pipefail
-          gh pr create --draft --base main \
+          pr_url="$(gh pr create --base main \
             --head "factory/issue-$ISSUE_NUMBER" \
             --title "Implement documentation fixture for issue #$ISSUE_NUMBER" \
-            --body-file proposal/pr-body.md
+            --body-file proposal/pr-body.md)"
+          pr_id="$(gh pr view "$pr_url" --json id --jq '.id')"
+          printf 'id=%s\n' "$pr_id" >> "$GITHUB_OUTPUT"
+      - name: Enable guarded squash auto-merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_ID: ${{ steps.pull-request.outputs.id }}
+        run: |
+          set -euo pipefail
+          python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
+          method="$(gh api graphql -F pullRequestId="$PR_ID" \
+            -f query='mutation($pullRequestId: ID!) {
+              enablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId, mergeMethod: SQUASH}) {
+                pullRequest { autoMergeRequest { mergeMethod } }
+              }
+            }' --jq '.data.enablePullRequestAutoMerge.pullRequest.autoMergeRequest.mergeMethod')"
+          if [ "$method" != "SQUASH" ]; then
+            echo "::error::Squash auto-merge was not enabled"
+            exit 1
+          fi

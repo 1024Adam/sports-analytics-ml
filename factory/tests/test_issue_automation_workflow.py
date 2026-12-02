@@ -86,7 +86,7 @@ def test_untrusted_validation_has_no_secrets_write_permissions_or_persisted_chec
     None
 ):
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    validate = _job(workflow, "validate-and-test", "create-draft-pr")
+    validate = _job(workflow, "validate-and-test", "create-pr")
     assert "permissions:\n      contents: read" in validate
     assert "GEMINI_API_KEY" not in validate
     assert "FACTORY_APP_PRIVATE_KEY" not in validate
@@ -105,7 +105,7 @@ def test_untrusted_validation_has_no_secrets_write_permissions_or_persisted_chec
 
 def test_trusted_job_revalidates_exact_patch_and_does_not_execute_it() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    pr = _job(workflow, "create-draft-pr", None)
+    pr = _job(workflow, "create-pr", None)
     assert "needs: [authorize, plan, validate-and-test]" in workflow
     assert "permissions: {}" in pr
     assert "EXPECTED_PATCH_SHA" in pr
@@ -114,6 +114,11 @@ def test_trusted_job_revalidates_exact_patch_and_does_not_execute_it() -> None:
     assert "git apply --check proposal/change.diff" in pr
     assert "pytest" not in pr
     assert ".github/pull_request_template.md" in pr
-    assert "--draft" in pr
+    assert "gh pr create --base main" in pr
+    assert "--draft" not in pr
+    assert "verify-auto-merge-guardrails" in pr
+    assert "enablePullRequestAutoMerge" in pr
+    assert "mergeMethod: SQUASH" in pr
+    assert "gh pr merge" not in pr
     assert "permission-contents: write" in pr
     assert "permission-pull-requests: write" in pr

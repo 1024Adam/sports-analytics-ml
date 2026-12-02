@@ -23,6 +23,7 @@ from factory.issue_automation import (
     render_pr_body,
     retry_key,
     sha256_file,
+    validate_auto_merge_rules,
     validate_fixture_target,
     validate_manifest,
     validate_unified_patch,
@@ -70,6 +71,104 @@ def test_deduplication_is_issue_scoped() -> None:
     assert retry_key(47) == "factory-issue-47"
     with pytest.raises(FactoryStop, match="Duplicate"):
         reject_duplicate({"factory/issue-47"}, 47)
+
+
+def _merge_rules() -> list[dict[str, object]]:
+    return [
+        {
+            "type": "pull_request",
+            "ruleset_id": 1,
+            "parameters": {"required_approving_review_count": 1},
+        },
+        {
+            "type": "required_status_checks",
+            "ruleset_id": 1,
+            "parameters": {
+                "required_status_checks": [
+                    {"context": automation.REQUIRED_CI_CONTEXT, "integration_id": 15368}
+                ]
+            },
+        },
+    ]
+
+
+def test_auto_merge_requires_unbypassable_approval_and_ci() -> None:
+    rules = _merge_rules()
+    validate_auto_merge_rules(rules, {1: "never"})
+    with pytest.raises(FactoryStop, match="bypass"):
+        validate_auto_merge_rules(rules, {1: "always"})
+    with pytest.raises(FactoryStop, match="bypass"):
+        validate_auto_merge_rules(rules, {})
+    with pytest.raises(FactoryStop, match="approval and the required CI"):
+        validate_auto_merge_rules(rules[:1], {1: "never"})
+    with pytest.raises(FactoryStop, match="approval and the required CI"):
+        validate_auto_merge_rules(rules[1:], {1: "never"})
+
+    rules[1]["parameters"] = {
+        "required_status_checks": [
+            {"context": automation.REQUIRED_CI_CONTEXT, "integration_id": 123}
+        ]
+    }
+    with pytest.raises(FactoryStop, match="approval and the required CI"):
+        validate_auto_merge_rules(rules, {1: "never"})
+
+
+def test_auto_merge_rules_reject_malformed_input() -> None:
+    with pytest.raises(FactoryStop, match="Cannot verify"):
+        validate_auto_merge_rules(None, {})
+    rules = _merge_rules()
+    rules[0]["parameters"] = {"required_approving_review_count": True}
+    with pytest.raises(FactoryStop, match="approval and the required CI"):
+        validate_auto_merge_rules(rules, {1: "never"})
+
+
+def test_auto_merge_guardrails_query_rules_with_app_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rules = [{**rule, "ruleset_source_type": "Repository"} for rule in _merge_rules()]
+    calls: list[list[str]] = []
+
+    def fake_run(
+        command: list[str], *, check: bool, capture_output: bool, text: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert check and capture_output and text
+        calls.append(command)
+        if "/rules/branches/main?" in command[2]:
+            return subprocess.CompletedProcess(command, 0, json.dumps([rules]), "")
+        return subprocess.CompletedProcess(
+            command, 0, json.dumps({"current_user_can_bypass": "never"}), ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    automation.verify_auto_merge_guardrails("owner/repo")
+    assert calls[0][-2:] == ["--paginate", "--slurp"]
+    assert all(call[:2] == ["gh", "api"] for call in calls)
+    assert any(call[2] == "repos/owner/repo/rulesets/1" for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("source_type", "details", "message"),
+    [
+        ("Repository", "{}", "Cannot verify Factory App bypass"),
+        ("Repository", "not-json", "Cannot query GitHub merge guardrails"),
+        ("Organization", "{}", "Cannot verify non-repository ruleset"),
+    ],
+)
+def test_auto_merge_guardrails_fail_closed_on_unverifiable_api_responses(
+    monkeypatch: pytest.MonkeyPatch, source_type: str, details: str, message: str
+) -> None:
+    rules = [{**rule, "ruleset_source_type": source_type} for rule in _merge_rules()]
+
+    def fake_run(
+        command: list[str], *, check: bool, capture_output: bool, text: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert check and capture_output and text
+        response = json.dumps([rules]) if "/rules/branches/main?" in command[2] else details
+        return subprocess.CompletedProcess(command, 0, response, "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FactoryStop, match=message):
+        automation.verify_auto_merge_guardrails("owner/repo")
 
 
 @pytest.mark.parametrize(

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from email.message import Message
@@ -25,6 +26,7 @@ MAX_ISSUE_CONTEXT_BYTES = 100_000
 MAX_PROVIDER_RESPONSE_BYTES = 1_048_576
 MAX_SOURCE_BYTES = 100_000
 MAX_PROMPT_BYTES = 300_000
+REQUIRED_CI_CONTEXT = "Lint, Type Check & Offline Tests"
 
 
 class FactoryStop(RuntimeError):
@@ -63,6 +65,79 @@ def reject_duplicate(existing_heads: set[str], issue_number: int) -> None:
 
 def retry_key(issue_number: int) -> str:
     return f"factory-issue-{issue_number}"
+
+
+def validate_auto_merge_rules(rules: object, bypass: dict[int, str]) -> None:
+    if not isinstance(rules, list):
+        raise FactoryStop("Cannot verify main branch rules")
+    approval = False
+    ci = False
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise FactoryStop("Cannot verify main branch rules")
+        kind = rule.get("type")
+        if kind not in {"pull_request", "required_status_checks"}:
+            continue
+        ruleset_id = rule.get("ruleset_id")
+        parameters = rule.get("parameters")
+        if (
+            not isinstance(ruleset_id, int)
+            or isinstance(ruleset_id, bool)
+            or not isinstance(parameters, dict)
+        ):
+            raise FactoryStop("Cannot verify main branch rules")
+        if bypass.get(ruleset_id) != "never":
+            raise FactoryStop("Factory App can bypass or cannot verify required branch rules")
+        if kind == "pull_request":
+            count = parameters.get("required_approving_review_count")
+            approval |= isinstance(count, int) and not isinstance(count, bool) and count >= 1
+        else:
+            checks = parameters.get("required_status_checks")
+            if not isinstance(checks, list):
+                raise FactoryStop("Cannot verify required CI checks")
+            ci |= any(
+                isinstance(check, dict)
+                and check.get("context") == REQUIRED_CI_CONTEXT
+                and check.get("integration_id") == 15368
+                for check in checks
+            )
+    if not approval or not ci:
+        raise FactoryStop("Auto-merge requires a human approval and the required CI check")
+
+
+def verify_auto_merge_guardrails(repository: str) -> None:
+    def api(endpoint: str, *, paginate: bool = False) -> Any:
+        command = ["gh", "api", endpoint]
+        if paginate:
+            command.extend(["--paginate", "--slurp"])
+        try:
+            result = subprocess.run(command, check=True, capture_output=True, text=True)
+            return json.loads(result.stdout)
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+            raise FactoryStop(f"Cannot query GitHub merge guardrails: {endpoint}") from error
+
+    pages = api(f"repos/{repository}/rules/branches/main?per_page=100", paginate=True)
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise FactoryStop("Cannot verify main branch rules")
+    rules = [rule for page in pages for rule in page]
+    bypass: dict[int, str] = {}
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise FactoryStop("Cannot verify main branch rules")
+        if rule.get("type") not in {"pull_request", "required_status_checks"}:
+            continue
+        ruleset_id = rule.get("ruleset_id")
+        if not isinstance(ruleset_id, int) or isinstance(ruleset_id, bool):
+            raise FactoryStop("Cannot verify main branch rules")
+        if rule.get("ruleset_source_type") != "Repository":
+            raise FactoryStop("Cannot verify non-repository ruleset bypass permissions")
+        details = api(f"repos/{repository}/rulesets/{ruleset_id}")
+        if not isinstance(details, dict) or not isinstance(
+            details.get("current_user_can_bypass"), str
+        ):
+            raise FactoryStop("Cannot verify Factory App bypass permissions")
+        bypass[ruleset_id] = details["current_user_can_bypass"]
+    validate_auto_merge_rules(rules, bypass)
 
 
 @dataclass(frozen=True)
@@ -264,7 +339,7 @@ def _proposal_prompt(proposal_input: dict[str, Any]) -> str:
         f"{proposal_input['documentation_guidance']}\n\n"
         "Follow the pull-request guidance:\n"
         f"{proposal_input['pull_request_guidance']}\n\n"
-        "Use this PR template for the eventual draft PR:\n"
+        "Use this PR template for the eventual PR:\n"
         f"{proposal_input['pull_request_template']}\n\n"
         f"The only permitted content change is adding exactly `{FIXTURE_LINE}` "
         "beneath the `Generated note` heading. Do not edit or remove other content.\n\n"
@@ -421,13 +496,15 @@ def _main(argv: list[str] | None = None) -> int:
     verify.add_argument("--target", required=True)
     verify.add_argument("--expected-patch-sha", required=True)
     verify.add_argument("--expected-plan-sha", required=True)
+    guardrails = subparsers.add_parser("verify-auto-merge-guardrails")
+    guardrails.add_argument("repository")
     args = parser.parse_args(argv)
     try:
         if args.command == "generate":
             hashes = generate_proposal(args.input, args.output, os.environ["GEMINI_API_KEY"])
             for name, value in hashes.items():
                 print(f"{name}={value}")
-        else:
+        elif args.command == "verify":
             validate_manifest(
                 args.manifest,
                 args.patch,
@@ -438,6 +515,8 @@ def _main(argv: list[str] | None = None) -> int:
                 expected_patch_sha=args.expected_patch_sha,
                 expected_plan_sha=args.expected_plan_sha,
             )
+        else:
+            verify_auto_merge_guardrails(args.repository)
     except (FactoryStop, KeyError) as error:
         print(f"Factory stopped: {error}", file=sys.stderr)
         return 1

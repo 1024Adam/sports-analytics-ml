@@ -579,9 +579,10 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    `main` and accepts the exact feature-template-compliant synthetic issue in
    `factory/fixtures/issue.json`, plus one Markdown fixture; it rejects issue
    comments and makes one Gemini request. It validates the untrusted diff in a
-   read-only job, then opens a draft PR through a scoped GitHub App token. It is
-   not a general implementation agent and must remain disabled until maintainers
-   confirm the spending controls documented in [`factory/README.md`](../factory/README.md).
+   read-only job, then opens a PR through a scoped GitHub App token and requests
+   squash auto-merge only when approval and CI rules are verified. It is not a
+   general implementation agent and must remain disabled until maintainers confirm
+   the spending controls documented in [`factory/README.md`](../factory/README.md).
 3. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
    Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources` for hockey and soccer, verifying live reachability and schema contracts without coupling PR checks to third-party uptime. Both sports are checked even if one fails; the workflow still fails for any unhealthy source. Upstream outages or access restrictions (such as an Understat maintenance page or a DailyFaceoff HTTP 403) require the provider to restore access.
 
