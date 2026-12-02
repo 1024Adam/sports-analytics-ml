@@ -1,0 +1,413 @@
+"""Offline tests for fail-closed issue factory controls."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Callable
+from email.message import Message
+from io import BytesIO
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
+
+import factory.issue_automation as automation
+import pytest
+from factory.issue_automation import (
+    APPROVAL_LABEL,
+    FIXTURE_LINE,
+    FIXTURE_TARGET,
+    Authorization,
+    FactoryStop,
+    reject_duplicate,
+    render_pr_body,
+    retry_key,
+    sha256_file,
+    validate_fixture_target,
+    validate_manifest,
+    validate_unified_patch,
+)
+
+PATCH = (
+    f"diff --git a/{FIXTURE_TARGET} b/{FIXTURE_TARGET}\n"
+    f"--- a/{FIXTURE_TARGET}\n"
+    f"+++ b/{FIXTURE_TARGET}\n"
+    "@@ -7,0 +8 @@\n"
+    f"+{FIXTURE_LINE}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("permission", "state", "labels", "live", "confirmation", "message"),
+    [
+        ("read", "open", frozenset({APPROVAL_LABEL}), True, "approve", "not an authorized"),
+        ("write", "open", frozenset({APPROVAL_LABEL}), True, "approve", "not an authorized"),
+        ("admin", "closed", frozenset({APPROVAL_LABEL}), True, "approve", "open issues"),
+        ("admin", "open", frozenset(), True, "approve", "missing required"),
+        ("admin", "open", frozenset({APPROVAL_LABEL}), False, "approve", "disabled"),
+        ("admin", "open", frozenset({APPROVAL_LABEL}), True, "", "confirmation"),
+    ],
+)
+def test_authorization_fails_closed(
+    permission: str,
+    state: str,
+    labels: frozenset[str],
+    live: bool,
+    confirmation: str,
+    message: str,
+) -> None:
+    authorization = Authorization(47, state, labels, permission, live, confirmation)
+    with pytest.raises(FactoryStop, match=message):
+        authorization.authorize()
+
+
+def test_authorization_accepts_maintainer_approval() -> None:
+    Authorization(47, "open", frozenset({APPROVAL_LABEL}), "maintain", True, "approve").authorize()
+
+
+def test_deduplication_is_issue_scoped() -> None:
+    reject_duplicate({"factory/issue-46"}, 47)
+    assert retry_key(47) == "factory-issue-47"
+    with pytest.raises(FactoryStop, match="Duplicate"):
+        reject_duplicate({"factory/issue-47"}, 47)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "../README.md",
+        "/docs/fixture.md",
+        "docs/../README.md",
+        ".github/workflows/ci.yml",
+        "docs/fixture.txt",
+        "docs/sample.md",
+        "",
+    ],
+)
+def test_fixture_target_rejects_out_of_scope_paths(target: str) -> None:
+    with pytest.raises(FactoryStop, match="target"):
+        validate_fixture_target(target)
+
+
+def test_patch_must_change_only_one_approved_existing_markdown_file(tmp_path: Path) -> None:
+    patch = tmp_path / "change.diff"
+    patch.write_text(PATCH, encoding="utf-8")
+    validate_unified_patch(patch, FIXTURE_TARGET)
+
+    patch.write_text(
+        PATCH + PATCH.replace(FIXTURE_TARGET, "factory/fixtures/other.md"),
+        encoding="utf-8",
+    )
+    with pytest.raises(FactoryStop, match="exactly"):
+        validate_unified_patch(patch, FIXTURE_TARGET)
+
+    patch.write_text(
+        f"diff --git a/{FIXTURE_TARGET} b/{FIXTURE_TARGET}\nGIT binary patch\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(FactoryStop, match="Binary"):
+        validate_unified_patch(patch, FIXTURE_TARGET)
+
+    patch.write_text("hello\n", encoding="utf-8")
+    with pytest.raises(FactoryStop, match="unified"):
+        validate_unified_patch(patch, FIXTURE_TARGET)
+
+    patch.write_text(PATCH.replace(FIXTURE_LINE, "another sentence"), encoding="utf-8")
+    with pytest.raises(FactoryStop, match="exact approved"):
+        validate_unified_patch(patch, FIXTURE_TARGET)
+
+
+def test_fixture_patch_applies_to_the_real_fixture_document(tmp_path: Path) -> None:
+    source = Path(__file__).resolve().parents[1] / "fixtures" / "documentation-fixture.md"
+    target = tmp_path / FIXTURE_TARGET
+    target.parent.mkdir(parents=True)
+    target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    patch = tmp_path / "change.diff"
+    patch.write_text(PATCH, encoding="utf-8")
+
+    check = subprocess.run(
+        ["git", "apply", "--check", str(patch)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert check.returncode == 0, check.stderr
+    apply = subprocess.run(
+        ["git", "apply", str(patch)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert apply.returncode == 0, apply.stderr
+    assert target.read_text(encoding="utf-8").count(FIXTURE_LINE) == 1
+
+
+def _write_proposal(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
+    patch = tmp_path / "change.diff"
+    plan = tmp_path / "plan.md"
+    manifest_path = tmp_path / "manifest.json"
+    patch.write_text(PATCH, encoding="utf-8")
+    plan.write_text("Update the fixture documentation.", encoding="utf-8")
+    manifest = {
+        "base_sha": "base",
+        "patch_sha": sha256_file(patch),
+        "plan_sha": sha256_file(plan),
+        "issue_number": 47,
+        "target": FIXTURE_TARGET,
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    expected_hashes = {"patch_sha": sha256_file(patch), "plan_sha": sha256_file(plan)}
+    return manifest_path, patch, plan, expected_hashes
+
+
+def _validate_proposal(
+    manifest: Path,
+    patch: Path,
+    plan: Path,
+    expected: dict[str, str],
+    *,
+    base: str = "base",
+) -> dict[str, object]:
+    return validate_manifest(
+        manifest,
+        patch,
+        plan,
+        actual_base_sha=base,
+        issue_number=47,
+        target=FIXTURE_TARGET,
+        expected_patch_sha=expected["patch_sha"],
+        expected_plan_sha=expected["plan_sha"],
+    )
+
+
+def test_manifest_rejects_tampered_artifacts_and_stale_revisions(tmp_path: Path) -> None:
+    manifest_path, patch, plan, manifest = _write_proposal(tmp_path)
+    original_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert _validate_proposal(manifest_path, patch, plan, manifest)["issue_number"] == 47
+
+    patch.write_text(PATCH.replace(FIXTURE_LINE, "tampered sentence"), encoding="utf-8")
+    tampered_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tampered_manifest["patch_sha"] = sha256_file(patch)
+    manifest_path.write_text(json.dumps(tampered_manifest), encoding="utf-8")
+    with pytest.raises(FactoryStop, match="integrity"):
+        _validate_proposal(manifest_path, patch, plan, manifest)
+
+    patch.write_text(PATCH, encoding="utf-8")
+    manifest_path.write_text(
+        json.dumps({**tampered_manifest, "patch_sha": manifest["patch_sha"]}), encoding="utf-8"
+    )
+    plan.write_text("Tampered plan.", encoding="utf-8")
+    tampered_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tampered_manifest["plan_sha"] = sha256_file(plan)
+    manifest_path.write_text(json.dumps(tampered_manifest), encoding="utf-8")
+    with pytest.raises(FactoryStop, match="integrity"):
+        _validate_proposal(manifest_path, patch, plan, manifest)
+
+    plan.write_text("Update the fixture documentation.", encoding="utf-8")
+    manifest_path.write_text(json.dumps(original_manifest), encoding="utf-8")
+    with pytest.raises(FactoryStop, match="stale"):
+        _validate_proposal(manifest_path, patch, plan, manifest, base="different")
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self.status = status
+        self._body = body
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def read(self, size: int = -1) -> bytes:
+        return self._body if size < 0 else self._body[:size]
+
+
+class _FakeOpener:
+    def __init__(self, open_request: Callable[[Request, int], _FakeResponse]) -> None:
+        self._open_request = open_request
+
+    def open(self, request: Request, timeout: int) -> _FakeResponse:
+        return self._open_request(request, timeout)
+
+
+def _provider_response(plan: str, diff: str) -> bytes:
+    text = json.dumps({"plan": plan, "diff": diff})
+    return json.dumps(
+        {
+            "candidates": [
+                {
+                    "finishReason": "STOP",
+                    "content": {"parts": [{"text": text}]},
+                }
+            ]
+        }
+    ).encode()
+
+
+def _proposal_input() -> dict[str, object]:
+    return {
+        "issue": {
+            "title": 'Fixture "title"',
+            "body": "Update this guide.",
+            "comments": ['Please include a quoted phrase: "sample".'],
+        },
+        "issue_number": 47,
+        "target": FIXTURE_TARGET,
+        "source": "Old documentation.",
+        "base_sha": "base",
+        "implementation_guidance": "Follow issue acceptance criteria.",
+        "documentation_guidance": "Update only relevant docs.",
+        "pull_request_guidance": "Use the repository PR template.",
+        "pull_request_template": "## Summary\nCloses #",
+    }
+
+
+def test_proposal_request_is_single_bounded_json_safe_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_urlopen(request: Request, timeout: int) -> _FakeResponse:
+        assert timeout == 60
+        assert request.full_url == automation.GEMINI_URL
+        assert isinstance(request.data, bytes)
+        payload = json.loads(request.data)
+        prompt = payload["contents"][0]["parts"][0]["text"]
+        assert 'Fixture \\"title\\"' in prompt
+        assert 'quoted phrase: \\"sample\\"' in prompt
+        calls.append(payload)
+        return _FakeResponse(_provider_response("Update the guide.", PATCH))
+
+    monkeypatch.setattr(
+        automation,
+        "_opener_without_redirects",
+        lambda: _FakeOpener(fake_urlopen),
+    )
+    input_path = tmp_path / "input.json"
+    input_path.write_text(json.dumps(_proposal_input()), encoding="utf-8")
+    output = tmp_path / "proposal"
+    hashes = automation.generate_proposal(input_path, output, "test-key")
+    assert len(calls) == 1
+    assert hashes == {
+        "patch_sha": sha256_file(output / "change.diff"),
+        "plan_sha": sha256_file(output / "plan.md"),
+    }
+    assert (output / "manifest.json").is_file()
+
+
+def test_429_and_provider_failures_stop_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+
+    def rate_limited(*args: object, **kwargs: object) -> _FakeResponse:
+        calls.append(1)
+        raise HTTPError("https://example.invalid", 429, "quota", Message(), BytesIO())
+
+    monkeypatch.setattr(
+        automation,
+        "_opener_without_redirects",
+        lambda: _FakeOpener(rate_limited),
+    )
+    with pytest.raises(FactoryStop, match="no retry or model switch"):
+        automation.request_once("https://example.invalid", "key", {})
+    assert len(calls) == 1
+
+    def unavailable(*args: object, **kwargs: object) -> _FakeResponse:
+        calls.append(1)
+        raise URLError("unavailable")
+
+    monkeypatch.setattr(
+        automation,
+        "_opener_without_redirects",
+        lambda: _FakeOpener(unavailable),
+    )
+    with pytest.raises(FactoryStop, match="unavailable"):
+        automation.request_once("https://example.invalid", "key", {})
+    assert len(calls) == 2
+
+
+def test_nonretryable_http_status_and_oversized_response_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+
+    def unavailable(*args: object, **kwargs: object) -> _FakeResponse:
+        calls.append(1)
+        raise HTTPError("https://example.invalid", 503, "unavailable", Message(), BytesIO())
+
+    monkeypatch.setattr(
+        automation,
+        "_opener_without_redirects",
+        lambda: _FakeOpener(unavailable),
+    )
+    with pytest.raises(FactoryStop, match="non-retryable HTTP 503"):
+        automation.request_once("https://example.invalid", "key", {})
+    assert len(calls) == 1
+
+    def oversized(*args: object, **kwargs: object) -> _FakeResponse:
+        calls.append(1)
+        return _FakeResponse(b"x" * (automation.MAX_PROVIDER_RESPONSE_BYTES + 1))
+
+    monkeypatch.setattr(
+        automation,
+        "_opener_without_redirects",
+        lambda: _FakeOpener(oversized),
+    )
+    with pytest.raises(FactoryStop, match="size limit"):
+        automation.request_once("https://example.invalid", "key", {})
+    assert len(calls) == 2
+
+
+def test_unknown_quota_does_not_prevent_request_and_missing_key_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+
+    def available(*args: object, **kwargs: object) -> _FakeResponse:
+        calls.append(1)
+        return _FakeResponse(b"{}")
+
+    monkeypatch.setattr(
+        automation,
+        "_opener_without_redirects",
+        lambda: _FakeOpener(available),
+    )
+    assert automation.request_once("https://example.invalid", "key", {}).status == 200
+    assert calls == [1]
+
+    with pytest.raises(FactoryStop, match="credentials are missing"):
+        automation.request_once("https://example.invalid", "", {})
+    assert calls == [1]
+
+
+def test_provider_opener_does_not_follow_redirects() -> None:
+    handler = automation._NoRedirectHandler()
+    request = Request("https://example.invalid")
+    assert (
+        handler.redirect_request(
+            request,
+            BytesIO(),
+            302,
+            "Found",
+            Message(),
+            "https://redirect.invalid",
+        )
+        is None
+    )
+
+
+def test_rendered_pr_uses_repository_template_and_truthful_gate_results() -> None:
+    template = Path(__file__).resolve().parents[2] / ".github" / "pull_request_template.md"
+    body = render_pr_body(template, 47, FIXTURE_TARGET, "Update the guide.")
+    assert body.index("## Summary") < body.index("## Changes") < body.index("## Verification")
+    assert body.index("## Verification") < body.index("## Checklist")
+    assert "Closes #47" in body
+    assert "Update the guide." in body
+    assert "`uv run pytest --cov=sports_ml --cov-fail-under=90` — passed" in body
+    assert "N/A: documentation-only fixture" in body
+    assert f"Updates `{FIXTURE_TARGET}`" in body
