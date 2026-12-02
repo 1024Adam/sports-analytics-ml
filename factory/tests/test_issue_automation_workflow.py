@@ -91,6 +91,7 @@ def test_untrusted_validation_has_no_secrets_write_permissions_or_persisted_chec
     assert "GEMINI_API_KEY" not in validate
     assert "FACTORY_APP_PRIVATE_KEY" not in validate
     assert "persist-credentials: false" in validate
+    assert "enable-cache: false" in validate
     assert "uv sync --locked --dev" in validate
     assert "uv run ruff check ." in validate
     assert "uv run ruff format --check ." in validate
