@@ -32,8 +32,10 @@ issue. Any deviation stops before provider access.
 3. The proposal is a plan, one-file Git unified diff (including `diff --git`,
    `---`/`+++`, and one hunk), and manifest. A missing final newline is normalized;
    otherwise malformed output stops before artifact upload. There is no retry or
-   model switch. Hashes are passed separately through the workflow job outputs so
-   changing both an artifact and its manifest does not bypass validation.
+   model switch. When added lines do not match the fixture, the error reports only
+   counts of added, exact-sentence, and blank lines, not untrusted provider content.
+   Hashes are passed separately through the workflow job outputs so changing both
+   an artifact and its manifest does not bypass validation.
 4. The untrusted-code job has read-only contents permission, no provider/repository
    secrets or write token, and checkout credential persistence disabled. It
    revalidates the base, issue, target, patch and plan hashes; applies only the

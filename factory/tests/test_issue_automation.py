@@ -117,6 +117,25 @@ def test_patch_must_change_only_one_approved_existing_markdown_file(tmp_path: Pa
         validate_unified_patch(patch, FIXTURE_TARGET)
 
 
+@pytest.mark.parametrize(
+    ("additions", "counts"),
+    [
+        (f"+{FIXTURE_LINE}\n+\n", "added lines: 2; exact sentence lines: 1; blank added lines: 1"),
+        ("+untrusted text\n", "added lines: 1; exact sentence lines: 0; blank added lines: 0"),
+        ("", "added lines: 0; exact sentence lines: 0; blank added lines: 0"),
+    ],
+)
+def test_invalid_additions_report_counts_without_provider_content(
+    tmp_path: Path, additions: str, counts: str
+) -> None:
+    patch = tmp_path / "change.diff"
+    patch.write_text(PATCH.replace(f"+{FIXTURE_LINE}\n", additions), encoding="utf-8")
+    with pytest.raises(FactoryStop) as error:
+        validate_unified_patch(patch, FIXTURE_TARGET)
+    assert counts in str(error.value)
+    assert "untrusted text" not in str(error.value)
+
+
 @pytest.mark.parametrize("existing_completion", [False, True])
 def test_fixture_patch_applies_to_the_real_fixture_document(
     tmp_path: Path, existing_completion: bool
@@ -280,6 +299,8 @@ def test_proposal_prompt_requires_complete_git_diff_headers() -> None:
     assert f"`diff --git a/{FIXTURE_TARGET} b/{FIXTURE_TARGET}`" in prompt
     assert f"`--- a/{FIXTURE_TARGET}` and `+++ b/{FIXTURE_TARGET}`" in prompt
     assert "exactly one valid hunk whose first line starts with `@@ `" in prompt
+    assert f"exactly one addition line: `+{FIXTURE_LINE}`" in prompt
+    assert "Do not add blank lines" in prompt
     assert "Do not put any prefix or Markdown fences around the diff string" in prompt
     assert "end it with a newline" in prompt
 
@@ -335,6 +356,27 @@ def test_proposal_request_is_single_bounded_and_normalizes_patch_output(
         check=False,
     )
     assert check.returncode == 0, check.stderr
+
+
+def test_proposal_with_extra_addition_stops_without_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def fake_urlopen(request: Request, timeout: int) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        return _FakeResponse(_provider_response("Update the guide.", PATCH + "+\n"))
+
+    monkeypatch.setattr(automation, "_opener_without_redirects", lambda: _FakeOpener(fake_urlopen))
+    input_path = tmp_path / "input.json"
+    input_path.write_text(json.dumps(_proposal_input()), encoding="utf-8")
+    output = tmp_path / "proposal"
+
+    with pytest.raises(FactoryStop, match="blank added lines: 1"):
+        automation.generate_proposal(input_path, output, "test-key")
+    assert calls == 1
+    assert not (output / "manifest.json").exists()
 
 
 def test_429_and_provider_failures_stop_without_retry(
