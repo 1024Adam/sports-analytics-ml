@@ -9,19 +9,15 @@ general issue implementation agent or a live automated issue-to-PR system.
 The manual `Trusted documentation fixture` workflow supports only this exact
 synthetic fixture issue; it is not a general issue runner:
 
-```text
-Factory fixture target: factory/fixtures/documentation-fixture.md
-
-Append the exact sentence `Factory fixture implementation complete.` beneath the `Generated note` heading.
-```
-
-Use the exact title `Factory fixture: append completion sentence`. The issue must
-be open, carry the maintainer-applied `factory-approved` label, and have no
-comments. Only a repository admin or maintainer can dispatch it and enter
-`approve`; the repository variable `FACTORY_LIVE_ENABLED` must equal `true`. The
-workflow rejects an existing factory branch or PR and checks for queued or
-in-progress runs for the same issue. Any deviation in the title, body, target, or
-comments stops before provider access.
+Create it using the exact title and complete feature-template-compliant body in
+[`fixtures/issue.json`](./fixtures/issue.json). The workflow reads this canonical
+definition from the same commit as the workflow and rejects any title or body
+deviation. The issue must be open, carry the maintainer-applied
+`factory-approved` label, and have no comments. Only a repository admin or
+maintainer can dispatch it and enter `approve`; the repository variable
+`FACTORY_LIVE_ENABLED` must equal `true`. The workflow rejects an existing
+factory branch or PR and checks for queued or in-progress runs for the same
+issue. Any deviation stops before provider access.
 
 ### Data flow and privilege boundaries
 

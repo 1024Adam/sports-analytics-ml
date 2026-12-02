@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "issue-automation.yml"
+FIXTURE_ISSUE = WORKFLOW.parents[2] / "factory" / "fixtures" / "issue.json"
 
 
 def _job(workflow: str, name: str, next_name: str | None) -> str:
@@ -27,6 +29,10 @@ def test_workflow_is_manual_and_serializes_issue_runs() -> None:
 def test_authorization_requires_maintainer_label_confirmation_and_single_target() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     authorize = _job(workflow, "authorize", "plan")
+    assert "ref: ${{ github.sha }}" in authorize
+    assert "context.ref !== 'refs/heads/main'" in authorize
+    assert "factory/fixtures/issue.json" in authorize
+    assert "issue.data.title !== expectedTitle || normalizedBody !== expectedBody" in authorize
     assert "MAINTAINER_CONFIRMATION" in authorize
     assert "FACTORY_LIVE_ENABLED" in authorize
     assert "permission.data.role_name" in authorize
@@ -34,13 +40,31 @@ def test_authorization_requires_maintainer_label_confirmation_and_single_target(
     assert "factory-approved" in authorize
     assert "Only open issues" in authorize
     assert "context.payload.repository.fork" in authorize
-    assert "Factory fixture target" in authorize
-    assert "Factory fixture: append completion sentence" in authorize
     assert "factory/fixtures/documentation-fixture.md" in authorize
     assert "comments.length !== 0" in authorize
     assert "A factory branch already exists" in authorize
     assert "A factory pull request already exists" in authorize
     assert "issues.listComments" in authorize
+
+
+def test_canonical_fixture_issue_fills_the_feature_template() -> None:
+    fixture = json.loads(FIXTURE_ISSUE.read_text(encoding="utf-8"))
+    body = fixture["body"]
+
+    assert fixture["title"] == "Factory fixture: append completion sentence"
+    assert len(fixture["title"]) < 70
+    assert fixture["target"] == "factory/fixtures/documentation-fixture.md"
+    assert [line for line in body.splitlines() if line.startswith("## ")] == [
+        "## Summary",
+        "## Scope",
+        "## Leakage & data considerations",
+        "## Acceptance criteria",
+        "## Out of scope",
+    ]
+    assert "N/A:" in body
+    assert fixture["target"] in body
+    assert "Factory fixture implementation complete." in body
+    assert "<!--" not in body
 
 
 def test_provider_gets_only_bounded_issue_and_repository_document_context() -> None:

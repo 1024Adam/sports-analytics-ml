@@ -34,6 +34,11 @@ jobs:
       target: ${{ steps.check.outputs.target }}
       base_sha: ${{ steps.check.outputs.base_sha }}
     steps:
+      - name: Checkout canonical fixture definition
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Require explicit maintainer opt-in
         id: check
         uses: actions/github-script@v7
@@ -43,6 +48,14 @@ jobs:
           FACTORY_LIVE_ENABLED: ${{ vars.FACTORY_LIVE_ENABLED }}
         with:
           script: |
+            const fs = require('fs');
+            if (context.ref !== 'refs/heads/main') {
+              core.setFailed('Factory runs must use the default main branch workflow');
+              return;
+            }
+            const fixture = JSON.parse(
+              fs.readFileSync('factory/fixtures/issue.json', 'utf8')
+            );
             const issueNumber = Number(process.env.ISSUE_NUMBER);
             if (context.payload.repository.fork) {
               core.setFailed('Factory runs are not allowed from forks');
@@ -82,13 +95,13 @@ jobs:
               core.setFailed('Issue is missing the factory-approved label');
               return;
             }
-            const target = 'factory/fixtures/documentation-fixture.md';
-            const expectedTitle = 'Factory fixture: append completion sentence';
-            const expectedBody = [
-              `Factory fixture target: ${target}`,
-              '',
-              'Append the exact sentence `Factory fixture implementation complete.` beneath the `Generated note` heading.',
-            ].join('\n');
+            const target = fixture.target;
+            const expectedTitle = fixture.title;
+            const expectedBody = fixture.body;
+            if (target !== 'factory/fixtures/documentation-fixture.md') {
+              core.setFailed('Canonical fixture target is not the approved synthetic file');
+              return;
+            }
             const normalizedBody = (issue.data.body || '').replace(/\r\n/g, '\n').trim();
             if (issue.data.title !== expectedTitle || normalizedBody !== expectedBody) {
               core.setFailed('Issue does not match the exact approved documentation fixture');
