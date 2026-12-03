@@ -59,6 +59,7 @@ run_gate() {
           lint-feedback) uv run python -m factory.code_feedback ;;
           format) uv run ruff format --check . ;;
           types) uv run mypy src tests ;;
+          types-feedback) uv run python -m factory.code_feedback types ;;
           acceptance) uv run python "$acceptance" ;;
           tests) uv run pytest --cov=sports_ml --cov-fail-under=90 ;;
           factory-types) uv run mypy factory/tests ;;
@@ -124,6 +125,8 @@ case "${1:-}" in
       feedback="$category"
       if [ "$category" = lint ]; then
         feedback="$(run_gate lint-feedback)"
+      elif [ "$category" = types ]; then
+        feedback="$(run_gate types-feedback)"
       fi
       printf 'result=failed\nfeedback=%s\n' "$feedback" >> "${GITHUB_OUTPUT:?}"
       echo "Isolated validation failed: $category"

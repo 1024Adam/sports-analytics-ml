@@ -1,336 +1,106 @@
-name: Trusted source-free issue proof
-run-name: Source-free issue ${{ inputs.issue_number }} implementation
+name: One-off source-free model comparison
 
 on:
   workflow_dispatch:
-    inputs:
-      issue_number:
-        description: Existing approved source-free proof issue
-        required: true
-        type: number
-      maintainer_confirmation:
-        description: Enter approve to authorize up to three live provider requests
-        required: true
-        type: string
 
 permissions: {}
 
-concurrency:
-  group: factory-issue-${{ inputs.issue_number }}
-  cancel-in-progress: false
-
 jobs:
-  authorize:
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: read
-      contents: read
-      issues: read
-      pull-requests: read
-    outputs:
-      base_sha: ${{ steps.check.outputs.base_sha }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Require exact maintainer-approved issue
-        id: check
-        uses: actions/github-script@v8
-        env:
-          ISSUE_NUMBER: ${{ inputs.issue_number }}
-          CONFIRMATION: ${{ inputs.maintainer_confirmation }}
-          LIVE_ENABLED: ${{ vars.FACTORY_LIVE_ENABLED }}
-        with:
-          script: |
-            const fs = require('fs');
-            const issueNumber = Number(process.env.ISSUE_NUMBER);
-            if (context.ref !== 'refs/heads/main' || context.payload.repository.fork ||
-                issueNumber !== 71 || process.env.CONFIRMATION !== 'approve' ||
-                process.env.LIVE_ENABLED !== 'true') {
-              throw new Error('Invalid branch, issue, confirmation, or live setting');
-            }
-            const permission = await github.rest.repos.getCollaboratorPermissionLevel({
-              owner: context.repo.owner, repo: context.repo.repo, username: context.actor,
-            });
-            if (!['admin', 'maintain'].includes(permission.data.role_name)) {
-              throw new Error('Trigger actor must have admin or maintain permission');
-            }
-            const issue = await github.rest.issues.get({
-              owner: context.repo.owner, repo: context.repo.repo, issue_number: issueNumber,
-            });
-            const body = fs.readFileSync('factory/fixtures/code-issue.md', 'utf8').trim();
-            if (issue.data.state !== 'open' ||
-                issue.data.title !== 'Add fractional-to-decimal odds conversion' ||
-                (issue.data.body || '').replace(/\r\n/g, '\n').trim() !== body ||
-                !issue.data.labels.some(label => (typeof label === 'string' ? label : label.name) === 'factory-approved')) {
-              throw new Error('Issue does not match the approved, opted-in source-free task');
-            }
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner, repo: context.repo.repo, issue_number: issueNumber, per_page: 100,
-            });
-            if (comments.length) throw new Error('Issue comments are not allowed');
-            const branch = `factory/issue-${issueNumber}`;
-            const pulls = await github.paginate(github.rest.pulls.list, {
-              owner: context.repo.owner, repo: context.repo.repo, state: 'all', per_page: 100,
-            });
-            if (pulls.some(pull => pull.head.ref === branch)) throw new Error('Factory PR already exists');
-            try {
-              await github.rest.git.getRef({owner: context.repo.owner, repo: context.repo.repo, ref: `heads/${branch}`});
-              throw new Error('Factory branch already exists');
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
-            for (const status of ['queued', 'in_progress']) {
-              const runs = await github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner, repo: context.repo.repo,
-                workflow_id: 'issue-code-automation.yml', event: 'workflow_dispatch', status, per_page: 100,
-              });
-              if (runs.data.workflow_runs.some(run =>
-                String(run.id) !== String(context.runId) &&
-                run.display_title === `Source-free issue ${issueNumber} implementation`
-              )) throw new Error('Duplicate or concurrent factory run');
-            }
-            const base = await github.rest.repos.getBranch({
-              owner: context.repo.owner, repo: context.repo.repo, branch: 'main',
-            });
-            if (context.sha !== base.data.commit.sha) throw new Error('Main changed after dispatch');
-            core.setOutput('base_sha', base.data.commit.sha);
-
-  plan:
-    needs: authorize
+  generate:
+    if: github.actor == '1024Adam' && github.ref == 'refs/heads/issue-47-model-comparison'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
-      proposal_sha: ${{ steps.proposal.outputs.proposal_sha }}
+      hydrogen_sha: ${{ steps.request.outputs.hydrogen_sha }}
+      lite_sha: ${{ steps.request.outputs.lite_sha }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          ref: ${{ needs.authorize.outputs.base_sha }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - name: Check approved files do not exist
-        run: |
-          set -euo pipefail
-          for file in src/sports_ml/core/market/fractional_odds.py tests/core/market/test_fractional_odds.py; do
-            if [ -e "$file" ] || [ -L "$file" ]; then
-              echo "::error::Approved target already exists: $file"
-              exit 1
-            fi
-          done
-      - name: Request one source-free proposal
-        id: proposal
+      - name: Request one proposal per model
+        id: request
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          BASE_SHA: ${{ github.sha }}
         run: |
-          set -euo pipefail
-          python -m factory.code_automation generate --base-sha "$BASE_SHA" --output proposal >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import factory.code_automation as automation
+
+          for name, model in (
+              ("hydrogen", "gemini-4-hydrogen"),
+              ("lite", "gemini-3.5-flash-lite"),
+          ):
+              automation.GEMINI_URL = (
+                  "https://generativelanguage.googleapis.com/v1beta/models/"
+                  f"{model}:generateContent"
+              )
+              digest = automation.generate(
+                  os.environ["BASE_SHA"], Path(name), os.environ["GEMINI_API_KEY"]
+              )
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print(f"{name}_sha={digest}", file=output)
+              print(f"{model}: proposal received")
+          PY
       - uses: actions/upload-artifact@v6
         with:
-          name: issue-71-code-proposal
+          name: comparison-hydrogen
           path: |
-            proposal/proposal.json
-            proposal/manifest.json
+            hydrogen/proposal.json
+            hydrogen/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: comparison-lite
+          path: |
+            lite/proposal.json
+            lite/manifest.json
           if-no-files-found: error
           retention-days: 1
 
-  validate-and-test:
-    needs: [authorize, plan]
+  validate-hydrogen:
+    needs: generate
+    permissions:
+      contents: read
     uses: ./.github/workflows/issue-code-validation.yml
+    with:
+      base_sha: ${{ github.sha }}
+      proposal_sha: ${{ needs.generate.outputs.hydrogen_sha }}
+      artifact_name: comparison-hydrogen
+
+  validate-lite:
+    needs: generate
     permissions:
       contents: read
-    with:
-      base_sha: ${{ needs.authorize.outputs.base_sha }}
-      proposal_sha: ${{ needs.plan.outputs.proposal_sha }}
-      artifact_name: issue-71-code-proposal
-
-  repair-one:
-    needs: [authorize, validate-and-test]
-    if: needs.validate-and-test.outputs.result == 'failed'
-    uses: ./.github/workflows/issue-code-regeneration.yml
-    permissions:
-      contents: read
-    with:
-      base_sha: ${{ needs.authorize.outputs.base_sha }}
-      feedback: ${{ needs.validate-and-test.outputs.feedback }}
-      artifact_name: issue-71-code-repair-1
-    secrets:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-
-  validate-one:
-    needs: [authorize, repair-one]
     uses: ./.github/workflows/issue-code-validation.yml
-    permissions:
-      contents: read
     with:
-      base_sha: ${{ needs.authorize.outputs.base_sha }}
-      proposal_sha: ${{ needs.repair-one.outputs.proposal_sha }}
-      artifact_name: issue-71-code-repair-1
+      base_sha: ${{ github.sha }}
+      proposal_sha: ${{ needs.generate.outputs.lite_sha }}
+      artifact_name: comparison-lite
 
-  repair-two:
-    needs: [authorize, validate-one]
-    if: needs.validate-one.outputs.result == 'failed'
-    uses: ./.github/workflows/issue-code-regeneration.yml
-    permissions:
-      contents: read
-    with:
-      base_sha: ${{ needs.authorize.outputs.base_sha }}
-      feedback: ${{ needs.validate-one.outputs.feedback }}
-      artifact_name: issue-71-code-repair-2
-    secrets:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-
-  validate-two:
-    needs: [authorize, repair-two]
-    uses: ./.github/workflows/issue-code-validation.yml
-    permissions:
-      contents: read
-    with:
-      base_sha: ${{ needs.authorize.outputs.base_sha }}
-      proposal_sha: ${{ needs.repair-two.outputs.proposal_sha }}
-      artifact_name: issue-71-code-repair-2
-
-  select-final:
-    if: ${{ !cancelled() }}
-    needs: [authorize, plan, validate-and-test, repair-one, validate-one, repair-two, validate-two]
+  report:
+    if: always()
+    needs: [generate, validate-hydrogen, validate-lite]
     runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions: {}
-    outputs:
-      proposal_sha: ${{ steps.select.outputs.proposal_sha }}
-      artifact_name: ${{ steps.select.outputs.artifact_name }}
-      result: ${{ steps.select.outputs.result }}
-    steps:
-      - name: Select exactly the final validated proposal
-        id: select
-        env:
-          AUTH_JOB: ${{ needs.authorize.result }}
-          PLAN_JOB: ${{ needs.plan.result }}
-          FIRST_JOB: ${{ needs.validate-and-test.result }}
-          FIRST_RESULT: ${{ needs.validate-and-test.outputs.result }}
-          FIRST_SHA: ${{ needs.validate-and-test.outputs.proposal_sha }}
-          REPAIR_ONE_JOB: ${{ needs.repair-one.result }}
-          SECOND_JOB: ${{ needs.validate-one.result }}
-          SECOND_RESULT: ${{ needs.validate-one.outputs.result }}
-          SECOND_SHA: ${{ needs.validate-one.outputs.proposal_sha }}
-          REPAIR_TWO_JOB: ${{ needs.repair-two.result }}
-          THIRD_JOB: ${{ needs.validate-two.result }}
-          THIRD_RESULT: ${{ needs.validate-two.outputs.result }}
-          THIRD_SHA: ${{ needs.validate-two.outputs.proposal_sha }}
-        run: |
-          set -euo pipefail
-          if [ "$AUTH_JOB" != success ] || [ "$PLAN_JOB" != success ] || [ "$FIRST_JOB" != success ]; then
-            echo "Authorization, proposal, or initial validation did not complete" >&2; exit 1
-          fi
-          if [ "$FIRST_RESULT" = passed ]; then
-            sha="$FIRST_SHA"; artifact=issue-71-code-proposal-validated; result=passed
-          elif [ "$FIRST_RESULT" = failed ] && [ "$REPAIR_ONE_JOB" = success ] && [ "$SECOND_JOB" = success ]; then
-            if [ "$SECOND_RESULT" = passed ]; then
-              sha="$SECOND_SHA"; artifact=issue-71-code-repair-1-validated; result=passed
-            elif [ "$SECOND_RESULT" = failed ] && [ "$REPAIR_TWO_JOB" = success ] && [ "$THIRD_JOB" = success ]; then
-              case "$THIRD_RESULT" in passed|failed) ;; *) exit 1 ;; esac
-              sha="$THIRD_SHA"; artifact=issue-71-code-repair-2-validated; result="$THIRD_RESULT"
-            else
-              echo "Second validation or regeneration did not complete" >&2; exit 1
-            fi
-          else
-            echo "First validation or regeneration did not complete" >&2; exit 1
-          fi
-          [[ "$sha" =~ ^[0-9a-f]{64}$ ]]
-          printf 'proposal_sha=%s\nartifact_name=%s\nresult=%s\n' "$sha" "$artifact" "$result" >> "$GITHUB_OUTPUT"
-
-  create-pr:
-    needs: [authorize, select-final]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Create least-privileged factory App token
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ vars.FACTORY_APP_ID }}
-          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-          permission-pull-requests: write
-      - uses: actions/checkout@v5
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: true
-          ref: ${{ needs.authorize.outputs.base_sha }}
-      - uses: actions/download-artifact@v7
-        with:
-          name: ${{ needs.select-final.outputs.artifact_name }}
-          path: proposal
-      - name: Verify tested artifact without executing proposed code
+      - name: Report comparison results
         env:
-          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
-          PROPOSAL_SHA: ${{ needs.select-final.outputs.proposal_sha }}
-          GATE_RESULT: ${{ needs.select-final.outputs.result }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GENERATE_JOB: ${{ needs.generate.result }}
+          HYDROGEN_JOB: ${{ needs.validate-hydrogen.result }}
+          HYDROGEN_RESULT: ${{ needs.validate-hydrogen.outputs.result }}
+          LITE_JOB: ${{ needs.validate-lite.result }}
+          LITE_RESULT: ${{ needs.validate-lite.outputs.result }}
         run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$BASE_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
-          python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
-            --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
-          if [ "$GATE_RESULT" = passed ]; then
-            python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
-          fi
-          git config user.name "Factory Bot"
-          git config user.email "factory-bot@users.noreply.github.com"
-          git add -- src/sports_ml/core/market/fractional_odds.py tests/core/market/test_fractional_odds.py
-          git commit -m "Add fractional-to-decimal odds conversion" \
-            -m "Closes #71" \
-            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
-          git push origin HEAD:refs/heads/factory/issue-71
-      - name: Render PR body
-        env:
-          GATE_RESULT: ${{ needs.select-final.outputs.result }}
-        run: |
-          set -euo pipefail
-          case "$GATE_RESULT" in
-            passed) python -m factory.code_automation render-pr --plan proposal/plan.md --output proposal/pr-body.md ;;
-            failed) python -m factory.code_automation render-pr --failed --plan proposal/plan.md --output proposal/pr-body.md ;;
-            *) exit 1 ;;
-          esac
-      - name: Open draft after exhausted validation
-        if: needs.select-final.outputs.result == 'failed'
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          gh pr create --draft --base main --head factory/issue-71 \
-            --title 'Add fractional-to-decimal odds conversion' --body-file proposal/pr-body.md
-      - name: Open ready PR and request guarded squash auto-merge
-        if: needs.select-final.outputs.result == 'passed'
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          pr_url="$(gh pr create --base main --head factory/issue-71 \
-            --title 'Add fractional-to-decimal odds conversion' --body-file proposal/pr-body.md)"
-          pr_id="$(gh pr view "$pr_url" --json id --jq '.id')"
-          python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
-          method="$(gh api graphql -F pullRequestId="$pr_id" \
-            -f query='mutation($pullRequestId: ID!) {
-              enablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId, mergeMethod: SQUASH}) {
-                pullRequest { autoMergeRequest { mergeMethod } }
-              }
-            }' --jq '.data.enablePullRequestAutoMerge.pullRequest.autoMergeRequest.mergeMethod')"
-          if [ "$method" != SQUASH ]; then
-            echo "::error::Squash auto-merge was not enabled"
-            exit 1
-          fi
-      - name: Report exhausted validation
-        if: needs.select-final.outputs.result == 'failed'
-        run: |
-          echo "::error::Validation failed after two regeneration attempts; draft PR requires review."
-          exit 1
+          echo "Generation job: $GENERATE_JOB"
+          echo "Hydrogen validation: $HYDROGEN_JOB / $HYDROGEN_RESULT"
+          echo "Flash-Lite validation: $LITE_JOB / $LITE_RESULT"
+          test "$GENERATE_JOB" = success
+          test "$HYDROGEN_JOB" = success
+          test "$LITE_JOB" = success
+          test "$HYDROGEN_RESULT" = passed
+          test "$LITE_RESULT" = passed

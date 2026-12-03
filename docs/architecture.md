@@ -587,7 +587,7 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    generated code is tested in a network-disabled container with a read-only
    checkout. Parseable candidates receive isolated Ruff import sorting and formatting
    before testing. Up to two fresh proposals may be requested using fixed failure
-   categories and allowlisted Ruff locations and descriptions, without sending
+   categories and allowlisted Ruff and mypy unused-ignore locations and descriptions, without sending
    repository code or raw diagnostics to Gemini.
    A privileged job verifies the final tested artifact before creating a ready PR
    on success or a draft after validation exhaustion. This is not a general
