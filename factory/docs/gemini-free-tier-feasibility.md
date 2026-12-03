@@ -353,6 +353,11 @@ After switching back at the maintainer's request, a further
 also made one request and received HTTP 503 `UNAVAILABLE` for high demand. Its apply
 job was skipped, no test PR was created, and the workflow remains disabled.
 
+An authorized [source-free model comparison](https://github.com/1024Adam/sports-analytics-ml/actions/runs/47198388619)
+made one Hydrogen request using the issue #71 fixture and received HTTP 503.
+The comparison stopped without calling Flash-Lite, executing a proposal, or creating a PR.
+It did not establish the models' relative coding quality or current Flash-Lite availability.
+
 Offline checks exercised eight response-validation cases, including incomplete,
 multi-part, unexpected, and tool-call responses. Mocked GitHub API tests verified the
 fixed-file application, rejection of unexpected input and existing targets, and branch

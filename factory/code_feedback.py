@@ -22,6 +22,9 @@ RULES = {
     "invalid-syntax": "Fix the Python syntax.",
     "future-import": "Use `from __future__ import annotations` for the future import.",
 }
+TYPE_RULES = {
+    "unused-ignore": "Remove the unused type: ignore suppression; retain any needed suppressions.",
+}
 MAX_DIAGNOSTICS = 12
 
 
@@ -74,6 +77,41 @@ def lint_feedback(root: Path) -> str:
     return json.dumps({"category": "lint", "diagnostics": diagnostics}, separators=(",", ":"))
 
 
+def types_feedback(root: Path) -> str:
+    result = subprocess.run(
+        ["uv", "run", "mypy", "src", "tests", "--output", "json"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 1 or not result.stdout or len(result.stdout) > 1_048_576:
+        raise FactoryStop("Cannot collect bounded mypy diagnostics")
+    diagnostics: list[dict[str, Any]] = []
+    try:
+        for line in result.stdout.splitlines():
+            item = json.loads(line)
+            if not isinstance(item, dict):
+                raise FactoryStop("Mypy diagnostic is malformed")
+            path, row, code = item.get("file"), item.get("line"), item.get("code")
+            if (
+                path not in TARGETS
+                or type(row) is not int
+                or not 1 <= row <= 50_000
+                or not isinstance(code, str)
+                or code not in TYPE_RULES
+                or item.get("severity") != "error"
+            ):
+                continue
+            diagnostic = {"path": path, "line": row, "code": code}
+            if diagnostic not in diagnostics:
+                diagnostics.append(diagnostic)
+            if len(diagnostics) == MAX_DIAGNOSTICS:
+                break
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise FactoryStop("Cannot parse mypy diagnostics") from error
+    return json.dumps({"category": "types", "diagnostics": diagnostics}, separators=(",", ":"))
+
+
 def format_feedback(value: str, categories: dict[str, str]) -> str:
     if value in categories:
         return categories[value]
@@ -85,11 +123,13 @@ def format_feedback(value: str, categories: dict[str, str]) -> str:
         raise FactoryStop("Unsupported validation feedback") from error
     if not isinstance(data, dict) or set(data) != {"category", "diagnostics"}:
         raise FactoryStop("Unsupported validation feedback")
-    if data["category"] != "lint" or not isinstance(data["diagnostics"], list):
+    category = data["category"]
+    if category not in ("lint", "types") or not isinstance(data["diagnostics"], list):
         raise FactoryStop("Unsupported validation feedback")
     if len(data["diagnostics"]) > MAX_DIAGNOSTICS:
         raise FactoryStop("Too many validation diagnostics")
-    lines = [categories["lint"]]
+    rules = RULES if category == "lint" else TYPE_RULES
+    lines = [categories[category]]
     for item in data["diagnostics"]:
         if not isinstance(item, dict) or set(item) not in (
             {"path", "line", "code"},
@@ -102,16 +142,19 @@ def format_feedback(value: str, categories: dict[str, str]) -> str:
             or type(line) is not int
             or not 1 <= line <= 50_000
             or not isinstance(code, str)
-            or code not in RULES
+            or code not in rules
         ):
             raise FactoryStop("Invalid validation diagnostic")
         length = item.get("length")
         if "length" in item and (
-            code != "E501" or type(length) is not int or not 1 <= length <= 50_000
+            category != "lint"
+            or code != "E501"
+            or type(length) is not int
+            or not 1 <= length <= 50_000
         ):
             raise FactoryStop("Invalid validation diagnostic")
         detail = f" ({length} characters)" if length is not None else ""
-        lines.append(f"{path}, line {line}{detail}: {RULES[code]}")
+        lines.append(f"{path}, line {line}{detail}: {rules[code]}")
     return " ".join(lines)
 
 
@@ -149,6 +192,8 @@ if __name__ == "__main__":
 
     if sys.argv[1:] == ["format"]:
         format_candidate(Path("/output"))
+    elif sys.argv[1:] == ["types"]:
+        print(types_feedback(Path.cwd()))
     elif not sys.argv[1:]:
         print(lint_feedback(Path.cwd()))
     else:

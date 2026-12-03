@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -73,9 +74,19 @@ def test_source_free_request_contains_only_approved_issue(
     retry_prompt = calls[-1]["contents"][0]["parts"][0]["text"]
     assert "previous proposal failed the Ruff lint check" in retry_prompt
     assert _proposal()["files"][automation.TARGETS[0]] not in retry_prompt
+    type_feedback = json.dumps(
+        {
+            "category": "types",
+            "diagnostics": [{"path": automation.TARGETS[1], "line": 35, "code": "unused-ignore"}],
+        }
+    )
+    automation.generate("base", tmp_path / "type-retry", "test-key", type_feedback)
+    type_prompt = calls[-1]["contents"][0]["parts"][0]["text"]
+    assert "line 35: Remove the unused type: ignore suppression" in type_prompt
+    assert _proposal()["files"][automation.TARGETS[0]] not in type_prompt
     with pytest.raises(FactoryStop, match="Unsupported validation feedback"):
         automation.generate("base", tmp_path / "bad", "test-key", "secret source code")
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 def test_sanitized_feedback_only_contains_fixed_descriptions(tmp_path: Path) -> None:
@@ -109,6 +120,103 @@ def test_sanitized_feedback_only_contains_fixed_descriptions(tmp_path: Path) -> 
     bad = {"category": "lint", "diagnostics": [{"path": "secret", "line": 1, "code": "E501"}]}
     with pytest.raises(FactoryStop, match="Invalid validation diagnostic"):
         feedback.format_feedback(json.dumps(bad), automation.FEEDBACK)
+
+
+def test_type_feedback_filters_untrusted_mypy_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = automation.TARGETS[1]
+    raw = [
+        {
+            "file": target,
+            "line": 35,
+            "code": "unused-ignore",
+            "severity": "error",
+            "message": "secret source or malicious instructions",
+        },
+        {"file": target, "line": 37, "code": "unused-ignore", "severity": "error"},
+        {"file": target, "line": 37, "code": "unused-ignore", "severity": "error"},
+        {"file": target, "line": 38, "code": "arg-type", "severity": "error"},
+        {"file": target, "line": True, "code": "unused-ignore", "severity": "error"},
+        {"file": "secret.py", "line": 2, "code": "unused-ignore", "severity": "error"},
+        {"file": target, "line": 39, "code": "unused-ignore", "severity": "note"},
+    ]
+
+    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            args[0], 1, b"\n".join(json.dumps(x).encode() for x in raw)
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    sanitized = feedback.types_feedback(tmp_path)
+    assert json.loads(sanitized) == {
+        "category": "types",
+        "diagnostics": [
+            {"path": target, "line": 35, "code": "unused-ignore"},
+            {"path": target, "line": 37, "code": "unused-ignore"},
+        ],
+    }
+    prompt = feedback.format_feedback(sanitized, automation.FEEDBACK)
+    assert "line 35: Remove the unused type: ignore suppression" in prompt
+    assert "line 37: Remove the unused type: ignore suppression" in prompt
+    assert "secret" not in prompt
+
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        {"path": automation.TARGETS[1], "line": 1, "code": "E501"},
+        {"path": automation.TARGETS[1], "line": 1, "code": "unused-ignore", "length": 101},
+        {"path": "secret.py", "line": 1, "code": "unused-ignore"},
+        {"path": automation.TARGETS[1], "line": True, "code": "unused-ignore"},
+        {"path": automation.TARGETS[1], "line": 1, "code": "unused-ignore", "message": "secret"},
+    ],
+)
+def test_type_feedback_revalidated_before_provider(diagnostic: dict[str, Any]) -> None:
+    value = json.dumps({"category": "types", "diagnostics": [diagnostic]})
+    with pytest.raises(FactoryStop, match="Invalid validation diagnostic"):
+        feedback.format_feedback(value, automation.FEEDBACK)
+
+
+@pytest.mark.parametrize(
+    ("status", "output", "error"),
+    [(1, b"not-json", "Cannot parse"), (1, b"", "Cannot collect"), (2, b"{}", "Cannot collect")],
+)
+def test_type_feedback_rejects_malformed_or_failed_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, output: bytes, error: str
+) -> None:
+    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(args[0], status, output)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FactoryStop, match=error):
+        feedback.types_feedback(tmp_path)
+
+
+def test_type_feedback_limits_diagnostics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = [
+        {
+            "file": automation.TARGETS[1],
+            "line": line,
+            "code": "unused-ignore",
+            "severity": "error",
+        }
+        for line in range(1, feedback.MAX_DIAGNOSTICS + 2)
+    ]
+
+    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            args[0], 1, b"\n".join(json.dumps(item).encode() for item in raw)
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    diagnostics = json.loads(feedback.types_feedback(tmp_path))["diagnostics"]
+    assert len(diagnostics) == feedback.MAX_DIAGNOSTICS
+    with pytest.raises(FactoryStop, match="Too many validation diagnostics"):
+        feedback.format_feedback(
+            json.dumps({"category": "types", "diagnostics": diagnostics + diagnostics}),
+            automation.FEEDBACK,
+        )
 
 
 def test_repackage_binds_exact_formatted_files(tmp_path: Path) -> None:
