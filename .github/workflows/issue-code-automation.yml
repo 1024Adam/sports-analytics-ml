@@ -9,7 +9,7 @@ on:
         required: true
         type: number
       maintainer_confirmation:
-        description: Enter approve to authorize one live provider request
+        description: Enter approve to authorize up to three live provider requests
         required: true
         type: string
 
@@ -141,35 +141,111 @@ jobs:
 
   validate-and-test:
     needs: [authorize, plan]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    uses: ./.github/workflows/issue-code-validation.yml
     permissions:
       contents: read
+    with:
+      base_sha: ${{ needs.authorize.outputs.base_sha }}
+      proposal_sha: ${{ needs.plan.outputs.proposal_sha }}
+      artifact_name: issue-66-code-proposal
+
+  repair-one:
+    needs: [authorize, validate-and-test]
+    if: needs.validate-and-test.outputs.result == 'failed'
+    uses: ./.github/workflows/issue-code-regeneration.yml
+    permissions:
+      contents: read
+    with:
+      base_sha: ${{ needs.authorize.outputs.base_sha }}
+      feedback: ${{ needs.validate-and-test.outputs.feedback }}
+      artifact_name: issue-66-code-repair-1
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+  validate-one:
+    needs: [authorize, repair-one]
+    uses: ./.github/workflows/issue-code-validation.yml
+    permissions:
+      contents: read
+    with:
+      base_sha: ${{ needs.authorize.outputs.base_sha }}
+      proposal_sha: ${{ needs.repair-one.outputs.proposal_sha }}
+      artifact_name: issue-66-code-repair-1
+
+  repair-two:
+    needs: [authorize, validate-one]
+    if: needs.validate-one.outputs.result == 'failed'
+    uses: ./.github/workflows/issue-code-regeneration.yml
+    permissions:
+      contents: read
+    with:
+      base_sha: ${{ needs.authorize.outputs.base_sha }}
+      feedback: ${{ needs.validate-one.outputs.feedback }}
+      artifact_name: issue-66-code-repair-2
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+  validate-two:
+    needs: [authorize, repair-two]
+    uses: ./.github/workflows/issue-code-validation.yml
+    permissions:
+      contents: read
+    with:
+      base_sha: ${{ needs.authorize.outputs.base_sha }}
+      proposal_sha: ${{ needs.repair-two.outputs.proposal_sha }}
+      artifact_name: issue-66-code-repair-2
+
+  select-final:
+    if: ${{ !cancelled() }}
+    needs: [authorize, plan, validate-and-test, repair-one, validate-one, repair-two, validate-two]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    outputs:
+      proposal_sha: ${{ steps.select.outputs.proposal_sha }}
+      artifact_name: ${{ steps.select.outputs.artifact_name }}
+      result: ${{ steps.select.outputs.result }}
     steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-          ref: ${{ needs.authorize.outputs.base_sha }}
-      - uses: actions/download-artifact@v7
-        with:
-          name: issue-66-code-proposal
-          path: proposal
-      - name: Prepare isolated gate before materializing untrusted code
-        run: bash factory/run-code-gate.sh prepare
-      - name: Validate artifact and materialize approved new files
+      - name: Select exactly the final validated proposal
+        id: select
         env:
-          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
-          PROPOSAL_SHA: ${{ needs.plan.outputs.proposal_sha }}
+          AUTH_JOB: ${{ needs.authorize.result }}
+          PLAN_JOB: ${{ needs.plan.result }}
+          FIRST_JOB: ${{ needs.validate-and-test.result }}
+          FIRST_RESULT: ${{ needs.validate-and-test.outputs.result }}
+          FIRST_SHA: ${{ needs.plan.outputs.proposal_sha }}
+          REPAIR_ONE_JOB: ${{ needs.repair-one.result }}
+          SECOND_JOB: ${{ needs.validate-one.result }}
+          SECOND_RESULT: ${{ needs.validate-one.outputs.result }}
+          SECOND_SHA: ${{ needs.repair-one.outputs.proposal_sha }}
+          REPAIR_TWO_JOB: ${{ needs.repair-two.result }}
+          THIRD_JOB: ${{ needs.validate-two.result }}
+          THIRD_RESULT: ${{ needs.validate-two.outputs.result }}
+          THIRD_SHA: ${{ needs.repair-two.outputs.proposal_sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$BASE_SHA"
-          python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
-            --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
-      - name: Run repository quality gate
-        run: bash factory/run-code-gate.sh run
+          if [ "$AUTH_JOB" != success ] || [ "$PLAN_JOB" != success ] || [ "$FIRST_JOB" != success ]; then
+            echo "Authorization, proposal, or initial validation did not complete" >&2; exit 1
+          fi
+          if [ "$FIRST_RESULT" = passed ]; then
+            sha="$FIRST_SHA"; artifact=issue-66-code-proposal; result=passed
+          elif [ "$FIRST_RESULT" = failed ] && [ "$REPAIR_ONE_JOB" = success ] && [ "$SECOND_JOB" = success ]; then
+            if [ "$SECOND_RESULT" = passed ]; then
+              sha="$SECOND_SHA"; artifact=issue-66-code-repair-1; result=passed
+            elif [ "$SECOND_RESULT" = failed ] && [ "$REPAIR_TWO_JOB" = success ] && [ "$THIRD_JOB" = success ]; then
+              case "$THIRD_RESULT" in passed|failed) ;; *) exit 1 ;; esac
+              sha="$THIRD_SHA"; artifact=issue-66-code-repair-2; result="$THIRD_RESULT"
+            else
+              echo "Second validation or regeneration did not complete" >&2; exit 1
+            fi
+          else
+            echo "First validation or regeneration did not complete" >&2; exit 1
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]]
+          printf 'proposal_sha=%s\nartifact_name=%s\nresult=%s\n' "$sha" "$artifact" "$result" >> "$GITHUB_OUTPUT"
 
   create-pr:
-    needs: [authorize, plan, validate-and-test]
+    needs: [authorize, select-final]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -191,12 +267,13 @@ jobs:
           ref: ${{ needs.authorize.outputs.base_sha }}
       - uses: actions/download-artifact@v7
         with:
-          name: issue-66-code-proposal
+          name: ${{ needs.select-final.outputs.artifact_name }}
           path: proposal
       - name: Verify tested artifact without executing proposed code
         env:
           BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
-          PROPOSAL_SHA: ${{ needs.plan.outputs.proposal_sha }}
+          PROPOSAL_SHA: ${{ needs.select-final.outputs.proposal_sha }}
+          GATE_RESULT: ${{ needs.select-final.outputs.result }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
@@ -204,7 +281,9 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
           python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
             --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
-          python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
+          if [ "$GATE_RESULT" = passed ]; then
+            python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
+          fi
           git config user.name "Factory Bot"
           git config user.email "factory-bot@users.noreply.github.com"
           git add -- src/sports_ml/core/market/odds_conversion.py tests/core/market/test_odds_conversion.py
@@ -213,8 +292,25 @@ jobs:
             -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
           git push origin HEAD:refs/heads/factory/issue-66
       - name: Render PR body
-        run: python -m factory.code_automation render-pr --plan proposal/plan.md --output proposal/pr-body.md
+        env:
+          GATE_RESULT: ${{ needs.select-final.outputs.result }}
+        run: |
+          set -euo pipefail
+          case "$GATE_RESULT" in
+            passed) python -m factory.code_automation render-pr --plan proposal/plan.md --output proposal/pr-body.md ;;
+            failed) python -m factory.code_automation render-pr --failed --plan proposal/plan.md --output proposal/pr-body.md ;;
+            *) exit 1 ;;
+          esac
+      - name: Open draft after exhausted validation
+        if: needs.select-final.outputs.result == 'failed'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh pr create --draft --base main --head factory/issue-66 \
+            --title 'Add decimal-to-American odds conversion' --body-file proposal/pr-body.md
       - name: Open ready PR and request guarded squash auto-merge
+        if: needs.select-final.outputs.result == 'passed'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
@@ -233,3 +329,8 @@ jobs:
             echo "::error::Squash auto-merge was not enabled"
             exit 1
           fi
+      - name: Report exhausted validation
+        if: needs.select-final.outputs.result == 'failed'
+        run: |
+          echo "::error::Validation failed after two regeneration attempts; draft PR requires review."
+          exit 1

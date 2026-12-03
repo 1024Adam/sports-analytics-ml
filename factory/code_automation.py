@@ -26,6 +26,13 @@ TARGETS = (
     "tests/core/market/test_odds_conversion.py",
 )
 MAX_FILE_BYTES = 50_000
+FEEDBACK = {
+    "lint": "The previous proposal failed the Ruff lint check.",
+    "format": "The previous proposal failed the Ruff formatting check.",
+    "types": "The previous proposal failed strict type checking.",
+    "acceptance": "The previous proposal failed the independent acceptance check.",
+    "tests": "The previous proposal failed the offline test and coverage gate.",
+}
 
 
 def _validate_proposal(value: object) -> dict[str, Any]:
@@ -47,17 +54,28 @@ def _validate_proposal(value: object) -> dict[str, Any]:
     return value
 
 
-def generate(base_sha: str, output_dir: Path, api_key: str) -> str:
+def generate(base_sha: str, output_dir: Path, api_key: str, feedback: str | None = None) -> str:
     if not base_sha:
         raise FactoryStop("Proposal base revision is missing")
+    if feedback is not None and feedback not in FEEDBACK:
+        raise FactoryStop("Unsupported validation feedback")
     issue = ISSUE_BODY.read_text(encoding="utf-8")
+    retry_instruction = (
+        f" {FEEDBACK[feedback]} Generate a fresh complete proposal and address that category."
+        if feedback is not None
+        else ""
+    )
     prompt = (
         "Implement the following approved issue by creating exactly the two specified new Python "
         "files. No repository source is provided. Do not access files, the network, or secrets. "
         "Do not claim to have run tests. Return a JSON object with exactly two properties: "
         '"plan" (a nonempty string) and "files" (an object mapping each exact target path to '
         "its complete UTF-8 file contents). Include complete offline tests. "
-        "Return no Markdown fences or extra text.\n\n"
+        "Target Python 3.11 and comply with Ruff's E, F, I, B, UP, SIM, and NPY "
+        "rule sets and Ruff formatting: maximum line length 100, including docstrings; "
+        "sort imports and separate standard-library, third-party, and first-party imports. "
+        "Annotate all functions, including tests, for strict type checking. "
+        f"Return no Markdown fences or extra text.{retry_instruction}\n\n"
         f"Issue: {ISSUE_TITLE}\n{issue}"
     )
     result = request_once(
@@ -128,7 +146,7 @@ def materialize(
     return str(proposal["plan"])
 
 
-def render_code_pr(plan_path: Path, output_path: Path) -> None:
+def render_code_pr(plan_path: Path, output_path: Path, *, passed: bool = True) -> None:
     text = plan_path.read_text(encoding="utf-8").replace("~", "")
     plan = f"~~~text\n{text}\n~~~"
     body = render_pr_body(
@@ -160,6 +178,20 @@ def render_code_pr(plan_path: Path, output_path: Path) -> None:
         "- [x] `uv run python factory/fixtures/check_odds_conversion.py` — passed\n"
         "- [x] `uv run mypy factory/tests` — passed",
     )
+    if not passed:
+        body = body.replace(
+            "Helper contract is documented in its docstring; no README behavior changes.",
+            "Docstring requires human review; no README behavior changes.",
+        )
+        verification = body.index("## Verification")
+        checklist = body.index("## Checklist", verification)
+        body = (
+            body[:verification]
+            + "## Verification\n\n"
+            + "The isolated validation gate failed after two regeneration attempts. "
+            + "This draft is not eligible for auto-merge; review and rerun the gate.\n\n"
+            + body[checklist:]
+        )
     output_path.write_text(body, encoding="utf-8")
 
 
@@ -169,6 +201,7 @@ def main() -> int:
     generate_parser = commands.add_parser("generate")
     generate_parser.add_argument("--base-sha", required=True)
     generate_parser.add_argument("--output", type=Path, required=True)
+    generate_parser.add_argument("--feedback", choices=FEEDBACK)
     apply_parser = commands.add_parser("apply")
     apply_parser.add_argument("--base-sha", required=True)
     apply_parser.add_argument("--expected-sha", required=True)
@@ -178,10 +211,13 @@ def main() -> int:
     render_parser = commands.add_parser("render-pr")
     render_parser.add_argument("--plan", type=Path, required=True)
     render_parser.add_argument("--output", type=Path, required=True)
+    render_parser.add_argument("--failed", action="store_true")
     args = parser.parse_args()
     try:
         if args.command == "generate":
-            digest = generate(args.base_sha, args.output, os.environ["GEMINI_API_KEY"])
+            digest = generate(
+                args.base_sha, args.output, os.environ["GEMINI_API_KEY"], args.feedback
+            )
             print(f"proposal_sha={digest}")
         elif args.command == "apply":
             plan = materialize(
@@ -193,7 +229,7 @@ def main() -> int:
             )
             args.plan_output.write_text(plan, encoding="utf-8")
         else:
-            render_code_pr(args.plan, args.output)
+            render_code_pr(args.plan, args.output, passed=not args.failed)
     except (FactoryStop, KeyError, OSError) as error:
         print(f"Factory stopped: {error}", file=sys.stderr)
         return 1
