@@ -583,7 +583,7 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    squash auto-merge only when approval and CI rules are verified. It is not a
    general implementation agent and must remain disabled until maintainers confirm
    the spending controls documented in [`factory/README.md`](../factory/README.md).
-   A separate source-free proof targets only issue #71 and two new Python files;
+   A separate source-free proof targets only issue #75 and two new Python files;
    generated code is tested in a network-disabled container with a read-only
    checkout. Parseable candidates receive isolated Ruff import sorting and formatting
    before testing. Up to two fresh proposals may be requested using fixed failure

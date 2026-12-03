@@ -1,6 +1,8 @@
 """Offline safeguards for the source-free issue workflow."""
 
+import json
 import os
+import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -8,6 +10,80 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="github-script requires Node.js")
+@pytest.mark.parametrize(
+    ("issue", "duplicate", "accepted"),
+    [(75, False, True), (71, False, False), (76, False, False), (75, True, False)],
+)
+def test_authorization_accepts_only_new_fixture_and_rejects_duplicate(
+    issue: int, duplicate: bool, accepted: bool
+) -> None:
+    workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
+    script = textwrap.dedent(workflow.split("          script: |\n", 1)[1].split("\n  plan:", 1)[0])
+    harness = r"""
+const fs = require('fs');
+const listComments = async () => [];
+const listPulls = async () => process.env.DUPLICATE === 'true'
+  ? [{head: {ref: 'factory/issue-75'}, state: 'closed'}] : [];
+const github = {
+  paginate: async method => method(),
+  rest: {
+    repos: {
+      getCollaboratorPermissionLevel: async () => ({data: {role_name: 'admin'}}),
+      getBranch: async () => ({data: {commit: {sha: 'base'}}}),
+    },
+    issues: {
+      get: async () => ({data: {
+        state: 'open', title: 'Add fractional-to-decimal odds conversion',
+        body: fs.readFileSync('factory/fixtures/code-issue.md', 'utf8'),
+        labels: ['factory-approved'],
+      }}),
+      listComments,
+    },
+    pulls: {list: listPulls},
+    git: {getRef: async () => { throw Object.assign(new Error('missing'), {status: 404}); }},
+    actions: {listWorkflowRuns: async () => ({data: {workflow_runs: []}})},
+  },
+};
+const context = {
+  ref: 'refs/heads/main', payload: {repository: {fork: false}},
+  repo: {owner: 'example', repo: 'example'}, actor: 'maintainer', runId: 1, sha: 'base',
+};
+const core = {setOutput: (key, value) => {
+  if (key !== 'base_sha' || value !== 'base') throw Error();
+}};
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+(async () => {
+  try {
+    await new AsyncFunction('github', 'context', 'core', process.env.SCRIPT)(github, context, core);
+    console.log(JSON.stringify({accepted: true}));
+  } catch (error) {
+    console.log(JSON.stringify({accepted: false, error: error.message}));
+  }
+})();
+"""
+    result = subprocess.run(
+        ["node", "-e", harness],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "SCRIPT": script,
+            "ISSUE_NUMBER": str(issue),
+            "CONFIRMATION": "approve",
+            "LIVE_ENABLED": "true",
+            "DUPLICATE": str(duplicate).lower(),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    outcome = json.loads(result.stdout)
+    assert outcome["accepted"] is accepted
+    if duplicate:
+        assert outcome["error"] == "Factory PR already exists"
 
 
 def test_source_free_workflow_separates_credentials_and_code_execution() -> None:
@@ -52,9 +128,20 @@ def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> 
     assert "persist-credentials: false" in ci
     assert "github.head_ref == 'factory/issue-66'" in ci
     assert "github.head_ref == 'factory/issue-71'" in ci
-    assert "github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71'" in ci
+    assert "github.head_ref == 'factory/issue-75'" in ci
+    untrusted_exclusion = (
+        "github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71'"
+        " && github.head_ref != 'factory/issue-75'"
+    )
+    assert ci.count(untrusted_exclusion) == 7
+    isolated_condition = (
+        "github.head_ref == 'factory/issue-66' || github.head_ref == 'factory/issue-71'"
+        " || github.head_ref == 'factory/issue-75'"
+    )
+    assert ci.count(isolated_condition) == 2
+    assert "github.head_ref == 'factory/issue-71' && 'issue-71' || 'issue-75'" in ci
     assert "FACTORY_GATE_FIXTURE:" in ci
-    assert "FACTORY_GATE_FIXTURE: issue-71" in (
+    assert "FACTORY_GATE_FIXTURE: issue-75" in (
         ROOT / ".github/workflows/issue-code-validation.yml"
     ).read_text(encoding="utf-8")
     assert "run-code-gate.sh prepare" in ci and "run-code-gate.sh run" in ci
@@ -71,7 +158,7 @@ def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> 
 
 @pytest.mark.parametrize(
     ("fixture", "expected_status"),
-    [("issue-66", 0), ("issue-71", 0), ("unknown", 1)],
+    [("issue-66", 0), ("issue-71", 0), ("issue-75", 0), ("unknown", 1)],
 )
 def test_gate_rejects_unapproved_fixture(
     tmp_path: Path, fixture: str, expected_status: int
@@ -104,7 +191,7 @@ def test_diagnostics_reject_legacy_fixture(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode != 0
-    assert "Diagnostics require the issue-71 fixture" in result.stderr
+    assert "Diagnostics require a fractional-odds fixture" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -121,8 +208,9 @@ def test_diagnostics_reject_legacy_fixture(tmp_path: Path) -> None:
         ("factory-tests", 1, "", False),
     ],
 )
+@pytest.mark.parametrize("fixture", ["issue-71", "issue-75"])
 def test_diagnostics_emit_only_fixed_categories(
-    tmp_path: Path, failure: str, exit_code: int, expected: str, success: bool
+    tmp_path: Path, failure: str, exit_code: int, expected: str, success: bool, fixture: str
 ) -> None:
     bash_env = tmp_path / "bash-env"
     bash_env.write_text(
@@ -146,7 +234,7 @@ def test_diagnostics_emit_only_fixed_categories(
         "RUNNER_TEMP": str(tmp_path),
         "GITHUB_WORKSPACE": str(ROOT),
         "GITHUB_OUTPUT": str(output),
-        "FACTORY_GATE_FIXTURE": "issue-71",
+        "FACTORY_GATE_FIXTURE": fixture,
         "FAILURE": failure,
         "EXIT_CODE": str(exit_code),
     }
@@ -165,14 +253,14 @@ def test_diagnostics_emit_only_fixed_categories(
 @pytest.mark.parametrize(
     ("first", "second", "third", "repair_one", "repair_two", "artifact", "result"),
     [
-        ("passed", "", "", "skipped", "skipped", "issue-71-code-proposal-validated", "passed"),
+        ("passed", "", "", "skipped", "skipped", "issue-75-code-proposal-validated", "passed"),
         (
             "failed",
             "passed",
             "",
             "success",
             "skipped",
-            "issue-71-code-repair-1-validated",
+            "issue-75-code-repair-1-validated",
             "passed",
         ),
         (
@@ -181,7 +269,7 @@ def test_diagnostics_emit_only_fixed_categories(
             "passed",
             "success",
             "success",
-            "issue-71-code-repair-2-validated",
+            "issue-75-code-repair-2-validated",
             "passed",
         ),
         (
@@ -190,7 +278,7 @@ def test_diagnostics_emit_only_fixed_categories(
             "failed",
             "success",
             "success",
-            "issue-71-code-repair-2-validated",
+            "issue-75-code-repair-2-validated",
             "failed",
         ),
         ("failed", "", "", "failure", "skipped", "", ""),
@@ -234,8 +322,8 @@ def test_final_selection_binds_the_validated_candidate(
         assert not output.read_text(encoding="utf-8")
     else:
         sha = {
-            "issue-71-code-proposal-validated": "a",
-            "issue-71-code-repair-1-validated": "b",
+            "issue-75-code-proposal-validated": "a",
+            "issue-75-code-repair-1-validated": "b",
         }.get(artifact, "c")
         assert run.returncode == 0
         assert output.read_text(encoding="utf-8") == (

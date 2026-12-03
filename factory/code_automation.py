@@ -1,4 +1,4 @@
-"""Source-free, narrowly scoped source-code proposal for issue #71."""
+"""Source-free, narrowly scoped source-code proposal for issue #75."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from factory.issue_automation import (
     sha256_bytes,
 )
 
-ISSUE_NUMBER = 71
+ISSUE_NUMBER = 75
 ISSUE_TITLE = "Add fractional-to-decimal odds conversion"
 ISSUE_BODY = Path("factory/fixtures/code-issue.md")
 TARGETS = (
@@ -253,7 +253,7 @@ def render_code_pr(plan_path: Path, output_path: Path, *, passed: bool = True) -
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run source-free issue #71 helpers")
+    parser = argparse.ArgumentParser(description="Run source-free issue #75 helpers")
     commands = parser.add_subparsers(dest="command", required=True)
     generate_parser = commands.add_parser("generate")
     generate_parser.add_argument("--base-sha", required=True)
