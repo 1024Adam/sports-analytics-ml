@@ -14,40 +14,34 @@ without comments, and have no existing factory branch or PR. This proof accepts
 only two previously nonexistent files: the specified odds-conversion module and
 its test. It sends the issue text and fixed instructions to Gemini, not repository
 source, tests, documentation, raw diagnostics, or secrets other than the provider
-credential. A dispatch authorizes at most three requests: the initial proposal
-and up to two fresh regenerations after validation failures. Regeneration receives
-only a fixed failure category and, for supported Ruff errors and mypy unused-ignore errors,
-bounded approved file paths, line numbers and fixed descriptions; it cannot see or edit
-the previous proposal.
-Provider errors, invalid proposals, and infrastructure failures stop the run.
+credential. A dispatch authorizes one request; provider errors, invalid proposals,
+and infrastructure failures stop the run. There is no automatic regeneration.
 
 The untrusted response is bounded, validated against the exact file list, and
-bound to the base revision by a hash. After dependencies are installed, validation
-runs generated code in a network-disabled, non-root container with a read-only
-checkout and virtual environment; the same isolation applies to the required CI
-job for `factory/issue-75`; the earlier `factory/issue-66` and `factory/issue-71`
-branches retain their isolated gates and corresponding acceptance checks. An independent
-acceptance check in the trusted checkout supplements the generated tests. The container is not given runner
-credentials or the Docker socket. It shares the host kernel, and isolation and
-tests do not prove generated code safe: reviewers must inspect the code and tests.
-The factory CI job does not execute the generated files.
+bound to the base revision by a hash. A separate, credential-free job prepares
+dependencies before materializing the proposal and applies Ruff import fixes and
+formatting in a network-disabled container. If either file has invalid syntax,
+formatting is skipped and the unchanged files proceed; the PR states the outcome.
+The formatted files are repackaged and bound to a new digest. A separate privileged
+job independently verifies that artifact and base and adds only the approved files
+without executing them. It opens a draft PR without running the quality gate and never
+requests auto-merge. A successful factory run means only that the draft was created,
+not that the code passed CI. Formatting infrastructure failures stop the run; if
+pushing succeeds but PR creation fails, the branch may remain and the duplicate
+guard blocks another run, so a maintainer must investigate.
 
-Each candidate is independently tested in an isolated job with no provider or
-write credentials. If both files parse, the job first applies Ruff import sorting
-and formatting in a network-disabled container; syntax-invalid candidates skip
-formatting. The job packages the resulting files and tests those exact files.
-Only the exact validated candidate's separately transmitted
-digest and artifact are passed to the privileged job. After two failed
-regenerations, a structurally valid final candidate is opened as a draft without
-auto-merge, and the workflow fails visibly. Reviewers must inspect the generated
-files and CI output; raw generated-code output is not sent to Gemini.
+The required PR CI job runs generated code and an independent acceptance check in a
+network-disabled, non-root container with a read-only checkout and virtual environment.
+The earlier `factory/issue-66` and `factory/issue-71` branches retain their isolated
+gates and corresponding acceptance checks. The container has no runner credentials
+or Docker socket, but shares the host kernel. Isolation and tests do not prove code
+safe; reviewers must inspect the code and CI output. The factory CI job does not
+execute the generated files. Remediation is not implemented by this workflow; see
+[#53](https://github.com/1024Adam/sports-analytics-ml/issues/53).
+The prior reusable validation and regeneration workflows are retained but are not
+called by this proof.
 
-The privileged job independently verifies the selected artifact and base, adds only
-the approved files without executing them, opens a ready PR after a passing gate,
-and requests guarded squash auto-merge. An inability to verify the App's branch-rule bypass status or
-request auto-merge fails visibly; an already-created PR may remain open without
-confirmed auto-merge. The App-token API access and the complete new workflow
-including the regeneration and draft paths, have not yet been verified live.
+The draft-first flow and its PR-triggered CI have not yet been verified live.
 The isolation requires Docker and network
 access during trusted image/dependency setup; generated code is run only after
 the container is started with networking disabled. The image build downloads a

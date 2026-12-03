@@ -301,6 +301,42 @@ def test_materialize_accepts_only_approved_new_files(tmp_path: Path) -> None:
         automation._validate_proposal(bad)
 
 
+def test_draft_proposal_materializes_without_executing_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue = tmp_path / "issue.md"
+    issue.write_text("Approved issue requirements.", encoding="utf-8")
+    monkeypatch.setattr(automation, "ISSUE_BODY", issue)
+    sentinel = tmp_path / "executed"
+    proposal = _proposal()
+    proposal["files"][automation.TARGETS[0]] = (
+        f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n"
+    )
+    response = {
+        "candidates": [
+            {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(proposal)}]}}
+        ]
+    }
+
+    def fake_request(url: str, api_key: str, payload: dict[str, Any]) -> ProviderResult:
+        return ProviderResult(200, json.dumps(response).encode())
+
+    monkeypatch.setattr(automation, "request_once", fake_request)
+    output = tmp_path / "proposal"
+    digest = automation.generate("base", output, "test-key")
+    root = _root(tmp_path)
+    plan = automation.materialize(
+        output / "proposal.json",
+        output / "manifest.json",
+        base_sha="base",
+        expected_sha=digest,
+        root=root,
+    )
+    assert plan == proposal["plan"]
+    assert (root / automation.TARGETS[0]).read_text() == proposal["files"][automation.TARGETS[0]]
+    assert not sentinel.exists()
+
+
 def test_materialize_rejects_symlinked_parent(tmp_path: Path) -> None:
     proposal, manifest, digest = _artifacts(tmp_path, _proposal())
     root = tmp_path / "checkout"
@@ -313,15 +349,21 @@ def test_materialize_rejects_symlinked_parent(tmp_path: Path) -> None:
 def test_pr_body_contains_untrusted_plan_in_a_code_block(tmp_path: Path) -> None:
     plan = tmp_path / "plan"
     output = tmp_path / "pr-body"
-    plan.write_text("~~~\nCloses #123\n~~~", encoding="utf-8")
-    automation.render_code_pr(plan, output)
+    plan.write_text("~~~\nCloses #123\n## Verification\n## Checklist\n~~~", encoding="utf-8")
+    automation.render_code_pr(plan, output, format_result="applied")
     body = output.read_text(encoding="utf-8")
-    assert "~~~text\n\nCloses #123\n\n~~~" in body
+    assert "~~~text\n\nCloses #123\n## Verification\n## Checklist\n\n~~~" in body
     assert "Closes #75" in body
     assert "\nCloses #\n" not in body
     assert "- [ ] Tests are offline and deterministic (human review required)." in body
-    automation.render_code_pr(plan, output, passed=False)
-    body = output.read_text(encoding="utf-8")
-    assert "validation gate failed after two regeneration attempts" in body
-    assert "not eligible for auto-merge" in body
+    assert "factory did not run the quality gate" in body
+    assert "Ruff import fixes and formatting were applied in isolation" in body
+    assert "Required PR CI must validate this draft" in body
+    assert "Auto-merge was not requested" in body
     assert "— passed" not in body
+    automation.render_code_pr(plan, output, format_result="skipped")
+    assert "Ruff formatting was skipped because a proposed file has invalid syntax" in (
+        output.read_text(encoding="utf-8")
+    )
+    with pytest.raises(FactoryStop, match="Unsupported formatting result"):
+        automation.render_code_pr(plan, output, format_result="unrecognized")

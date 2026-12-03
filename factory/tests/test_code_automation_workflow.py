@@ -88,38 +88,79 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 def test_source_free_workflow_separates_credentials_and_code_execution() -> None:
     workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
-    plan = workflow.split("  plan:\n", 1)[1].split("  validate-and-test:\n", 1)[0]
-    validate = (ROOT / ".github/workflows/issue-code-validation.yml").read_text(encoding="utf-8")
-    repair = (ROOT / ".github/workflows/issue-code-regeneration.yml").read_text(encoding="utf-8")
+    plan = workflow.split("  plan:\n", 1)[1].split("  format-proposal:\n", 1)[0]
+    formatting = workflow.split("  format-proposal:\n", 1)[1].split("  create-pr:\n", 1)[0]
     privileged = workflow.split("  create-pr:\n", 1)[1]
     assert "GEMINI_API_KEY" in plan
     assert "FACTORY_APP_PRIVATE_KEY" not in plan
-    assert "persist-credentials: false" in validate
-    assert "GEMINI_API_KEY" not in validate
-    assert "FACTORY_APP_PRIVATE_KEY" not in validate
-    assert validate.index("run-code-gate.sh prepare") < validate.index("code_automation apply")
-    assert validate.index("run-code-gate.sh format") < validate.index("code_automation repackage")
-    assert validate.index("code_automation repackage") < validate.index("run-code-gate.sh diagnose")
-    assert "steps.formatted.outputs.proposal_sha" in validate
-    assert "inputs.artifact_name }}-validated" in validate
-    assert "run-code-gate.sh diagnose" in validate
-    assert "GEMINI_API_KEY" in repair
-    assert "code_automation apply" not in repair
-    assert "run-code-gate.sh" not in repair
-    assert workflow.count("uses: ./.github/workflows/issue-code-regeneration.yml") == 2
-    assert workflow.count("uses: ./.github/workflows/issue-code-validation.yml") == 3
-    assert "needs.validate-and-test.outputs.proposal_sha" in workflow
-    assert "needs.validate-one.outputs.proposal_sha" in workflow
-    assert "needs.validate-two.outputs.proposal_sha" in workflow
-    assert "run-code-gate.sh run" not in privileged
+    assert "persist-credentials: false" in plan
+    assert "needs: [authorize, plan]" in formatting
+    assert "needs: [authorize, format-proposal]" in privileged
+    assert workflow.count("code_automation generate") == 1
+    assert "issue-code-regeneration.yml" not in workflow
+    assert "issue-code-validation.yml" not in workflow
+    assert "GEMINI_API_KEY" not in formatting
+    assert "FACTORY_APP_PRIVATE_KEY" not in formatting
+    assert "persist-credentials: false" in formatting
+    assert formatting.index("run-code-gate.sh prepare") < formatting.index("code_automation apply")
+    assert formatting.index("code_automation apply") < formatting.index("run-code-gate.sh format")
+    assert formatting.index("run-code-gate.sh format") < formatting.index(
+        "code_automation repackage"
+    )
+    assert "run-code-gate.sh diagnose" not in workflow
+    assert "run-code-gate.sh run" not in workflow
     assert "code_automation apply" in privileged
-    assert "verify-auto-merge-guardrails" in privileged
-    assert "enablePullRequestAutoMerge" in privileged
-    assert "needs.select-final.outputs.proposal_sha" in privileged
-    assert "needs.select-final.outputs.artifact_name" in privileged
-    assert "if: needs.select-final.outputs.result == 'failed'" in privileged
-    assert "if: needs.select-final.outputs.result == 'passed'" in privileged
+    assert privileged.index("code_automation apply") < privileged.index("git push")
+    assert privileged.index("git push") < privileged.index("gh pr create --draft")
+    assert "GEMINI_API_KEY" not in privileged
+    assert "needs.plan.outputs.proposal_sha" in formatting
+    assert "steps.formatted.outputs.proposal_sha" in formatting
+    assert "needs.format-proposal.outputs.proposal_sha" in privileged
+    assert "needs.format-proposal.outputs.format_result" in privileged
+    assert "name: issue-75-code-proposal-formatted" in privileged
+    assert 'test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"' in privileged
+    assert "enablePullRequestAutoMerge" not in privileged
+    assert "gh pr create " not in privileged.replace("gh pr create --draft ", "")
     assert "gh pr create --draft" in privileged
+
+
+@pytest.mark.parametrize(
+    ("formatter_output", "status", "expected"),
+    [
+        ("", 0, "result=applied\n"),
+        ("Skipping formatting because the proposal has invalid syntax.", 0, "result=skipped\n"),
+        ("untrusted ::error:: source", 0, ""),
+        ("", 1, ""),
+    ],
+)
+def test_format_result_is_fixed_and_fail_closed(
+    tmp_path: Path, formatter_output: str, status: int, expected: str
+) -> None:
+    workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Apply Ruff import fixes and formatting in isolation\n", 1)[
+        1
+    ].split("\n      - name:", 1)[0]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text('bash() { printf "%s" "$FORMAT_OUTPUT"; return "$FORMAT_EXIT"; }\n')
+    output = tmp_path / "output"
+    output.touch()
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={
+            **os.environ,
+            "BASH_ENV": str(bash_env),
+            "GITHUB_OUTPUT": str(output),
+            "FORMAT_OUTPUT": formatter_output,
+            "FORMAT_EXIT": str(status),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is bool(expected)
+    assert output.read_text(encoding="utf-8") == expected
+    assert "untrusted ::error:: source" not in result.stdout + result.stderr
 
 
 def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> None:
@@ -248,106 +289,3 @@ def test_diagnostics_emit_only_fixed_categories(
     assert (result.returncode == 0) is success
     assert output.read_text(encoding="utf-8") == expected
     assert "untrusted test output" not in result.stdout + result.stderr
-
-
-@pytest.mark.parametrize(
-    ("first", "second", "third", "repair_one", "repair_two", "artifact", "result"),
-    [
-        ("passed", "", "", "skipped", "skipped", "issue-75-code-proposal-validated", "passed"),
-        (
-            "failed",
-            "passed",
-            "",
-            "success",
-            "skipped",
-            "issue-75-code-repair-1-validated",
-            "passed",
-        ),
-        (
-            "failed",
-            "failed",
-            "passed",
-            "success",
-            "success",
-            "issue-75-code-repair-2-validated",
-            "passed",
-        ),
-        (
-            "failed",
-            "failed",
-            "failed",
-            "success",
-            "success",
-            "issue-75-code-repair-2-validated",
-            "failed",
-        ),
-        ("failed", "", "", "failure", "skipped", "", ""),
-    ],
-)
-def test_final_selection_binds_the_validated_candidate(
-    tmp_path: Path,
-    first: str,
-    second: str,
-    third: str,
-    repair_one: str,
-    repair_two: str,
-    artifact: str,
-    result: str,
-) -> None:
-    workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
-    select = workflow.split("  select-final:\n", 1)[1].split("\n  create-pr:", 1)[0]
-    script = textwrap.dedent(select.split("        run: |\n", 1)[1])
-    output = tmp_path / "output"
-    output.touch()
-    env = {
-        **os.environ,
-        "GITHUB_OUTPUT": str(output),
-        "AUTH_JOB": "success",
-        "PLAN_JOB": "success",
-        "FIRST_JOB": "success",
-        "FIRST_RESULT": first,
-        "FIRST_SHA": "a" * 64,
-        "REPAIR_ONE_JOB": repair_one,
-        "SECOND_JOB": "success" if second else "skipped",
-        "SECOND_RESULT": second,
-        "SECOND_SHA": "b" * 64,
-        "REPAIR_TWO_JOB": repair_two,
-        "THIRD_JOB": "success" if third else "skipped",
-        "THIRD_RESULT": third,
-        "THIRD_SHA": "c" * 64,
-    }
-    run = subprocess.run(["bash", "-c", script], env=env, capture_output=True, check=False)
-    if not artifact:
-        assert run.returncode != 0
-        assert not output.read_text(encoding="utf-8")
-    else:
-        sha = {
-            "issue-75-code-proposal-validated": "a",
-            "issue-75-code-repair-1-validated": "b",
-        }.get(artifact, "c")
-        assert run.returncode == 0
-        assert output.read_text(encoding="utf-8") == (
-            f"proposal_sha={sha * 64}\nartifact_name={artifact}\nresult={result}\n"
-        )
-
-
-@pytest.mark.parametrize("failed_job", ["AUTH_JOB", "PLAN_JOB", "FIRST_JOB"])
-def test_final_selection_rejects_failed_prerequisites(tmp_path: Path, failed_job: str) -> None:
-    workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
-    select = workflow.split("  select-final:\n", 1)[1].split("\n  create-pr:", 1)[0]
-    script = textwrap.dedent(select.split("        run: |\n", 1)[1])
-    output = tmp_path / "output"
-    output.touch()
-    env = {
-        **os.environ,
-        "GITHUB_OUTPUT": str(output),
-        "AUTH_JOB": "success",
-        "PLAN_JOB": "success",
-        "FIRST_JOB": "success",
-        "FIRST_RESULT": "passed",
-        "FIRST_SHA": "a" * 64,
-        failed_job: "failure",
-    }
-    run = subprocess.run(["bash", "-c", script], env=env, capture_output=True, check=False)
-    assert run.returncode != 0
-    assert not output.read_text(encoding="utf-8")

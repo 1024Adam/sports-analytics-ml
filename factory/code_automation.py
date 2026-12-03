@@ -203,14 +203,21 @@ def repackage(
         raise FactoryStop("Formatted proposal is missing or malformed") from error
 
 
-def render_code_pr(plan_path: Path, output_path: Path, *, passed: bool = True) -> None:
+def render_code_pr(plan_path: Path, output_path: Path, *, format_result: str) -> None:
+    format_messages = {
+        "applied": "Ruff import fixes and formatting were applied in isolation.",
+        "skipped": "Ruff formatting was skipped because a proposed file has invalid syntax.",
+    }
+    if format_result not in format_messages:
+        raise FactoryStop("Unsupported formatting result")
     text = plan_path.read_text(encoding="utf-8").replace("~", "")
     plan = f"~~~text\n{text}\n~~~"
+    placeholder = "FACTORY_UNTRUSTED_PLAN_PLACEHOLDER"
     body = render_pr_body(
         Path(".github/pull_request_template.md"),
         ISSUE_NUMBER,
         TARGETS[0],
-        plan,
+        placeholder,
     )
     body = body.replace("\nCloses #\n\n## Changes", "\n## Changes", 1)
     body = body.replace("for opted-in fixture issue", "for opted-in source-free issue")
@@ -224,31 +231,23 @@ def render_code_pr(plan_path: Path, output_path: Path, *, passed: bool = True) -
     )
     body = body.replace(
         "N/A: targeted fixture updates one existing document and changes no README behavior.",
-        "Helper contract is documented in its docstring; no README behavior changes.",
+        "Docstring requires human review; no README behavior changes.",
     )
     body = body.replace(
         "- [x] Tests are offline and deterministic",
         "- [ ] Tests are offline and deterministic (human review required).",
     )
-    body = body.replace(
-        "- [x] `uv run mypy factory/tests` — passed",
-        "- [x] `uv run python factory/fixtures/check_fractional_odds.py` — passed\n"
-        "- [x] `uv run mypy factory/tests` — passed",
+    verification = body.index("## Verification")
+    checklist = body.index("## Checklist", verification)
+    body = (
+        body[:verification]
+        + "## Verification\n\n"
+        + f"{format_messages[format_result]} "
+        + "The factory did not run the quality gate. Required PR CI must validate this draft; "
+        + "human review is required. Auto-merge was not requested.\n\n"
+        + body[checklist:]
     )
-    if not passed:
-        body = body.replace(
-            "Helper contract is documented in its docstring; no README behavior changes.",
-            "Docstring requires human review; no README behavior changes.",
-        )
-        verification = body.index("## Verification")
-        checklist = body.index("## Checklist", verification)
-        body = (
-            body[:verification]
-            + "## Verification\n\n"
-            + "The isolated validation gate failed after two regeneration attempts. "
-            + "This draft is not eligible for auto-merge; review and rerun the gate.\n\n"
-            + body[checklist:]
-        )
+    body = body.replace(placeholder, plan, 1)
     output_path.write_text(body, encoding="utf-8")
 
 
@@ -275,7 +274,7 @@ def main() -> int:
     render_parser = commands.add_parser("render-pr")
     render_parser.add_argument("--plan", type=Path, required=True)
     render_parser.add_argument("--output", type=Path, required=True)
-    render_parser.add_argument("--failed", action="store_true")
+    render_parser.add_argument("--format-result", choices=("applied", "skipped"), required=True)
     args = parser.parse_args()
     try:
         if args.command == "generate":
@@ -304,7 +303,7 @@ def main() -> int:
             )
             print(f"proposal_sha={digest}")
         else:
-            render_code_pr(args.plan, args.output, passed=not args.failed)
+            render_code_pr(args.plan, args.output, format_result=args.format_result)
     except (FactoryStop, KeyError, OSError) as error:
         print(f"Factory stopped: {error}", file=sys.stderr)
         return 1

@@ -584,14 +584,12 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    general implementation agent and must remain disabled until maintainers confirm
    the spending controls documented in [`factory/README.md`](../factory/README.md).
    A separate source-free proof targets only issue #75 and two new Python files;
-   generated code is tested in a network-disabled container with a read-only
-   checkout. Parseable candidates receive isolated Ruff import sorting and formatting
-   before testing. Up to two fresh proposals may be requested using fixed failure
-   categories and allowlisted Ruff and mypy unused-ignore locations and descriptions,
-   without sending repository code or raw diagnostics to Gemini.
-   A privileged job verifies the final tested artifact before creating a ready PR
-   on success or a draft after validation exhaustion. This is not a general
-   source-code implementation agent.
+   one source-free proposal is structurally validated and bound to its base, then
+   receives isolated Ruff import fixes and formatting if both files parse. A privileged
+   job verifies the resulting artifact and creates a draft PR without executing code. Required PR CI
+   runs generated code in a network-disabled container with a read-only checkout;
+   the factory does not request auto-merge or automatically remediate failures. This
+   is not a general source-code implementation agent.
 3. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
    Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources` for hockey and soccer, verifying live reachability and schema contracts without coupling PR checks to third-party uptime. Both sports are checked even if one fails; the workflow still fails for any unhealthy source. Upstream outages or access restrictions (such as an Understat maintenance page or a DailyFaceoff HTTP 403) require the provider to restore access.
 
