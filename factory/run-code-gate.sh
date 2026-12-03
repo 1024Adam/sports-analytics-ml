@@ -5,20 +5,7 @@ workspace="${GITHUB_WORKSPACE:-$PWD}"
 venv="${RUNNER_TEMP:?RUNNER_TEMP must name a private runner directory}/factory-code-venv"
 image="factory-code-gate:local"
 
-case "${1:-}" in
-  prepare)
-    mkdir -p "$venv"
-    docker build -t "$image" -f "$workspace/factory/Dockerfile.code-gate" "$workspace/factory"
-    docker run --rm --user "$(id -u):$(id -g)" \
-      --mount "type=bind,src=$workspace,dst=/workspace,readonly" \
-      --mount "type=bind,src=$venv,dst=/opt/factory-venv" \
-      --workdir /workspace \
-      --env HOME=/tmp \
-      --env UV_CACHE_DIR=/tmp/uv-cache \
-      --env UV_PROJECT_ENVIRONMENT=/opt/factory-venv \
-      "$image" uv sync --locked --dev
-    ;;
-  run)
+run_gate() {
     docker run --rm --network none --read-only --cap-drop ALL \
       --security-opt no-new-privileges --pids-limit 512 \
       --tmpfs /tmp:rw,nosuid,nodev,size=2g \
@@ -45,17 +32,70 @@ case "${1:-}" in
         test ! -S /var/run/docker.sock
         test ! -w /workspace
         python -c "import socket; s = socket.socket(); s.settimeout(1); assert s.connect_ex((\"1.1.1.1\", 443)) != 0"
-        uv run ruff check .
-        uv run ruff format --check .
-        uv run mypy src tests
-        uv run python factory/fixtures/check_odds_conversion.py
-        uv run pytest --cov=sports_ml --cov-fail-under=90
-        uv run mypy factory/tests
-        uv run pytest factory/tests
-      '
+        case "$1" in
+          all)
+            uv run ruff check .
+            uv run ruff format --check .
+            uv run mypy src tests
+            uv run python factory/fixtures/check_odds_conversion.py
+            uv run pytest --cov=sports_ml --cov-fail-under=90
+            uv run mypy factory/tests
+            uv run pytest factory/tests
+            ;;
+          preflight) uv sync --check --locked --offline ;;
+          lint) uv run ruff check . ;;
+          format) uv run ruff format --check . ;;
+          types) uv run mypy src tests ;;
+          acceptance) uv run python factory/fixtures/check_odds_conversion.py ;;
+          tests) uv run pytest --cov=sports_ml --cov-fail-under=90 ;;
+          factory-types) uv run mypy factory/tests ;;
+          factory-tests) uv run pytest factory/tests ;;
+          *) exit 127 ;;
+        esac
+      ' sh "$1"
+}
+
+case "${1:-}" in
+  prepare)
+    mkdir -p "$venv"
+    docker build -t "$image" -f "$workspace/factory/Dockerfile.code-gate" "$workspace/factory"
+    docker run --rm --user "$(id -u):$(id -g)" \
+      --mount "type=bind,src=$workspace,dst=/workspace,readonly" \
+      --mount "type=bind,src=$venv,dst=/opt/factory-venv" \
+      --workdir /workspace \
+      --env HOME=/tmp \
+      --env UV_CACHE_DIR=/tmp/uv-cache \
+      --env UV_PROJECT_ENVIRONMENT=/opt/factory-venv \
+      "$image" uv sync --locked --dev
+    ;;
+  run)
+    run_gate all
+    ;;
+  diagnose)
+    if ! run_gate preflight >/dev/null 2>&1; then
+      echo "Isolated gate preflight failed" >&2
+      exit 1
+    fi
+    for category in lint format types acceptance tests factory-types factory-tests; do
+      if run_gate "$category" >/dev/null 2>&1; then
+        continue
+      else
+        status=$?
+      fi
+      # pytest also reports collection failures with exit code 2.
+      if { [ "$status" -ne 1 ] && ! { [ "$category" = tests ] && [ "$status" -eq 2 ]; }; } ||
+         [ "$category" = factory-types ] || [ "$category" = factory-tests ]; then
+        echo "Isolated gate failed unexpectedly at $category (exit $status)" >&2
+        exit 1
+      fi
+      printf 'result=failed\nfeedback=%s\n' "$category" >> "${GITHUB_OUTPUT:?}"
+      echo "Isolated validation failed: $category"
+      exit 0
+    done
+    printf 'result=passed\nfeedback=\n' >> "${GITHUB_OUTPUT:?}"
     ;;
   *)
-    echo "Usage: bash factory/run-code-gate.sh prepare|run" >&2
+    echo "Usage: bash factory/run-code-gate.sh prepare|run|diagnose" >&2
     exit 2
     ;;
 esac

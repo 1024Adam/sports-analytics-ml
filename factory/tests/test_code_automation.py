@@ -62,7 +62,19 @@ def test_source_free_request_contains_only_approved_issue(
     prompt = calls[0]["contents"][0]["parts"][0]["text"]
     assert "Approved issue requirements." in prompt
     assert "No repository source is provided" in prompt
+    assert "E, F, I, B, UP, SIM, and NPY" in prompt
+    assert "maximum line length 100" in prompt
+    assert "sort imports" in prompt
+    assert "Annotate all functions, including tests" in prompt
     assert digest == sha256_bytes((tmp_path / "out" / "proposal.json").read_bytes())
+
+    automation.generate("base", tmp_path / "retry", "test-key", "lint")
+    retry_prompt = calls[-1]["contents"][0]["parts"][0]["text"]
+    assert "previous proposal failed the Ruff lint check" in retry_prompt
+    assert _proposal()["files"][automation.TARGETS[0]] not in retry_prompt
+    with pytest.raises(FactoryStop, match="Unsupported validation feedback"):
+        automation.generate("base", tmp_path / "bad", "test-key", "secret source code")
+    assert len(calls) == 2
 
 
 def test_materialize_rejects_tampering_stale_base_and_existing_target(tmp_path: Path) -> None:
@@ -114,3 +126,8 @@ def test_pr_body_contains_untrusted_plan_in_a_code_block(tmp_path: Path) -> None
     assert "Closes #66" in body
     assert "\nCloses #\n" not in body
     assert "- [ ] Tests are offline and deterministic (human review required)." in body
+    automation.render_code_pr(plan, output, passed=False)
+    body = output.read_text(encoding="utf-8")
+    assert "validation gate failed after two regeneration attempts" in body
+    assert "not eligible for auto-merge" in body
+    assert "— passed" not in body

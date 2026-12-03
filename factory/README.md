@@ -13,7 +13,11 @@ controls, and App settings as the documentation fixture. The issue must be open,
 without comments, and have no existing factory branch or PR. This proof accepts
 only two previously nonexistent files: the specified odds-conversion module and
 its test. It sends the issue text and fixed instructions to Gemini, not repository
-source, tests, documentation, or secrets other than the provider credential.
+source, tests, documentation, raw diagnostics, or secrets other than the provider
+credential. A dispatch authorizes at most three requests: the initial proposal
+and up to two fresh regenerations after validation failures. Regeneration receives
+only one fixed failure category; it cannot see or edit the previous proposal.
+Provider errors, invalid proposals, and infrastructure failures stop the run.
 
 The untrusted response is bounded, validated against the exact file list, and
 bound to the base revision by a hash. After dependencies are installed, validation
@@ -25,12 +29,20 @@ credentials or the Docker socket. It shares the host kernel, and isolation and
 tests do not prove generated code safe: reviewers must inspect the code and tests.
 The factory CI job does not execute the generated files.
 
-The privileged job independently verifies the same artifact and base, adds only
-the approved files without executing them, opens a ready PR, and requests guarded
-squash auto-merge. An inability to verify the App's branch-rule bypass status or
+Each candidate is independently tested in an isolated job with no provider or
+write credentials. Only the exact validated candidate's separately transmitted
+digest and artifact are passed to the privileged job. After two failed
+regenerations, a structurally valid final candidate is opened as a draft without
+auto-merge, and the workflow fails visibly. Reviewers must inspect the generated
+files and CI output; raw generated-code output is not sent to Gemini.
+
+The privileged job independently verifies the selected artifact and base, adds only
+the approved files without executing them, opens a ready PR after a passing gate,
+and requests guarded squash auto-merge. An inability to verify the App's branch-rule bypass status or
 request auto-merge fails visibly; an already-created PR may remain open without
 confirmed auto-merge. The App-token API access and the complete new workflow
-have not yet been verified live. The isolation requires Docker and network
+including the regeneration and draft paths, have not yet been verified live.
+The isolation requires Docker and network
 access during trusted image/dependency setup; generated code is run only after
 the container is started with networking disabled. The image build downloads a
 digest-pinned base image, Debian packages, and a checksum-verified jq binary.
