@@ -1,0 +1,204 @@
+"""Source-free, narrowly scoped source-code proposal for issue #66."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from factory.issue_automation import (
+    GEMINI_URL,
+    MAX_PROVIDER_RESPONSE_BYTES,
+    FactoryStop,
+    render_pr_body,
+    request_once,
+    sha256_bytes,
+)
+
+ISSUE_NUMBER = 66
+ISSUE_TITLE = "Add decimal-to-American odds conversion"
+ISSUE_BODY = Path("factory/fixtures/code-issue.md")
+TARGETS = (
+    "src/sports_ml/core/market/odds_conversion.py",
+    "tests/core/market/test_odds_conversion.py",
+)
+MAX_FILE_BYTES = 50_000
+
+
+def _validate_proposal(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != {"plan", "files"}:
+        raise FactoryStop("Proposal must contain only plan and files")
+    plan, files = value["plan"], value["files"]
+    if not isinstance(plan, str) or not plan.strip() or len(plan.encode()) > MAX_FILE_BYTES:
+        raise FactoryStop("Proposal plan is empty or too large")
+    if not isinstance(files, dict) or set(files) != set(TARGETS):
+        raise FactoryStop("Proposal must contain exactly the two approved new files")
+    for content in files.values():
+        if (
+            not isinstance(content, str)
+            or not content.strip()
+            or len(content.encode()) > MAX_FILE_BYTES
+            or "\x00" in content
+        ):
+            raise FactoryStop("Proposed file is empty, invalid, or too large")
+    return value
+
+
+def generate(base_sha: str, output_dir: Path, api_key: str) -> str:
+    if not base_sha:
+        raise FactoryStop("Proposal base revision is missing")
+    issue = ISSUE_BODY.read_text(encoding="utf-8")
+    prompt = (
+        "Implement the following approved issue by creating exactly the two specified new Python "
+        "files. No repository source is provided. Do not access files, the network, or secrets. "
+        "Do not claim to have run tests. Return a JSON object with exactly two properties: "
+        '"plan" (a nonempty string) and "files" (an object mapping each exact target path to '
+        "its complete UTF-8 file contents). Include complete offline tests. "
+        "Return no Markdown fences or extra text.\n\n"
+        f"Issue: {ISSUE_TITLE}\n{issue}"
+    )
+    result = request_once(
+        GEMINI_URL,
+        api_key,
+        {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": 8192, "responseMimeType": "application/json"},
+        },
+    )
+    try:
+        response = json.loads(result.body)
+        candidates = response["candidates"]
+        if len(candidates) != 1 or candidates[0]["finishReason"] != "STOP":
+            raise FactoryStop("Provider proposal is incomplete or ambiguous")
+        parts = [
+            part["text"]
+            for part in candidates[0]["content"]["parts"]
+            if part.get("thought") is not True and isinstance(part.get("text"), str)
+        ]
+        if len(parts) != 1:
+            raise FactoryStop("Provider response must contain exactly one text part")
+        proposal = _validate_proposal(json.loads(parts[0]))
+    except (KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise FactoryStop("Provider response is malformed; refusing proposal") from error
+    content = json.dumps(proposal, ensure_ascii=False).encode("utf-8")
+    if len(content) > MAX_PROVIDER_RESPONSE_BYTES:
+        raise FactoryStop("Proposal exceeds the configured size limit")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "proposal.json").write_bytes(content)
+    digest = sha256_bytes(content)
+    manifest = {"base_sha": base_sha, "issue_number": ISSUE_NUMBER, "proposal_sha": digest}
+    (output_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return digest
+
+
+def materialize(
+    proposal_path: Path, manifest_path: Path, *, base_sha: str, expected_sha: str, root: Path
+) -> str:
+    try:
+        if proposal_path.stat().st_size > MAX_PROVIDER_RESPONSE_BYTES:
+            raise FactoryStop("Proposal exceeds the configured size limit")
+        content = proposal_path.read_bytes()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        proposal = _validate_proposal(json.loads(content))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise FactoryStop("Proposal or manifest is missing or malformed") from error
+    if len(content) > MAX_PROVIDER_RESPONSE_BYTES:
+        raise FactoryStop("Proposal exceeds the configured size limit")
+    if (
+        manifest
+        != {
+            "base_sha": base_sha,
+            "issue_number": ISSUE_NUMBER,
+            "proposal_sha": expected_sha,
+        }
+        or sha256_bytes(content) != expected_sha
+    ):
+        raise FactoryStop("Proposal failed integrity or base revision validation")
+    root = root.resolve()
+    paths = [root / target for target in TARGETS]
+    for path in paths:
+        if path.parent.resolve() != path.parent or path.exists() or path.is_symlink():
+            raise FactoryStop("Approved target is not a new regular file in the checkout")
+    for target, path in zip(TARGETS, paths, strict=True):
+        with path.open("x", encoding="utf-8") as file:
+            file.write(proposal["files"][target])
+    return str(proposal["plan"])
+
+
+def render_code_pr(plan_path: Path, output_path: Path) -> None:
+    text = plan_path.read_text(encoding="utf-8").replace("~", "")
+    plan = f"~~~text\n{text}\n~~~"
+    body = render_pr_body(
+        Path(".github/pull_request_template.md"),
+        ISSUE_NUMBER,
+        TARGETS[0],
+        plan,
+    )
+    body = body.replace("\nCloses #\n\n## Changes", "\n## Changes", 1)
+    body = body.replace("for opted-in fixture issue", "for opted-in source-free issue")
+    body = body.replace(
+        f"- Documentation: update `{TARGETS[0]}`.",
+        f"- Core: add `{TARGETS[0]}`.\n- Tests: add `{TARGETS[1]}`.",
+    )
+    body = body.replace(
+        "N/A: documentation-only fixture; no model inputs or temporal logic change.",
+        "N/A: odds conversion only; no model inputs or temporal logic change.",
+    )
+    body = body.replace(
+        "N/A: targeted fixture updates one existing document and changes no README behavior.",
+        "Helper contract is documented in its docstring; no README behavior changes.",
+    )
+    body = body.replace(
+        "- [x] Tests are offline and deterministic",
+        "- [ ] Tests are offline and deterministic (human review required).",
+    )
+    body = body.replace(
+        "- [x] `uv run mypy factory/tests` — passed",
+        "- [x] `uv run python factory/fixtures/check_odds_conversion.py` — passed\n"
+        "- [x] `uv run mypy factory/tests` — passed",
+    )
+    output_path.write_text(body, encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run source-free issue #66 helpers")
+    commands = parser.add_subparsers(dest="command", required=True)
+    generate_parser = commands.add_parser("generate")
+    generate_parser.add_argument("--base-sha", required=True)
+    generate_parser.add_argument("--output", type=Path, required=True)
+    apply_parser = commands.add_parser("apply")
+    apply_parser.add_argument("--base-sha", required=True)
+    apply_parser.add_argument("--expected-sha", required=True)
+    apply_parser.add_argument("--proposal", type=Path, required=True)
+    apply_parser.add_argument("--manifest", type=Path, required=True)
+    apply_parser.add_argument("--plan-output", type=Path, required=True)
+    render_parser = commands.add_parser("render-pr")
+    render_parser.add_argument("--plan", type=Path, required=True)
+    render_parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "generate":
+            digest = generate(args.base_sha, args.output, os.environ["GEMINI_API_KEY"])
+            print(f"proposal_sha={digest}")
+        elif args.command == "apply":
+            plan = materialize(
+                args.proposal,
+                args.manifest,
+                base_sha=args.base_sha,
+                expected_sha=args.expected_sha,
+                root=Path.cwd(),
+            )
+            args.plan_output.write_text(plan, encoding="utf-8")
+        else:
+            render_code_pr(args.plan, args.output)
+    except (FactoryStop, KeyError, OSError) as error:
+        print(f"Factory stopped: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,235 @@
+name: Trusted source-free issue proof
+run-name: Source-free issue ${{ inputs.issue_number }} implementation
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Existing approved source-free proof issue
+        required: true
+        type: number
+      maintainer_confirmation:
+        description: Enter approve to authorize one live provider request
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: factory-issue-${{ inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      base_sha: ${{ steps.check.outputs.base_sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Require exact maintainer-approved issue
+        id: check
+        uses: actions/github-script@v8
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          CONFIRMATION: ${{ inputs.maintainer_confirmation }}
+          LIVE_ENABLED: ${{ vars.FACTORY_LIVE_ENABLED }}
+        with:
+          script: |
+            const fs = require('fs');
+            const issueNumber = Number(process.env.ISSUE_NUMBER);
+            if (context.ref !== 'refs/heads/main' || context.payload.repository.fork ||
+                issueNumber !== 66 || process.env.CONFIRMATION !== 'approve' ||
+                process.env.LIVE_ENABLED !== 'true') {
+              throw new Error('Invalid branch, issue, confirmation, or live setting');
+            }
+            const permission = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner: context.repo.owner, repo: context.repo.repo, username: context.actor,
+            });
+            if (!['admin', 'maintain'].includes(permission.data.role_name)) {
+              throw new Error('Trigger actor must have admin or maintain permission');
+            }
+            const issue = await github.rest.issues.get({
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: issueNumber,
+            });
+            const body = fs.readFileSync('factory/fixtures/code-issue.md', 'utf8').trim();
+            if (issue.data.state !== 'open' ||
+                issue.data.title !== 'Add decimal-to-American odds conversion' ||
+                (issue.data.body || '').replace(/\r\n/g, '\n').trim() !== body ||
+                !issue.data.labels.some(label => (typeof label === 'string' ? label : label.name) === 'factory-approved')) {
+              throw new Error('Issue does not match the approved, opted-in source-free task');
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: issueNumber, per_page: 100,
+            });
+            if (comments.length) throw new Error('Issue comments are not allowed');
+            const branch = `factory/issue-${issueNumber}`;
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner, repo: context.repo.repo, state: 'all', per_page: 100,
+            });
+            if (pulls.some(pull => pull.head.ref === branch)) throw new Error('Factory PR already exists');
+            try {
+              await github.rest.git.getRef({owner: context.repo.owner, repo: context.repo.repo, ref: `heads/${branch}`});
+              throw new Error('Factory branch already exists');
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            for (const status of ['queued', 'in_progress']) {
+              const runs = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner, repo: context.repo.repo,
+                workflow_id: 'issue-code-automation.yml', event: 'workflow_dispatch', status, per_page: 100,
+              });
+              if (runs.data.workflow_runs.some(run =>
+                String(run.id) !== String(context.runId) &&
+                run.display_title === `Source-free issue ${issueNumber} implementation`
+              )) throw new Error('Duplicate or concurrent factory run');
+            }
+            const base = await github.rest.repos.getBranch({
+              owner: context.repo.owner, repo: context.repo.repo, branch: 'main',
+            });
+            if (context.sha !== base.data.commit.sha) throw new Error('Main changed after dispatch');
+            core.setOutput('base_sha', base.data.commit.sha);
+
+  plan:
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      proposal_sha: ${{ steps.proposal.outputs.proposal_sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ needs.authorize.outputs.base_sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Check approved files do not exist
+        run: |
+          set -euo pipefail
+          for file in src/sports_ml/core/market/odds_conversion.py tests/core/market/test_odds_conversion.py; do
+            if [ -e "$file" ] || [ -L "$file" ]; then
+              echo "::error::Approved target already exists: $file"
+              exit 1
+            fi
+          done
+      - name: Request one source-free proposal
+        id: proposal
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          python -m factory.code_automation generate --base-sha "$BASE_SHA" --output proposal >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: issue-66-code-proposal
+          path: |
+            proposal/proposal.json
+            proposal/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
+  validate-and-test:
+    needs: [authorize, plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ needs.authorize.outputs.base_sha }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: issue-66-code-proposal
+          path: proposal
+      - name: Prepare isolated gate before materializing untrusted code
+        run: bash factory/run-code-gate.sh prepare
+      - name: Validate artifact and materialize approved new files
+        env:
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          PROPOSAL_SHA: ${{ needs.plan.outputs.proposal_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
+            --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
+      - name: Run repository quality gate
+        run: bash factory/run-code-gate.sh run
+
+  create-pr:
+    needs: [authorize, plan, validate-and-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Create least-privileged factory App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true
+          ref: ${{ needs.authorize.outputs.base_sha }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: issue-66-code-proposal
+          path: proposal
+      - name: Verify tested artifact without executing proposed code
+        env:
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          PROPOSAL_SHA: ${{ needs.plan.outputs.proposal_sha }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
+            --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
+          python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
+          git config user.name "Factory Bot"
+          git config user.email "factory-bot@users.noreply.github.com"
+          git add -- src/sports_ml/core/market/odds_conversion.py tests/core/market/test_odds_conversion.py
+          git commit -m "Add decimal-to-American odds conversion" \
+            -m "Closes #66" \
+            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          git push origin HEAD:refs/heads/factory/issue-66
+      - name: Render PR body
+        run: python -m factory.code_automation render-pr --plan proposal/plan.md --output proposal/pr-body.md
+      - name: Open ready PR and request guarded squash auto-merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          pr_url="$(gh pr create --base main --head factory/issue-66 \
+            --title 'Add decimal-to-American odds conversion' --body-file proposal/pr-body.md)"
+          pr_id="$(gh pr view "$pr_url" --json id --jq '.id')"
+          python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
+          method="$(gh api graphql -F pullRequestId="$pr_id" \
+            -f query='mutation($pullRequestId: ID!) {
+              enablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId, mergeMethod: SQUASH}) {
+                pullRequest { autoMergeRequest { mergeMethod } }
+              }
+            }' --jq '.data.enablePullRequestAutoMerge.pullRequest.autoMergeRequest.mergeMethod')"
+          if [ "$method" != SQUASH ]; then
+            echo "::error::Squash auto-merge was not enabled"
+            exit 1
+          fi

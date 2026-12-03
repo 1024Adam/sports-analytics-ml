@@ -828,6 +828,12 @@ def test_no_history_gives_backfill_guidance_without_arbitrary_auto_ingest(
 def test_legacy_train_command_keeps_stage1_only_default_and_errors(
     hockey_training: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    ingestion_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        hockey_service,
+        "run_hockey_ingestion",
+        lambda *args, **kwargs: ingestion_calls.append(kwargs),
+    )
     monkeypatch.setattr(
         hockey_service, "build_and_persist_gold_features", lambda s: _hockey_gold(True)
     )
@@ -847,6 +853,7 @@ def test_legacy_train_command_keeps_stage1_only_default_and_errors(
     )
     bad = runner.invoke(cli.app, ["train", "--sport", "hockey"])
     assert bad.exit_code != 0 and "No completed FINAL games" in bad.output
+    assert len(ingestion_calls) == 2
 
 
 # --------------------------------------------------------------------------- source clients

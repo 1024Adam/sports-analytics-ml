@@ -1,0 +1,116 @@
+"""Offline tests for the source-free issue proof."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import factory.code_automation as automation
+import pytest
+from factory.issue_automation import GEMINI_URL, FactoryStop, ProviderResult, sha256_bytes
+
+
+def _proposal() -> dict[str, Any]:
+    return {
+        "plan": "Implement the conversion and tests.",
+        "files": {target: f"# new file: {target}\n" for target in automation.TARGETS},
+    }
+
+
+def _artifacts(tmp_path: Path, proposal: dict[str, Any]) -> tuple[Path, Path, str]:
+    content = json.dumps(proposal).encode()
+    digest = sha256_bytes(content)
+    proposal_path = tmp_path / "proposal.json"
+    manifest_path = tmp_path / "manifest.json"
+    proposal_path.write_bytes(content)
+    manifest_path.write_text(
+        json.dumps({"base_sha": "base", "issue_number": 66, "proposal_sha": digest}),
+        encoding="utf-8",
+    )
+    return proposal_path, manifest_path, digest
+
+
+def _root(tmp_path: Path) -> Path:
+    root = tmp_path / "checkout"
+    for target in automation.TARGETS:
+        (root / target).parent.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def test_source_free_request_contains_only_approved_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue = tmp_path / "issue.md"
+    issue.write_text("Approved issue requirements.", encoding="utf-8")
+    monkeypatch.setattr(automation, "ISSUE_BODY", issue)
+    calls: list[dict[str, Any]] = []
+
+    def fake_request(url: str, api_key: str, payload: dict[str, Any]) -> ProviderResult:
+        assert url == GEMINI_URL
+        assert api_key == "test-key"
+        calls.append(payload)
+        proposal = json.dumps(_proposal())
+        response = {
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": proposal}]}}]
+        }
+        return ProviderResult(200, json.dumps(response).encode())
+
+    monkeypatch.setattr(automation, "request_once", fake_request)
+    digest = automation.generate("base", tmp_path / "out", "test-key")
+    assert len(calls) == 1
+    prompt = calls[0]["contents"][0]["parts"][0]["text"]
+    assert "Approved issue requirements." in prompt
+    assert "No repository source is provided" in prompt
+    assert digest == sha256_bytes((tmp_path / "out" / "proposal.json").read_bytes())
+
+
+def test_materialize_rejects_tampering_stale_base_and_existing_target(tmp_path: Path) -> None:
+    proposal, manifest, digest = _artifacts(tmp_path, _proposal())
+    root = _root(tmp_path)
+    with pytest.raises(FactoryStop, match="integrity or base"):
+        automation.materialize(proposal, manifest, base_sha="new", expected_sha=digest, root=root)
+    proposal.write_text("{}", encoding="utf-8")
+    with pytest.raises(FactoryStop):
+        automation.materialize(proposal, manifest, base_sha="base", expected_sha=digest, root=root)
+    proposal, manifest, digest = _artifacts(tmp_path, _proposal())
+    (root / automation.TARGETS[0]).write_text("existing", encoding="utf-8")
+    with pytest.raises(FactoryStop, match="not a new"):
+        automation.materialize(proposal, manifest, base_sha="base", expected_sha=digest, root=root)
+
+
+def test_materialize_accepts_only_approved_new_files(tmp_path: Path) -> None:
+    proposal, manifest, digest = _artifacts(tmp_path, _proposal())
+    root = _root(tmp_path)
+    plan = automation.materialize(
+        proposal, manifest, base_sha="base", expected_sha=digest, root=root
+    )
+    assert plan == "Implement the conversion and tests."
+    for target in automation.TARGETS:
+        assert (root / target).read_text(encoding="utf-8") == f"# new file: {target}\n"
+
+    bad = _proposal()
+    bad["files"][".github/workflows/ci.yml"] = "changed"
+    with pytest.raises(FactoryStop, match="exactly the two"):
+        automation._validate_proposal(bad)
+
+
+def test_materialize_rejects_symlinked_parent(tmp_path: Path) -> None:
+    proposal, manifest, digest = _artifacts(tmp_path, _proposal())
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "src").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(FactoryStop, match="not a new"):
+        automation.materialize(proposal, manifest, base_sha="base", expected_sha=digest, root=root)
+
+
+def test_pr_body_contains_untrusted_plan_in_a_code_block(tmp_path: Path) -> None:
+    plan = tmp_path / "plan"
+    output = tmp_path / "pr-body"
+    plan.write_text("~~~\nCloses #123\n~~~", encoding="utf-8")
+    automation.render_code_pr(plan, output)
+    body = output.read_text(encoding="utf-8")
+    assert "~~~text\n\nCloses #123\n\n~~~" in body
+    assert "Closes #66" in body
+    assert "\nCloses #\n" not in body
+    assert "- [ ] Tests are offline and deterministic (human review required)." in body
