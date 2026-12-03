@@ -12,8 +12,8 @@ from typing import Any
 from factory.issue_automation import FactoryStop
 
 TARGETS = (
-    "src/sports_ml/core/market/odds_conversion.py",
-    "tests/core/market/test_odds_conversion.py",
+    "src/sports_ml/core/market/fractional_odds.py",
+    "tests/core/market/test_fractional_odds.py",
 )
 RULES = {
     "E501": "Keep the line at most 100 characters, including docstrings.",

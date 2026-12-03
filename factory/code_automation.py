@@ -1,4 +1,4 @@
-"""Source-free, narrowly scoped source-code proposal for issue #66."""
+"""Source-free, narrowly scoped source-code proposal for issue #71."""
 
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ from factory.issue_automation import (
     sha256_bytes,
 )
 
-ISSUE_NUMBER = 66
-ISSUE_TITLE = "Add decimal-to-American odds conversion"
+ISSUE_NUMBER = 71
+ISSUE_TITLE = "Add fractional-to-decimal odds conversion"
 ISSUE_BODY = Path("factory/fixtures/code-issue.md")
 TARGETS = (
-    "src/sports_ml/core/market/odds_conversion.py",
-    "tests/core/market/test_odds_conversion.py",
+    "src/sports_ml/core/market/fractional_odds.py",
+    "tests/core/market/test_fractional_odds.py",
 )
 MAX_FILE_BYTES = 50_000
 FEEDBACK = {
@@ -232,7 +232,7 @@ def render_code_pr(plan_path: Path, output_path: Path, *, passed: bool = True) -
     )
     body = body.replace(
         "- [x] `uv run mypy factory/tests` — passed",
-        "- [x] `uv run python factory/fixtures/check_odds_conversion.py` — passed\n"
+        "- [x] `uv run python factory/fixtures/check_fractional_odds.py` — passed\n"
         "- [x] `uv run mypy factory/tests` — passed",
     )
     if not passed:
@@ -253,7 +253,7 @@ def render_code_pr(plan_path: Path, output_path: Path, *, passed: bool = True) -
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run source-free issue #66 helpers")
+    parser = argparse.ArgumentParser(description="Run source-free issue #71 helpers")
     commands = parser.add_subparsers(dest="command", required=True)
     generate_parser = commands.add_parser("generate")
     generate_parser.add_argument("--base-sha", required=True)
