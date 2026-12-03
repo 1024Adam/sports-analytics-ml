@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from collections.abc import Callable
 from email.message import Message
 from io import BytesIO
@@ -11,6 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
+import factory.code_automation as code_automation
 import factory.issue_automation as automation
 import pytest
 from factory.issue_automation import (
@@ -540,6 +542,69 @@ def test_nonretryable_http_status_and_oversized_response_stop(
     with pytest.raises(FactoryStop, match="size limit"):
         automation.request_once("https://example.invalid", "key", {})
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("body", "fallback"),
+    [
+        (b'{"error":{"status":"UNAVAILABLE"}}', True),
+        (b"unavailable", True),
+        (b'{"error":{"status":"RESOURCE_EXHAUSTED"}}', False),
+        (b'{"error":{"status":"UNAUTHENTICATED"}}', False),
+        (b'{"error":{"status":"PERMISSION_DENIED"}}', False),
+        (b"x" * (automation.MAX_PROVIDER_RESPONSE_BYTES + 1), False),
+    ],
+)
+def test_503_classification_rejects_quota_and_auth_errors(
+    monkeypatch: pytest.MonkeyPatch, body: bytes, fallback: bool
+) -> None:
+    def unavailable(*args: object, **kwargs: object) -> _FakeResponse:
+        raise HTTPError("https://example.invalid", 503, "unavailable", Message(), BytesIO(body))
+
+    monkeypatch.setattr(automation, "_opener_without_redirects", lambda: _FakeOpener(unavailable))
+    with pytest.raises(FactoryStop) as error:
+        automation.request_once("https://example.invalid", "key", {})
+    assert isinstance(error.value, automation.ProviderUnavailable) is fallback
+
+
+@pytest.mark.parametrize(
+    ("body", "fallback"),
+    [
+        (b'{"error":{"status":"UNAVAILABLE"}}', True),
+        (b'{"error":{"status":"RESOURCE_EXHAUSTED"}}', False),
+    ],
+)
+def test_real_503_classification_controls_code_model_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes, fallback: bool
+) -> None:
+    calls: list[str] = []
+    proposal = {
+        "plan": "Plan.",
+        "files": {target: "# proposal\n" for target in code_automation.TARGETS},
+    }
+    response = {
+        "candidates": [
+            {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(proposal)}]}}
+        ]
+    }
+
+    def request(request: Request, timeout: int) -> _FakeResponse:
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise HTTPError(request.full_url, 503, "unavailable", Message(), BytesIO(body))
+        return _FakeResponse(json.dumps(response).encode())
+
+    monkeypatch.setattr(automation, "_opener_without_redirects", lambda: _FakeOpener(request))
+    monkeypatch.setattr(time, "sleep", lambda delay: None)
+    if fallback:
+        code_automation.generate("base", tmp_path / "output", "key")
+    else:
+        with pytest.raises(FactoryStop):
+            code_automation.generate("base", tmp_path / "output", "key")
+    assert calls == [
+        code_automation.MODEL_URL.format(model)
+        for model in code_automation.MODELS[: 2 if fallback else 1]
+    ]
 
 
 def test_unknown_quota_does_not_prevent_request_and_missing_key_does(

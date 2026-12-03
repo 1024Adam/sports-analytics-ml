@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 import factory.code_automation as automation
 import factory.code_feedback as feedback
 import pytest
-from factory.issue_automation import GEMINI_URL, FactoryStop, ProviderResult, sha256_bytes
+from factory.issue_automation import FactoryStop, ProviderResult, ProviderUnavailable, sha256_bytes
 
 
 def _proposal() -> dict[str, Any]:
@@ -49,7 +50,7 @@ def test_source_free_request_contains_only_approved_issue(
     calls: list[dict[str, Any]] = []
 
     def fake_request(url: str, api_key: str, payload: dict[str, Any]) -> ProviderResult:
-        assert url == GEMINI_URL
+        assert url == automation.MODEL_URL.format("gemini-4-hydrogen")
         assert api_key == "test-key"
         calls.append(payload)
         proposal = json.dumps(_proposal())
@@ -87,6 +88,66 @@ def test_source_free_request_contains_only_approved_issue(
     with pytest.raises(FactoryStop, match="Unsupported validation feedback"):
         automation.generate("base", tmp_path / "bad", "test-key", "secret source code")
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected_models", "delays", "success"),
+    [
+        (["ok"], automation.MODELS[:1], [], True),
+        (["503", "ok"], automation.MODELS[:2], [12], True),
+        (["503", "503", "ok"], automation.MODELS, [12, 24], True),
+        (["503", "503", "503"], automation.MODELS, [12, 24], False),
+        (["429", "ok"], automation.MODELS[:1], [], False),
+        (["503", "429", "ok"], automation.MODELS[:2], [12], False),
+        (["network", "ok"], automation.MODELS[:1], [], False),
+        (["malformed", "ok"], automation.MODELS[:1], [], False),
+    ],
+)
+def test_source_free_model_fallback_is_bounded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcomes: list[str],
+    expected_models: tuple[str, ...],
+    delays: list[int],
+    success: bool,
+) -> None:
+    issue = tmp_path / "issue.md"
+    issue.write_text("Approved issue requirements.", encoding="utf-8")
+    monkeypatch.setattr(automation, "ISSUE_BODY", issue)
+    calls: list[str] = []
+    payloads: list[dict[str, Any]] = []
+    sleeps: list[float] = []
+
+    def fake_request(url: str, api_key: str, payload: dict[str, Any]) -> ProviderResult:
+        calls.append(url)
+        payloads.append(payload)
+        outcome = outcomes[len(calls) - 1]
+        if outcome == "503":
+            raise ProviderUnavailable("HTTP 503")
+        if outcome in ("429", "network"):
+            raise FactoryStop(outcome)
+        if outcome == "malformed":
+            return ProviderResult(200, b"not-json")
+        response = {
+            "candidates": [
+                {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(_proposal())}]}}
+            ]
+        }
+        return ProviderResult(200, json.dumps(response).encode())
+
+    monkeypatch.setattr(automation, "request_once", fake_request)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    output = tmp_path / "output"
+    if success:
+        digest = automation.generate("base", output, "test-key")
+        assert digest == sha256_bytes((output / "proposal.json").read_bytes())
+    else:
+        with pytest.raises(FactoryStop):
+            automation.generate("base", output, "test-key")
+        assert not output.exists()
+    assert calls == [automation.MODEL_URL.format(model) for model in expected_models]
+    assert all(payload == payloads[0] for payload in payloads)
+    assert sleeps == delays
 
 
 def test_sanitized_feedback_only_contains_fixed_descriptions(tmp_path: Path) -> None:
@@ -217,6 +278,39 @@ def test_type_feedback_limits_diagnostics(tmp_path: Path, monkeypatch: pytest.Mo
             json.dumps({"category": "types", "diagnostics": diagnostics + diagnostics}),
             automation.FEEDBACK,
         )
+
+
+@pytest.mark.parametrize(("check_status", "success"), [(0, True), (1, True), (2, False)])
+def test_safe_ruff_fixes_continue_with_remaining_lint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    check_status: int,
+    success: bool,
+) -> None:
+    root = _root(tmp_path)
+    for target in automation.TARGETS:
+        (root / target).write_text("x = 1\n", encoding="utf-8")
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, check_status if len(commands) == 1 else 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    if success:
+        feedback.format_candidate(root)
+        assert len(commands) == 2 and commands[1][2:4] == ["ruff", "format"]
+        assert capsys.readouterr().out == (
+            "Ruff fixes applied; lint issues remain.\n" if check_status == 1 else ""
+        )
+    else:
+        with pytest.raises(FactoryStop, match="lint fixes failed"):
+            feedback.format_candidate(root)
+        assert len(commands) == 1
+    assert commands[0][2:4] == ["ruff", "check"]
+    assert "--fix" in commands[0] and "--no-unsafe-fixes" in commands[0]
+    assert "--select" not in commands[0]
 
 
 def test_repackage_binds_exact_formatted_files(tmp_path: Path) -> None:
@@ -357,10 +451,12 @@ def test_pr_body_contains_untrusted_plan_in_a_code_block(tmp_path: Path) -> None
     assert "\nCloses #\n" not in body
     assert "- [ ] Tests are offline and deterministic (human review required)." in body
     assert "factory did not run the quality gate" in body
-    assert "Ruff import fixes and formatting were applied in isolation" in body
+    assert "Safe Ruff lint fixes and formatting were applied in isolation" in body
     assert "Required PR CI must validate this draft" in body
     assert "Auto-merge was not requested" in body
     assert "— passed" not in body
+    automation.render_code_pr(plan, output, format_result="lint-remaining")
+    assert "lint issues remain" in output.read_text(encoding="utf-8")
     automation.render_code_pr(plan, output, format_result="skipped")
     assert "Ruff formatting was skipped because a proposed file has invalid syntax" in (
         output.read_text(encoding="utf-8")

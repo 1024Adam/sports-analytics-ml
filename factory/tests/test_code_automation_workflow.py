@@ -128,6 +128,7 @@ def test_source_free_workflow_separates_credentials_and_code_execution() -> None
     ("formatter_output", "status", "expected"),
     [
         ("", 0, "result=applied\n"),
+        ("Ruff fixes applied; lint issues remain.", 0, "result=lint-remaining\n"),
         ("Skipping formatting because the proposal has invalid syntax.", 0, "result=skipped\n"),
         ("untrusted ::error:: source", 0, ""),
         ("", 1, ""),
@@ -137,9 +138,9 @@ def test_format_result_is_fixed_and_fail_closed(
     tmp_path: Path, formatter_output: str, status: int, expected: str
 ) -> None:
     workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
-    step = workflow.split("      - name: Apply Ruff import fixes and formatting in isolation\n", 1)[
-        1
-    ].split("\n      - name:", 1)[0]
+    step = workflow.split(
+        "      - name: Apply safe Ruff lint fixes and formatting in isolation\n", 1
+    )[1].split("\n      - name:", 1)[0]
     script = textwrap.dedent(step.split("        run: |\n", 1)[1])
     bash_env = tmp_path / "bash-env"
     bash_env.write_text('bash() { printf "%s" "$FORMAT_OUTPUT"; return "$FORMAT_EXIT"; }\n')

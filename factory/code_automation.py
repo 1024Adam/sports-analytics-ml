@@ -6,14 +6,15 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from factory.code_feedback import format_feedback
 from factory.issue_automation import (
-    GEMINI_URL,
     MAX_PROVIDER_RESPONSE_BYTES,
     FactoryStop,
+    ProviderUnavailable,
     render_pr_body,
     request_once,
     sha256_bytes,
@@ -27,6 +28,8 @@ TARGETS = (
     "tests/core/market/test_fractional_odds.py",
 )
 MAX_FILE_BYTES = 50_000
+MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+MODEL_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 FEEDBACK = {
     "lint": "The previous proposal failed the Ruff lint check.",
     "format": "The previous proposal failed the Ruff formatting check.",
@@ -78,14 +81,22 @@ def generate(base_sha: str, output_dir: Path, api_key: str, feedback: str | None
         f"Return no Markdown fences or extra text.{retry_instruction}\n\n"
         f"Issue: {ISSUE_TITLE}\n{issue}"
     )
-    result = request_once(
-        GEMINI_URL,
-        api_key,
-        {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"maxOutputTokens": 8192, "responseMimeType": "application/json"},
-        },
-    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"maxOutputTokens": 8192, "responseMimeType": "application/json"},
+    }
+    for index, model in enumerate(MODELS):
+        try:
+            result = request_once(MODEL_URL.format(model), api_key, payload)
+            print(f"Provider proposal received from {model}.", file=sys.stderr)
+            break
+        except ProviderUnavailable:
+            if index == len(MODELS) - 1:
+                raise
+            print(f"{model} returned HTTP 503; trying the next model.", file=sys.stderr)
+            time.sleep(12 * (2**index))
+    else:
+        raise FactoryStop("Provider model selection failed")
     try:
         response = json.loads(result.body)
         candidates = response["candidates"]
@@ -205,7 +216,10 @@ def repackage(
 
 def render_code_pr(plan_path: Path, output_path: Path, *, format_result: str) -> None:
     format_messages = {
-        "applied": "Ruff import fixes and formatting were applied in isolation.",
+        "applied": "Safe Ruff lint fixes and formatting were applied in isolation.",
+        "lint-remaining": (
+            "Safe Ruff lint fixes and formatting were applied in isolation; lint issues remain."
+        ),
         "skipped": "Ruff formatting was skipped because a proposed file has invalid syntax.",
     }
     if format_result not in format_messages:
@@ -274,7 +288,9 @@ def main() -> int:
     render_parser = commands.add_parser("render-pr")
     render_parser.add_argument("--plan", type=Path, required=True)
     render_parser.add_argument("--output", type=Path, required=True)
-    render_parser.add_argument("--format-result", choices=("applied", "skipped"), required=True)
+    render_parser.add_argument(
+        "--format-result", choices=("applied", "lint-remaining", "skipped"), required=True
+    )
     args = parser.parse_args()
     try:
         if args.command == "generate":

@@ -9,7 +9,7 @@ on:
         required: true
         type: number
       maintainer_confirmation:
-        description: Enter approve to authorize one live provider request
+        description: Enter approve to authorize up to three live provider requests
         required: true
         type: string
 
@@ -168,17 +168,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$BASE_SHA"
           python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
             --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
-      - name: Apply Ruff import fixes and formatting in isolation
+      - name: Apply safe Ruff lint fixes and formatting in isolation
         id: format
         run: |
           set -euo pipefail
           output="$(bash factory/run-code-gate.sh format)"
           case "$output" in
             "") result=applied ;;
+            "Ruff fixes applied; lint issues remain.") result=lint-remaining ;;
             "Skipping formatting because the proposal has invalid syntax.") result=skipped ;;
             *) echo "::error::Unexpected formatter output"; exit 1 ;;
           esac
-          echo "Ruff formatting: $result"
+          echo "Ruff fixes and formatting: $result"
           printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
       - name: Bind exact formatted files to a new proposal
         id: formatted

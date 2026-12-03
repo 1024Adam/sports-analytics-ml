@@ -166,7 +166,7 @@ def format_candidate(root: Path) -> None:
     except SyntaxError:
         print("Skipping formatting because the proposal has invalid syntax.")
         return
-    for command in (
+    check = subprocess.run(
         [
             "uv",
             "run",
@@ -174,17 +174,32 @@ def format_candidate(root: Path) -> None:
             "check",
             "--config",
             "/workspace/pyproject.toml",
-            "--select",
-            "I",
             "--fix",
+            "--no-unsafe-fixes",
+            *(str(path) for path in paths),
         ],
-        ["uv", "run", "ruff", "format", "--config", "/workspace/pyproject.toml"],
-    ):
-        result = subprocess.run(
-            [*command, *(str(path) for path in paths)], capture_output=True, check=False
-        )
-        if result.returncode:
-            raise FactoryStop("Safe proposal formatting failed")
+        capture_output=True,
+        check=False,
+    )
+    if check.returncode not in (0, 1):
+        raise FactoryStop("Safe proposal lint fixes failed")
+    result = subprocess.run(
+        [
+            "uv",
+            "run",
+            "ruff",
+            "format",
+            "--config",
+            "/workspace/pyproject.toml",
+            *(str(path) for path in paths),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        raise FactoryStop("Safe proposal formatting failed")
+    if check.returncode == 1:
+        print("Ruff fixes applied; lint issues remain.")
 
 
 if __name__ == "__main__":

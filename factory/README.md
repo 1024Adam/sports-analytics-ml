@@ -14,13 +14,19 @@ without comments, and have no existing factory branch or PR. This proof accepts
 only two previously nonexistent files: the specified odds-conversion module and
 its test. It sends the issue text and fixed instructions to Gemini, not repository
 source, tests, documentation, raw diagnostics, or secrets other than the provider
-credential. A dispatch authorizes one request; provider errors, invalid proposals,
-and infrastructure failures stop the run. There is no automatic regeneration.
+credential. A dispatch authorizes up to three requests: `gemini-4-hydrogen`, then
+`gemini-3.8-flash`, then `gemini-3.5-flash-lite`, switching only after HTTP 503
+without a reported quota or authentication error. The delays before the second
+and third requests are 12 and 24 seconds. HTTP 429, network failures, other provider
+errors, invalid proposals, and infrastructure failures stop the run; there is no
+automatic regeneration after validation failures. Fallback availability and coding
+quality have not been verified live for this workflow.
 
 The untrusted response is bounded, validated against the exact file list, and
 bound to the base revision by a hash. A separate, credential-free job prepares
-dependencies before materializing the proposal and applies Ruff import fixes and
-formatting in a network-disabled container. If either file has invalid syntax,
+dependencies before materializing the proposal and applies Ruff's safe lint fixes
+and formatting in a network-disabled container. Non-fixable lint issues do not block
+draft creation and are reported in the PR. If either file has invalid syntax,
 formatting is skipped and the unchanged files proceed; the PR states the outcome.
 The formatted files are repackaged and bound to a new digest. A separate privileged
 job independently verifies that artifact and base and adds only the approved files

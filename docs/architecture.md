@@ -584,8 +584,10 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    general implementation agent and must remain disabled until maintainers confirm
    the spending controls documented in [`factory/README.md`](../factory/README.md).
    A separate source-free proof targets only issue #75 and two new Python files;
-   one source-free proposal is structurally validated and bound to its base, then
-   receives isolated Ruff import fixes and formatting if both files parse. A privileged
+   one source-free proposal is requested using up to three models in order, falling
+   back only on HTTP 503 without a reported quota or authorization error. It is
+   structurally validated and bound to its base, then
+   receives isolated Ruff safe lint fixes and formatting if both files parse. A privileged
    job verifies the resulting artifact and creates a draft PR without executing code. Required PR CI
    runs generated code in a network-disabled container with a read-only checkout;
    the factory does not request auto-merge or automatically remediate failures. This
