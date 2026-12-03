@@ -112,6 +112,7 @@ def test_diagnostics_reject_legacy_fixture(tmp_path: Path) -> None:
     [
         ("none", 0, "result=passed\nfeedback=\n", True),
         ("lint", 1, 'result=failed\nfeedback={"category":"lint","diagnostics":[]}\n', True),
+        ("types", 1, 'result=failed\nfeedback={"category":"types","diagnostics":[]}\n', True),
         ("tests", 1, "result=failed\nfeedback=tests\n", True),
         ("tests", 2, "result=failed\nfeedback=tests\n", True),
         ("preflight", 1, "", False),
@@ -129,6 +130,8 @@ def test_diagnostics_emit_only_fixed_categories(
         "for arg do last=$arg; done\n"
         """if [ "$last" = "lint-feedback" ]; then\n"""
         """echo '{"category":"lint","diagnostics":[]}'; return 0; fi\n"""
+        """if [ "$last" = "types-feedback" ]; then\n"""
+        """echo '{"category":"types","diagnostics":[]}'; return 0; fi\n"""
         "echo 'untrusted test output ::error:: secret' >&2\n"
         'if [ "$last" = "$FAILURE" ]; then return "$EXIT_CODE"; fi\n'
         "return 0\n"
