@@ -51,6 +51,12 @@ def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> 
     gate = (ROOT / "factory/run-code-gate.sh").read_text(encoding="utf-8")
     assert "persist-credentials: false" in ci
     assert "github.head_ref == 'factory/issue-66'" in ci
+    assert "github.head_ref == 'factory/issue-71'" in ci
+    assert "github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71'" in ci
+    assert "FACTORY_GATE_FIXTURE:" in ci
+    assert "FACTORY_GATE_FIXTURE: issue-71" in (
+        ROOT / ".github/workflows/issue-code-validation.yml"
+    ).read_text(encoding="utf-8")
     assert "run-code-gate.sh prepare" in ci and "run-code-gate.sh run" in ci
     isolated = gate.split("run_gate() {", 1)[1].split("\ncase ", 1)[0]
     assert "--network none" in isolated
@@ -60,6 +66,45 @@ def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> 
     assert "dst=/workspace,readonly" in isolated
     assert "dst=/opt/factory-venv,readonly" in isolated
     assert "check_odds_conversion.py" in isolated
+    assert "check_fractional_odds.py" in isolated
+
+
+@pytest.mark.parametrize(
+    ("fixture", "expected_status"),
+    [("issue-66", 0), ("issue-71", 0), ("unknown", 1)],
+)
+def test_gate_rejects_unapproved_fixture(
+    tmp_path: Path, fixture: str, expected_status: int
+) -> None:
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text("docker() { return 0; }\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "BASH_ENV": str(bash_env),
+        "RUNNER_TEMP": str(tmp_path),
+        "FACTORY_GATE_FIXTURE": fixture,
+    }
+    result = subprocess.run(
+        ["bash", str(ROOT / "factory/run-code-gate.sh"), "run"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected_status
+
+
+def test_diagnostics_reject_legacy_fixture(tmp_path: Path) -> None:
+    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "FACTORY_GATE_FIXTURE": "issue-66"}
+    result = subprocess.run(
+        ["bash", str(ROOT / "factory/run-code-gate.sh"), "diagnose"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Diagnostics require the issue-71 fixture" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -98,6 +143,7 @@ def test_diagnostics_emit_only_fixed_categories(
         "RUNNER_TEMP": str(tmp_path),
         "GITHUB_WORKSPACE": str(ROOT),
         "GITHUB_OUTPUT": str(output),
+        "FACTORY_GATE_FIXTURE": "issue-71",
         "FAILURE": failure,
         "EXIT_CODE": str(exit_code),
     }
@@ -116,14 +162,14 @@ def test_diagnostics_emit_only_fixed_categories(
 @pytest.mark.parametrize(
     ("first", "second", "third", "repair_one", "repair_two", "artifact", "result"),
     [
-        ("passed", "", "", "skipped", "skipped", "issue-66-code-proposal-validated", "passed"),
+        ("passed", "", "", "skipped", "skipped", "issue-71-code-proposal-validated", "passed"),
         (
             "failed",
             "passed",
             "",
             "success",
             "skipped",
-            "issue-66-code-repair-1-validated",
+            "issue-71-code-repair-1-validated",
             "passed",
         ),
         (
@@ -132,7 +178,7 @@ def test_diagnostics_emit_only_fixed_categories(
             "passed",
             "success",
             "success",
-            "issue-66-code-repair-2-validated",
+            "issue-71-code-repair-2-validated",
             "passed",
         ),
         (
@@ -141,7 +187,7 @@ def test_diagnostics_emit_only_fixed_categories(
             "failed",
             "success",
             "success",
-            "issue-66-code-repair-2-validated",
+            "issue-71-code-repair-2-validated",
             "failed",
         ),
         ("failed", "", "", "failure", "skipped", "", ""),
@@ -185,8 +231,8 @@ def test_final_selection_binds_the_validated_candidate(
         assert not output.read_text(encoding="utf-8")
     else:
         sha = {
-            "issue-66-code-proposal-validated": "a",
-            "issue-66-code-repair-1-validated": "b",
+            "issue-71-code-proposal-validated": "a",
+            "issue-71-code-repair-1-validated": "b",
         }.get(artifact, "c")
         assert run.returncode == 0
         assert output.read_text(encoding="utf-8") == (

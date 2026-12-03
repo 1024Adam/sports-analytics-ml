@@ -6,7 +6,7 @@ issue implementation agent.
 
 ## Source-free code proof
 
-The manual `Trusted source-free issue proof` workflow accepts only issue #66,
+The manual `Trusted source-free issue proof` workflow accepts only issue #71,
 whose exact approved text is recorded in [`fixtures/code-issue.md`](./fixtures/code-issue.md).
 It requires the same maintainer authorization, live flag, opt-in label, spending
 controls, and App settings as the documentation fixture. The issue must be open,
@@ -24,7 +24,8 @@ The untrusted response is bounded, validated against the exact file list, and
 bound to the base revision by a hash. After dependencies are installed, validation
 runs generated code in a network-disabled, non-root container with a read-only
 checkout and virtual environment; the same isolation applies to the required CI
-job for `factory/issue-66`. An independent acceptance check in the trusted
+job for `factory/issue-71`; the earlier `factory/issue-66` branch retains its
+isolated gate and original acceptance check. An independent acceptance check in the trusted
 checkout supplements the generated tests. The container is not given runner
 credentials or the Docker socket. It shares the host kernel, and isolation and
 tests do not prove generated code safe: reviewers must inspect the code and tests.

@@ -46,7 +46,7 @@ jobs:
             const fs = require('fs');
             const issueNumber = Number(process.env.ISSUE_NUMBER);
             if (context.ref !== 'refs/heads/main' || context.payload.repository.fork ||
-                issueNumber !== 66 || process.env.CONFIRMATION !== 'approve' ||
+                issueNumber !== 71 || process.env.CONFIRMATION !== 'approve' ||
                 process.env.LIVE_ENABLED !== 'true') {
               throw new Error('Invalid branch, issue, confirmation, or live setting');
             }
@@ -61,7 +61,7 @@ jobs:
             });
             const body = fs.readFileSync('factory/fixtures/code-issue.md', 'utf8').trim();
             if (issue.data.state !== 'open' ||
-                issue.data.title !== 'Add decimal-to-American odds conversion' ||
+                issue.data.title !== 'Add fractional-to-decimal odds conversion' ||
                 (issue.data.body || '').replace(/\r\n/g, '\n').trim() !== body ||
                 !issue.data.labels.some(label => (typeof label === 'string' ? label : label.name) === 'factory-approved')) {
               throw new Error('Issue does not match the approved, opted-in source-free task');
@@ -116,7 +116,7 @@ jobs:
       - name: Check approved files do not exist
         run: |
           set -euo pipefail
-          for file in src/sports_ml/core/market/odds_conversion.py tests/core/market/test_odds_conversion.py; do
+          for file in src/sports_ml/core/market/fractional_odds.py tests/core/market/test_fractional_odds.py; do
             if [ -e "$file" ] || [ -L "$file" ]; then
               echo "::error::Approved target already exists: $file"
               exit 1
@@ -132,7 +132,7 @@ jobs:
           python -m factory.code_automation generate --base-sha "$BASE_SHA" --output proposal >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
         with:
-          name: issue-66-code-proposal
+          name: issue-71-code-proposal
           path: |
             proposal/proposal.json
             proposal/manifest.json
@@ -147,7 +147,7 @@ jobs:
     with:
       base_sha: ${{ needs.authorize.outputs.base_sha }}
       proposal_sha: ${{ needs.plan.outputs.proposal_sha }}
-      artifact_name: issue-66-code-proposal
+      artifact_name: issue-71-code-proposal
 
   repair-one:
     needs: [authorize, validate-and-test]
@@ -158,7 +158,7 @@ jobs:
     with:
       base_sha: ${{ needs.authorize.outputs.base_sha }}
       feedback: ${{ needs.validate-and-test.outputs.feedback }}
-      artifact_name: issue-66-code-repair-1
+      artifact_name: issue-71-code-repair-1
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
@@ -170,7 +170,7 @@ jobs:
     with:
       base_sha: ${{ needs.authorize.outputs.base_sha }}
       proposal_sha: ${{ needs.repair-one.outputs.proposal_sha }}
-      artifact_name: issue-66-code-repair-1
+      artifact_name: issue-71-code-repair-1
 
   repair-two:
     needs: [authorize, validate-one]
@@ -181,7 +181,7 @@ jobs:
     with:
       base_sha: ${{ needs.authorize.outputs.base_sha }}
       feedback: ${{ needs.validate-one.outputs.feedback }}
-      artifact_name: issue-66-code-repair-2
+      artifact_name: issue-71-code-repair-2
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
@@ -193,7 +193,7 @@ jobs:
     with:
       base_sha: ${{ needs.authorize.outputs.base_sha }}
       proposal_sha: ${{ needs.repair-two.outputs.proposal_sha }}
-      artifact_name: issue-66-code-repair-2
+      artifact_name: issue-71-code-repair-2
 
   select-final:
     if: ${{ !cancelled() }}
@@ -228,13 +228,13 @@ jobs:
             echo "Authorization, proposal, or initial validation did not complete" >&2; exit 1
           fi
           if [ "$FIRST_RESULT" = passed ]; then
-            sha="$FIRST_SHA"; artifact=issue-66-code-proposal-validated; result=passed
+            sha="$FIRST_SHA"; artifact=issue-71-code-proposal-validated; result=passed
           elif [ "$FIRST_RESULT" = failed ] && [ "$REPAIR_ONE_JOB" = success ] && [ "$SECOND_JOB" = success ]; then
             if [ "$SECOND_RESULT" = passed ]; then
-              sha="$SECOND_SHA"; artifact=issue-66-code-repair-1-validated; result=passed
+              sha="$SECOND_SHA"; artifact=issue-71-code-repair-1-validated; result=passed
             elif [ "$SECOND_RESULT" = failed ] && [ "$REPAIR_TWO_JOB" = success ] && [ "$THIRD_JOB" = success ]; then
               case "$THIRD_RESULT" in passed|failed) ;; *) exit 1 ;; esac
-              sha="$THIRD_SHA"; artifact=issue-66-code-repair-2-validated; result="$THIRD_RESULT"
+              sha="$THIRD_SHA"; artifact=issue-71-code-repair-2-validated; result="$THIRD_RESULT"
             else
               echo "Second validation or regeneration did not complete" >&2; exit 1
             fi
@@ -286,11 +286,11 @@ jobs:
           fi
           git config user.name "Factory Bot"
           git config user.email "factory-bot@users.noreply.github.com"
-          git add -- src/sports_ml/core/market/odds_conversion.py tests/core/market/test_odds_conversion.py
-          git commit -m "Add decimal-to-American odds conversion" \
-            -m "Closes #66" \
+          git add -- src/sports_ml/core/market/fractional_odds.py tests/core/market/test_fractional_odds.py
+          git commit -m "Add fractional-to-decimal odds conversion" \
+            -m "Closes #71" \
             -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
-          git push origin HEAD:refs/heads/factory/issue-66
+          git push origin HEAD:refs/heads/factory/issue-71
       - name: Render PR body
         env:
           GATE_RESULT: ${{ needs.select-final.outputs.result }}
@@ -307,16 +307,16 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          gh pr create --draft --base main --head factory/issue-66 \
-            --title 'Add decimal-to-American odds conversion' --body-file proposal/pr-body.md
+          gh pr create --draft --base main --head factory/issue-71 \
+            --title 'Add fractional-to-decimal odds conversion' --body-file proposal/pr-body.md
       - name: Open ready PR and request guarded squash auto-merge
         if: needs.select-final.outputs.result == 'passed'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          pr_url="$(gh pr create --base main --head factory/issue-66 \
-            --title 'Add decimal-to-American odds conversion' --body-file proposal/pr-body.md)"
+          pr_url="$(gh pr create --base main --head factory/issue-71 \
+            --title 'Add fractional-to-decimal odds conversion' --body-file proposal/pr-body.md)"
           pr_id="$(gh pr view "$pr_url" --json id --jq '.id')"
           python -m factory.issue_automation verify-auto-merge-guardrails "$GITHUB_REPOSITORY"
           method="$(gh api graphql -F pullRequestId="$pr_id" \

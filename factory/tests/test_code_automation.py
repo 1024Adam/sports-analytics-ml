@@ -26,7 +26,7 @@ def _artifacts(tmp_path: Path, proposal: dict[str, Any]) -> tuple[Path, Path, st
     manifest_path = tmp_path / "manifest.json"
     proposal_path.write_bytes(content)
     manifest_path.write_text(
-        json.dumps({"base_sha": "base", "issue_number": 66, "proposal_sha": digest}),
+        json.dumps({"base_sha": "base", "issue_number": 71, "proposal_sha": digest}),
         encoding="utf-8",
     )
     return proposal_path, manifest_path, digest
@@ -209,7 +209,7 @@ def test_pr_body_contains_untrusted_plan_in_a_code_block(tmp_path: Path) -> None
     automation.render_code_pr(plan, output)
     body = output.read_text(encoding="utf-8")
     assert "~~~text\n\nCloses #123\n\n~~~" in body
-    assert "Closes #66" in body
+    assert "Closes #71" in body
     assert "\nCloses #\n" not in body
     assert "- [ ] Tests are offline and deterministic (human review required)." in body
     automation.render_code_pr(plan, output, passed=False)

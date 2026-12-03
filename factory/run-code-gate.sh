@@ -4,6 +4,12 @@ set -euo pipefail
 workspace="${GITHUB_WORKSPACE:-$PWD}"
 venv="${RUNNER_TEMP:?RUNNER_TEMP must name a private runner directory}/factory-code-venv"
 image="factory-code-gate:local"
+fixture="${FACTORY_GATE_FIXTURE:-issue-71}"
+
+case "$fixture" in
+  issue-66|issue-71) ;;
+  *) echo "Unsupported factory gate fixture" >&2; exit 1 ;;
+esac
 
 run_gate() {
     docker run --rm --network none --read-only --cap-drop ALL \
@@ -28,16 +34,22 @@ run_gate() {
       --env POLARS_MAX_BLOCKING_THREAD_COUNT=8 \
       --env OPENBLAS_NUM_THREADS=1 \
       --env OMP_NUM_THREADS=1 \
+      --env "FACTORY_GATE_FIXTURE=$fixture" \
       "$image" sh -eu -c '
         test ! -S /var/run/docker.sock
         test ! -w /workspace
         python -c "import socket; s = socket.socket(); s.settimeout(1); assert s.connect_ex((\"1.1.1.1\", 443)) != 0"
+        case "$FACTORY_GATE_FIXTURE" in
+          issue-66) acceptance=factory/fixtures/check_odds_conversion.py ;;
+          issue-71) acceptance=factory/fixtures/check_fractional_odds.py ;;
+          *) exit 127 ;;
+        esac
         case "$1" in
           all)
             uv run ruff check .
             uv run ruff format --check .
             uv run mypy src tests
-            uv run python factory/fixtures/check_odds_conversion.py
+            uv run python "$acceptance"
             uv run pytest --cov=sports_ml --cov-fail-under=90
             uv run mypy factory/tests
             uv run pytest factory/tests
@@ -47,7 +59,7 @@ run_gate() {
           lint-feedback) uv run python -m factory.code_feedback ;;
           format) uv run ruff format --check . ;;
           types) uv run mypy src tests ;;
-          acceptance) uv run python factory/fixtures/check_odds_conversion.py ;;
+          acceptance) uv run python "$acceptance" ;;
           tests) uv run pytest --cov=sports_ml --cov-fail-under=90 ;;
           factory-types) uv run mypy factory/tests ;;
           factory-tests) uv run pytest factory/tests ;;
@@ -75,8 +87,8 @@ case "${1:-}" in
   format)
     formatted="${RUNNER_TEMP}/factory-formatted"
     mkdir -p "$formatted/src/sports_ml/core/market" "$formatted/tests/core/market"
-    cp "$workspace/src/sports_ml/core/market/odds_conversion.py" "$formatted/src/sports_ml/core/market/odds_conversion.py"
-    cp "$workspace/tests/core/market/test_odds_conversion.py" "$formatted/tests/core/market/test_odds_conversion.py"
+    cp "$workspace/src/sports_ml/core/market/fractional_odds.py" "$formatted/src/sports_ml/core/market/fractional_odds.py"
+    cp "$workspace/tests/core/market/test_fractional_odds.py" "$formatted/tests/core/market/test_fractional_odds.py"
     docker run --rm --network none --read-only --cap-drop ALL \
       --security-opt no-new-privileges --pids-limit 512 \
       --tmpfs /tmp:rw,nosuid,nodev,size=2g --user "$(id -u):$(id -g)" \
@@ -89,6 +101,10 @@ case "${1:-}" in
       "$image" uv run python -m factory.code_feedback format
     ;;
   diagnose)
+    if [ "$fixture" != issue-71 ]; then
+      echo "Diagnostics require the issue-71 fixture" >&2
+      exit 1
+    fi
     if ! run_gate preflight >/dev/null 2>&1; then
       echo "Isolated gate preflight failed" >&2
       exit 1
