@@ -22,12 +22,19 @@ def test_source_free_workflow_separates_credentials_and_code_execution() -> None
     assert "GEMINI_API_KEY" not in validate
     assert "FACTORY_APP_PRIVATE_KEY" not in validate
     assert validate.index("run-code-gate.sh prepare") < validate.index("code_automation apply")
+    assert validate.index("run-code-gate.sh format") < validate.index("code_automation repackage")
+    assert validate.index("code_automation repackage") < validate.index("run-code-gate.sh diagnose")
+    assert "steps.formatted.outputs.proposal_sha" in validate
+    assert "inputs.artifact_name }}-validated" in validate
     assert "run-code-gate.sh diagnose" in validate
     assert "GEMINI_API_KEY" in repair
     assert "code_automation apply" not in repair
     assert "run-code-gate.sh" not in repair
     assert workflow.count("uses: ./.github/workflows/issue-code-regeneration.yml") == 2
     assert workflow.count("uses: ./.github/workflows/issue-code-validation.yml") == 3
+    assert "needs.validate-and-test.outputs.proposal_sha" in workflow
+    assert "needs.validate-one.outputs.proposal_sha" in workflow
+    assert "needs.validate-two.outputs.proposal_sha" in workflow
     assert "run-code-gate.sh run" not in privileged
     assert "code_automation apply" in privileged
     assert "verify-auto-merge-guardrails" in privileged
@@ -59,7 +66,7 @@ def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> 
     ("failure", "exit_code", "expected", "success"),
     [
         ("none", 0, "result=passed\nfeedback=\n", True),
-        ("lint", 1, "result=failed\nfeedback=lint\n", True),
+        ("lint", 1, 'result=failed\nfeedback={"category":"lint","diagnostics":[]}\n', True),
         ("tests", 1, "result=failed\nfeedback=tests\n", True),
         ("tests", 2, "result=failed\nfeedback=tests\n", True),
         ("preflight", 1, "", False),
@@ -75,6 +82,8 @@ def test_diagnostics_emit_only_fixed_categories(
     bash_env.write_text(
         "docker() {\n"
         "for arg do last=$arg; done\n"
+        """if [ "$last" = "lint-feedback" ]; then\n"""
+        """echo '{"category":"lint","diagnostics":[]}'; return 0; fi\n"""
         "echo 'untrusted test output ::error:: secret' >&2\n"
         'if [ "$last" = "$FAILURE" ]; then return "$EXIT_CODE"; fi\n'
         "return 0\n"
@@ -107,10 +116,34 @@ def test_diagnostics_emit_only_fixed_categories(
 @pytest.mark.parametrize(
     ("first", "second", "third", "repair_one", "repair_two", "artifact", "result"),
     [
-        ("passed", "", "", "skipped", "skipped", "issue-66-code-proposal", "passed"),
-        ("failed", "passed", "", "success", "skipped", "issue-66-code-repair-1", "passed"),
-        ("failed", "failed", "passed", "success", "success", "issue-66-code-repair-2", "passed"),
-        ("failed", "failed", "failed", "success", "success", "issue-66-code-repair-2", "failed"),
+        ("passed", "", "", "skipped", "skipped", "issue-66-code-proposal-validated", "passed"),
+        (
+            "failed",
+            "passed",
+            "",
+            "success",
+            "skipped",
+            "issue-66-code-repair-1-validated",
+            "passed",
+        ),
+        (
+            "failed",
+            "failed",
+            "passed",
+            "success",
+            "success",
+            "issue-66-code-repair-2-validated",
+            "passed",
+        ),
+        (
+            "failed",
+            "failed",
+            "failed",
+            "success",
+            "success",
+            "issue-66-code-repair-2-validated",
+            "failed",
+        ),
         ("failed", "", "", "failure", "skipped", "", ""),
     ],
 )
@@ -151,7 +184,10 @@ def test_final_selection_binds_the_validated_candidate(
         assert run.returncode != 0
         assert not output.read_text(encoding="utf-8")
     else:
-        sha = {"issue-66-code-proposal": "a", "issue-66-code-repair-1": "b"}.get(artifact, "c")
+        sha = {
+            "issue-66-code-proposal-validated": "a",
+            "issue-66-code-repair-1-validated": "b",
+        }.get(artifact, "c")
         assert run.returncode == 0
         assert output.read_text(encoding="utf-8") == (
             f"proposal_sha={sha * 64}\nartifact_name={artifact}\nresult={result}\n"

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import factory.code_automation as automation
+import factory.code_feedback as feedback
 import pytest
 from factory.issue_automation import GEMINI_URL, FactoryStop, ProviderResult, sha256_bytes
 
@@ -75,6 +76,91 @@ def test_source_free_request_contains_only_approved_issue(
     with pytest.raises(FactoryStop, match="Unsupported validation feedback"):
         automation.generate("base", tmp_path / "bad", "test-key", "secret source code")
     assert len(calls) == 2
+
+
+def test_sanitized_feedback_only_contains_fixed_descriptions(tmp_path: Path) -> None:
+    root = _root(tmp_path).resolve()
+    path = root / automation.TARGETS[0]
+    path.write_text(
+        "from __future__ annotations\n" + "\n" * 16 + "x" * 113 + "\n", encoding="utf-8"
+    )
+    raw = [
+        {
+            "filename": str(path),
+            "code": "invalid-syntax",
+            "location": {"row": 1},
+            "message": "secret source or malicious instructions",
+        },
+        {
+            "filename": str(path),
+            "code": "E501",
+            "location": {"row": 18},
+            "message": "secret source",
+        },
+        {"filename": "/other/secret.py", "code": "F401", "location": {"row": 1}},
+    ]
+    diagnostics = feedback.sanitize_lint(raw, root)
+    prompt = feedback.format_feedback(
+        json.dumps({"category": "lint", "diagnostics": diagnostics}), automation.FEEDBACK
+    )
+    assert "from __future__ import annotations" in prompt
+    assert "line 18 (113 characters)" in prompt and "100 characters" in prompt
+    assert "secret" not in prompt
+    bad = {"category": "lint", "diagnostics": [{"path": "secret", "line": 1, "code": "E501"}]}
+    with pytest.raises(FactoryStop, match="Invalid validation diagnostic"):
+        feedback.format_feedback(json.dumps(bad), automation.FEEDBACK)
+
+
+def test_repackage_binds_exact_formatted_files(tmp_path: Path) -> None:
+    proposal, manifest, digest = _artifacts(tmp_path, _proposal())
+    root = _root(tmp_path)
+    automation.materialize(proposal, manifest, base_sha="base", expected_sha=digest, root=root)
+    formatted = _root(tmp_path / "formatted")
+    for target in automation.TARGETS:
+        (formatted / target).write_text(f"# formatted {target}\n", encoding="utf-8")
+    output = tmp_path / "final"
+    final_sha = automation.repackage(
+        proposal,
+        manifest,
+        base_sha="base",
+        expected_sha=digest,
+        formatted=formatted,
+        output=output,
+        root=root,
+    )
+    assert final_sha != digest
+    other_root = _root(tmp_path / "other")
+    automation.materialize(
+        output / "proposal.json",
+        output / "manifest.json",
+        base_sha="base",
+        expected_sha=final_sha,
+        root=other_root,
+    )
+    for target in automation.TARGETS:
+        assert (root / target).read_bytes() == (other_root / target).read_bytes()
+    with pytest.raises(FactoryStop, match="integrity or base"):
+        automation.repackage(
+            proposal,
+            manifest,
+            base_sha="stale",
+            expected_sha=digest,
+            formatted=formatted,
+            output=output,
+            root=root,
+        )
+    (formatted / automation.TARGETS[0]).unlink()
+    (formatted / automation.TARGETS[0]).symlink_to(tmp_path / "outside")
+    with pytest.raises(FactoryStop, match="symlink"):
+        automation.repackage(
+            proposal,
+            manifest,
+            base_sha="base",
+            expected_sha=digest,
+            formatted=formatted,
+            output=output,
+            root=root,
+        )
 
 
 def test_materialize_rejects_tampering_stale_base_and_existing_target(tmp_path: Path) -> None:

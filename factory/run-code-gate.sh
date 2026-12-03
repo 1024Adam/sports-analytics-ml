@@ -44,6 +44,7 @@ run_gate() {
             ;;
           preflight) uv sync --check --locked --offline ;;
           lint) uv run ruff check . ;;
+          lint-feedback) uv run python -m factory.code_feedback ;;
           format) uv run ruff format --check . ;;
           types) uv run mypy src tests ;;
           acceptance) uv run python factory/fixtures/check_odds_conversion.py ;;
@@ -71,6 +72,22 @@ case "${1:-}" in
   run)
     run_gate all
     ;;
+  format)
+    formatted="${RUNNER_TEMP}/factory-formatted"
+    mkdir -p "$formatted/src/sports_ml/core/market" "$formatted/tests/core/market"
+    cp "$workspace/src/sports_ml/core/market/odds_conversion.py" "$formatted/src/sports_ml/core/market/odds_conversion.py"
+    cp "$workspace/tests/core/market/test_odds_conversion.py" "$formatted/tests/core/market/test_odds_conversion.py"
+    docker run --rm --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges --pids-limit 512 \
+      --tmpfs /tmp:rw,nosuid,nodev,size=2g --user "$(id -u):$(id -g)" \
+      --mount "type=bind,src=$workspace,dst=/workspace,readonly" \
+      --mount "type=bind,src=$venv,dst=/opt/factory-venv,readonly" \
+      --mount "type=bind,src=$formatted,dst=/output" \
+      --workdir /workspace --env HOME=/tmp --env UV_CACHE_DIR=/tmp/uv-cache \
+      --env UV_PROJECT_ENVIRONMENT=/opt/factory-venv --env UV_NO_SYNC=1 --env UV_OFFLINE=1 \
+      --env PYTHONDONTWRITEBYTECODE=1 --env RUFF_CACHE_DIR=/tmp/ruff \
+      "$image" uv run python -m factory.code_feedback format
+    ;;
   diagnose)
     if ! run_gate preflight >/dev/null 2>&1; then
       echo "Isolated gate preflight failed" >&2
@@ -88,14 +105,18 @@ case "${1:-}" in
         echo "Isolated gate failed unexpectedly at $category (exit $status)" >&2
         exit 1
       fi
-      printf 'result=failed\nfeedback=%s\n' "$category" >> "${GITHUB_OUTPUT:?}"
+      feedback="$category"
+      if [ "$category" = lint ]; then
+        feedback="$(run_gate lint-feedback)"
+      fi
+      printf 'result=failed\nfeedback=%s\n' "$feedback" >> "${GITHUB_OUTPUT:?}"
       echo "Isolated validation failed: $category"
       exit 0
     done
     printf 'result=passed\nfeedback=\n' >> "${GITHUB_OUTPUT:?}"
     ;;
   *)
-    echo "Usage: bash factory/run-code-gate.sh prepare|run|diagnose" >&2
+    echo "Usage: bash factory/run-code-gate.sh prepare|run|format|diagnose" >&2
     exit 2
     ;;
 esac

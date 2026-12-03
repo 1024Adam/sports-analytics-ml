@@ -16,7 +16,8 @@ its test. It sends the issue text and fixed instructions to Gemini, not reposito
 source, tests, documentation, raw diagnostics, or secrets other than the provider
 credential. A dispatch authorizes at most three requests: the initial proposal
 and up to two fresh regenerations after validation failures. Regeneration receives
-only one fixed failure category; it cannot see or edit the previous proposal.
+only a fixed failure category and, for supported Ruff errors, bounded approved file
+paths, line numbers and fixed descriptions; it cannot see or edit the previous proposal.
 Provider errors, invalid proposals, and infrastructure failures stop the run.
 
 The untrusted response is bounded, validated against the exact file list, and
@@ -30,7 +31,10 @@ tests do not prove generated code safe: reviewers must inspect the code and test
 The factory CI job does not execute the generated files.
 
 Each candidate is independently tested in an isolated job with no provider or
-write credentials. Only the exact validated candidate's separately transmitted
+write credentials. If both files parse, the job first applies Ruff import sorting
+and formatting in a network-disabled container; syntax-invalid candidates skip
+formatting. The job packages the resulting files and tests those exact files.
+Only the exact validated candidate's separately transmitted
 digest and artifact are passed to the privileged job. After two failed
 regenerations, a structurally valid final candidate is opened as a draft without
 auto-merge, and the workflow fails visibly. Reviewers must inspect the generated

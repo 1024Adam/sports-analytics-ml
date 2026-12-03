@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from factory.code_feedback import format_feedback
 from factory.issue_automation import (
     GEMINI_URL,
     MAX_PROVIDER_RESPONSE_BYTES,
@@ -57,11 +58,10 @@ def _validate_proposal(value: object) -> dict[str, Any]:
 def generate(base_sha: str, output_dir: Path, api_key: str, feedback: str | None = None) -> str:
     if not base_sha:
         raise FactoryStop("Proposal base revision is missing")
-    if feedback is not None and feedback not in FEEDBACK:
-        raise FactoryStop("Unsupported validation feedback")
     issue = ISSUE_BODY.read_text(encoding="utf-8")
     retry_instruction = (
-        f" {FEEDBACK[feedback]} Generate a fresh complete proposal and address that category."
+        f" {format_feedback(feedback, FEEDBACK)} "
+        "Generate a fresh complete proposal and address these issues."
         if feedback is not None
         else ""
     )
@@ -146,6 +146,63 @@ def materialize(
     return str(proposal["plan"])
 
 
+def repackage(
+    proposal_path: Path,
+    manifest_path: Path,
+    *,
+    base_sha: str,
+    expected_sha: str,
+    formatted: Path,
+    output: Path,
+    root: Path,
+) -> str:
+    try:
+        if proposal_path.stat().st_size > MAX_PROVIDER_RESPONSE_BYTES:
+            raise FactoryStop("Proposal exceeds the configured size limit")
+        content = proposal_path.read_bytes()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        proposal = _validate_proposal(json.loads(content))
+        if manifest != {
+            "base_sha": base_sha,
+            "issue_number": ISSUE_NUMBER,
+            "proposal_sha": expected_sha,
+        }:
+            raise FactoryStop("Proposal failed integrity or base revision validation")
+        if sha256_bytes(content) != expected_sha:
+            raise FactoryStop("Proposal failed integrity or base revision validation")
+        for target in TARGETS:
+            path = formatted / target
+            checkout_path = root / target
+            if (
+                path.is_symlink()
+                or path.parent.resolve() != path.parent
+                or checkout_path.is_symlink()
+                or checkout_path.parent.resolve() != checkout_path.parent
+            ):
+                raise FactoryStop("Formatted proposal contains a symlink")
+            if path.stat().st_size > MAX_FILE_BYTES:
+                raise FactoryStop("Formatted file is too large")
+            proposal["files"][target] = path.read_text(encoding="utf-8")
+        _validate_proposal(proposal)
+        content = json.dumps(proposal, ensure_ascii=False).encode("utf-8")
+        if len(content) > MAX_PROVIDER_RESPONSE_BYTES:
+            raise FactoryStop("Proposal exceeds the configured size limit")
+        digest = sha256_bytes(content)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "proposal.json").write_bytes(content)
+        (output / "manifest.json").write_text(
+            json.dumps(
+                {"base_sha": base_sha, "issue_number": ISSUE_NUMBER, "proposal_sha": digest}
+            ),
+            encoding="utf-8",
+        )
+        for target in TARGETS:
+            (root / target).write_text(proposal["files"][target], encoding="utf-8")
+        return digest
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise FactoryStop("Formatted proposal is missing or malformed") from error
+
+
 def render_code_pr(plan_path: Path, output_path: Path, *, passed: bool = True) -> None:
     text = plan_path.read_text(encoding="utf-8").replace("~", "")
     plan = f"~~~text\n{text}\n~~~"
@@ -201,13 +258,20 @@ def main() -> int:
     generate_parser = commands.add_parser("generate")
     generate_parser.add_argument("--base-sha", required=True)
     generate_parser.add_argument("--output", type=Path, required=True)
-    generate_parser.add_argument("--feedback", choices=FEEDBACK)
+    generate_parser.add_argument("--feedback")
     apply_parser = commands.add_parser("apply")
     apply_parser.add_argument("--base-sha", required=True)
     apply_parser.add_argument("--expected-sha", required=True)
     apply_parser.add_argument("--proposal", type=Path, required=True)
     apply_parser.add_argument("--manifest", type=Path, required=True)
     apply_parser.add_argument("--plan-output", type=Path, required=True)
+    repack_parser = commands.add_parser("repackage")
+    repack_parser.add_argument("--base-sha", required=True)
+    repack_parser.add_argument("--expected-sha", required=True)
+    repack_parser.add_argument("--proposal", type=Path, required=True)
+    repack_parser.add_argument("--manifest", type=Path, required=True)
+    repack_parser.add_argument("--formatted", type=Path, required=True)
+    repack_parser.add_argument("--output", type=Path, required=True)
     render_parser = commands.add_parser("render-pr")
     render_parser.add_argument("--plan", type=Path, required=True)
     render_parser.add_argument("--output", type=Path, required=True)
@@ -228,6 +292,17 @@ def main() -> int:
                 root=Path.cwd(),
             )
             args.plan_output.write_text(plan, encoding="utf-8")
+        elif args.command == "repackage":
+            digest = repackage(
+                args.proposal,
+                args.manifest,
+                base_sha=args.base_sha,
+                expected_sha=args.expected_sha,
+                formatted=args.formatted,
+                output=args.output,
+                root=Path.cwd(),
+            )
+            print(f"proposal_sha={digest}")
         else:
             render_code_pr(args.plan, args.output, passed=not args.failed)
     except (FactoryStop, KeyError, OSError) as error:
