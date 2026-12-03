@@ -1,6 +1,7 @@
-from __future__ annotations
+from __future__ import annotations
 
 import math
+
 import pytest
 
 from sports_ml.core.market.market import american_to_decimal
