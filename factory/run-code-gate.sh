@@ -4,10 +4,10 @@ set -euo pipefail
 workspace="${GITHUB_WORKSPACE:-$PWD}"
 venv="${RUNNER_TEMP:?RUNNER_TEMP must name a private runner directory}/factory-code-venv"
 image="factory-code-gate:local"
-fixture="${FACTORY_GATE_FIXTURE:-issue-71}"
+fixture="${FACTORY_GATE_FIXTURE:-issue-75}"
 
 case "$fixture" in
-  issue-66|issue-71) ;;
+  issue-66|issue-71|issue-75) ;;
   *) echo "Unsupported factory gate fixture" >&2; exit 1 ;;
 esac
 
@@ -41,7 +41,7 @@ run_gate() {
         python -c "import socket; s = socket.socket(); s.settimeout(1); assert s.connect_ex((\"1.1.1.1\", 443)) != 0"
         case "$FACTORY_GATE_FIXTURE" in
           issue-66) acceptance=factory/fixtures/check_odds_conversion.py ;;
-          issue-71) acceptance=factory/fixtures/check_fractional_odds.py ;;
+          issue-71|issue-75) acceptance=factory/fixtures/check_fractional_odds.py ;;
           *) exit 127 ;;
         esac
         case "$1" in
@@ -102,8 +102,8 @@ case "${1:-}" in
       "$image" uv run python -m factory.code_feedback format
     ;;
   diagnose)
-    if [ "$fixture" != issue-71 ]; then
-      echo "Diagnostics require the issue-71 fixture" >&2
+    if [ "$fixture" != issue-71 ] && [ "$fixture" != issue-75 ]; then
+      echo "Diagnostics require a fractional-odds fixture" >&2
       exit 1
     fi
     if ! run_gate preflight >/dev/null 2>&1; then

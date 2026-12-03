@@ -67,7 +67,7 @@ jobs:
       - name: Run isolated quality gate
         id: gate
         env:
-          FACTORY_GATE_FIXTURE: issue-71
+          FACTORY_GATE_FIXTURE: issue-75
         run: bash factory/run-code-gate.sh diagnose
       - uses: actions/upload-artifact@v6
         with:
