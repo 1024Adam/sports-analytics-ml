@@ -213,28 +213,28 @@ jobs:
           PLAN_JOB: ${{ needs.plan.result }}
           FIRST_JOB: ${{ needs.validate-and-test.result }}
           FIRST_RESULT: ${{ needs.validate-and-test.outputs.result }}
-          FIRST_SHA: ${{ needs.plan.outputs.proposal_sha }}
+          FIRST_SHA: ${{ needs.validate-and-test.outputs.proposal_sha }}
           REPAIR_ONE_JOB: ${{ needs.repair-one.result }}
           SECOND_JOB: ${{ needs.validate-one.result }}
           SECOND_RESULT: ${{ needs.validate-one.outputs.result }}
-          SECOND_SHA: ${{ needs.repair-one.outputs.proposal_sha }}
+          SECOND_SHA: ${{ needs.validate-one.outputs.proposal_sha }}
           REPAIR_TWO_JOB: ${{ needs.repair-two.result }}
           THIRD_JOB: ${{ needs.validate-two.result }}
           THIRD_RESULT: ${{ needs.validate-two.outputs.result }}
-          THIRD_SHA: ${{ needs.repair-two.outputs.proposal_sha }}
+          THIRD_SHA: ${{ needs.validate-two.outputs.proposal_sha }}
         run: |
           set -euo pipefail
           if [ "$AUTH_JOB" != success ] || [ "$PLAN_JOB" != success ] || [ "$FIRST_JOB" != success ]; then
             echo "Authorization, proposal, or initial validation did not complete" >&2; exit 1
           fi
           if [ "$FIRST_RESULT" = passed ]; then
-            sha="$FIRST_SHA"; artifact=issue-66-code-proposal; result=passed
+            sha="$FIRST_SHA"; artifact=issue-66-code-proposal-validated; result=passed
           elif [ "$FIRST_RESULT" = failed ] && [ "$REPAIR_ONE_JOB" = success ] && [ "$SECOND_JOB" = success ]; then
             if [ "$SECOND_RESULT" = passed ]; then
-              sha="$SECOND_SHA"; artifact=issue-66-code-repair-1; result=passed
+              sha="$SECOND_SHA"; artifact=issue-66-code-repair-1-validated; result=passed
             elif [ "$SECOND_RESULT" = failed ] && [ "$REPAIR_TWO_JOB" = success ] && [ "$THIRD_JOB" = success ]; then
               case "$THIRD_RESULT" in passed|failed) ;; *) exit 1 ;; esac
-              sha="$THIRD_SHA"; artifact=issue-66-code-repair-2; result="$THIRD_RESULT"
+              sha="$THIRD_SHA"; artifact=issue-66-code-repair-2-validated; result="$THIRD_RESULT"
             else
               echo "Second validation or regeneration did not complete" >&2; exit 1
             fi

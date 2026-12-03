@@ -585,8 +585,10 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    the spending controls documented in [`factory/README.md`](../factory/README.md).
    A separate source-free proof targets only issue #66 and two new Python files;
    generated code is tested in a network-disabled container with a read-only
-   checkout. Up to two fresh proposals may be requested using only fixed failure
-   categories, without sending repository code or raw diagnostics to Gemini.
+   checkout. Parseable candidates receive isolated Ruff import sorting and formatting
+   before testing. Up to two fresh proposals may be requested using fixed failure
+   categories and allowlisted Ruff locations and descriptions, without sending
+   repository code or raw diagnostics to Gemini.
    A privileged job verifies the final tested artifact before creating a ready PR
    on success or a draft after validation exhaustion. This is not a general
    source-code implementation agent.
