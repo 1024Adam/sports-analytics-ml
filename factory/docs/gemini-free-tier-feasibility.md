@@ -1,5 +1,9 @@
 # Gemini Free-Tier Agentic Workflows Feasibility
 
+> **Note:** This is a historical evaluation. The `gemini-suggestion-proof.yml` workflow
+> and its offline tests described below were later removed; references to it as
+> "retained" or "disabled" describe the state when this report was written.
+
 **Issue:** [#51](https://github.com/1024Adam/sports-analytics-ml/issues/51)
 **Status as of December 1, 2026:** Hydrogen inference and imported skill comprehension
 succeeded in GH AW, whose PR proof remains blocked. A separately authorized, one-off
@@ -491,8 +495,7 @@ The retained proposal-pool workflow is described separately and does not use GH 
 - To disable the test, disable its GitHub Actions workflow, revoke the API key in AI
   Studio, and remove the `GEMINI_API_KEY` repository secret. Do not remove or alter the
   existing `COPILOT_GITHUB_TOKEN` as part of this issue.
-- The retained proposal-pool workflow is manually disabled in GitHub Actions. Re-enable it only
-  if a maintainer separately authorizes another run.
+- The proposal-pool workflow was manually disabled and has since been removed from the tree.
 
 ## Comparison with issue #46
 

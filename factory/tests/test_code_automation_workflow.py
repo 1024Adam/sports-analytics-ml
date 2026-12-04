@@ -97,8 +97,6 @@ def test_source_free_workflow_separates_credentials_and_code_execution() -> None
     assert "needs: [authorize, plan]" in formatting
     assert "needs: [authorize, format-proposal]" in privileged
     assert workflow.count("code_automation generate") == 1
-    assert "issue-code-regeneration.yml" not in workflow
-    assert "issue-code-validation.yml" not in workflow
     assert "GEMINI_API_KEY" not in formatting
     assert "FACTORY_APP_PRIVATE_KEY" not in formatting
     assert "persist-credentials: false" in formatting
@@ -183,9 +181,6 @@ def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> 
     assert ci.count(isolated_condition) == 2
     assert "github.head_ref == 'factory/issue-71' && 'issue-71' || 'issue-75'" in ci
     assert "FACTORY_GATE_FIXTURE:" in ci
-    assert "FACTORY_GATE_FIXTURE: issue-75" in (
-        ROOT / ".github/workflows/issue-code-validation.yml"
-    ).read_text(encoding="utf-8")
     assert "run-code-gate.sh prepare" in ci and "run-code-gate.sh run" in ci
     isolated = gate.split("run_gate() {", 1)[1].split("\ncase ", 1)[0]
     assert "--network none" in isolated
