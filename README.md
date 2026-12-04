@@ -7,7 +7,7 @@ A modular, leak-free, multi-sport machine learning platform built in **Python 3.
 Every sport plugin executes a unified **Two-Stage Prediction Pipeline** built on strictly pre-game temporal features:
 
 1. **Stage 1 — Mandatory Calibrated Matchup Outcome Model**:
-   - Predicts calibrated pre-game win/outcome probabilities. The default CLI table shows `Date (local)`, `Time (local)`, `Matchup`, `Prediction`, `P(Away)`, and `P(Home)`; sports/leagues that can draw also show `P(Draw)`. It also estimates the underlying scoring environment $(\hat{\lambda}_{\text{home}}, \hat{\lambda}_{\text{away}})$.
+   - Predicts calibrated pre-game win/outcome probabilities. The default CLI table shows `Date / Time (local)`, `Matchup`, `Prediction`, `P(Away)`, and `P(Home)`; sports/leagues that can draw also show `P(Draw)`. It also estimates the underlying scoring environment $(\hat{\lambda}_{\text{home}}, \hat{\lambda}_{\text{away}})$.
    - Evaluated via walk-forward cross-validation against Elo and de-vigged market benchmarks using Log Loss, Brier Score, Expected Calibration Error (ECE), and Ranked Probability Score (RPS).
 2. **Stage 2 — Optional Player Matchup Stat Projections (`--include-players`)**:
    - Conditioned on Stage 1's projected scoring pace and opponent defensive/goaltending strength, projects individual playing time/usage, counting stats, milestone probabilities, and goalie/goalkeeper metrics.
@@ -135,7 +135,7 @@ uv run sports-ml predict --watched --today --include-players --offline
 cp .env.example .env  # edit .env with your SMTP settings and app password
 uv run sports-ml predict --watched --today --email
 ```
-`predict --watched` (with or without `--today`) prints a single chronological table across sports with Date (local), Time (local), Sport, League, Matchup, Prediction, P(Away) and P(Home); a P(Draw) column is added only when a soccer or NPB row has draw probabilities, and `--verbose` adds an expected-score column. `--include-players` Stage 2 tables and `--show-warnings` output follow it. Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and watchlist-run warnings.
+`predict --watched` (with or without `--today`) prints a single chronological table across sports with Date / Time (local), Sport, League, Matchup, Prediction, P(Away) and P(Home); a P(Draw) column is added only when a soccer or NPB row has draw probabilities, and `--verbose` adds an expected-score column. `--include-players` Stage 2 tables and `--show-warnings` output follow it. Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and watchlist-run warnings.
 
 The CLI automatically loads `.env` from the current working directory when present, preserving
 exported environment variables. Run from the workspace root after copying `.env.example` to `.env`;

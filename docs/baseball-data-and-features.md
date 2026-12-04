@@ -238,7 +238,7 @@ Conditioned on Stage 1's $(\hat{\lambda}_{\text{home}}, \hat{\lambda}_{\text{awa
 
 ## CLI Prediction Output
 
-Run `sports-ml predict --sport baseball` for the compact table (`Date (local)`, `Time (local)`, `Matchup`, `Prediction`, `P(Away)`, `P(Home)`); NPB predictions also include `P(Draw)`. Add `--verbose` to include the home draw-no-bet probability, expected runs (away-home), and starting pitcher and lineup statuses (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
+Run `sports-ml predict --sport baseball` for the compact table (`Date / Time (local)`, `Matchup`, `Prediction`, `P(Away)`, `P(Home)`); NPB predictions also include `P(Draw)`. Add `--verbose` to include the home draw-no-bet probability, expected runs (away-home), and starting pitcher and lineup statuses (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
 
 Prediction results expose an optional timezone-aware `start_time_utc`, matched to the Silver
 schedule by date, teams, league, and `event_seq` so doubleheaders keep their individual times.

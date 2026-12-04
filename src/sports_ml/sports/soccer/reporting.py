@@ -44,8 +44,7 @@ def render_soccer_predictions(
 
 def _build_match_table(predictions: Sequence[SoccerMatchupPrediction], *, verbose: bool) -> Table:
     match_table = Table(title="Stage 1 — Calibrated EPL 3-Way (1X2) Match Probabilities")
-    match_table.add_column("Date (local)", style="white", no_wrap=True)
-    match_table.add_column("Time (local)", no_wrap=True)
+    match_table.add_column("Date / Time (local)", style="white", no_wrap=True)
     match_table.add_column("Matchup", style="cyan", no_wrap=True)
     match_table.add_column("Prediction", justify="center")
     match_table.add_column("P(Away)", justify="right")
@@ -68,7 +67,7 @@ def _build_match_table(predictions: Sequence[SoccerMatchupPrediction], *, verbos
             key=lambda outcome: outcome[0],
         )[1]
         row = [
-            *format_game_start(pred.start_time_utc, pred.match_date),
+            " ".join(format_game_start(pred.start_time_utc, pred.match_date)),
             f"{pred.away_team} @ {pred.home_team}",
             predicted_outcome,
             away_probability,

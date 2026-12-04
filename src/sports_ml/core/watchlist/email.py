@@ -195,8 +195,7 @@ def _warnings(result: WatchlistTodayResult) -> list[str]:
 
 def _row_cells(row: EmailRow, has_draw: bool) -> list[str]:
     values = [
-        row.date,
-        row.time,
+        f"{row.date} {row.time}",
         row.sport,
         row.league,
         row.matchup,
@@ -223,9 +222,11 @@ def _html_table(rows: list[EmailRow], headers: list[str], has_draw: bool) -> str
         cells: list[str] = []
         for column, value in enumerate(_row_cells(row, has_draw)):
             style = "padding:12px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top;"
-            if column >= 6:
+            if column == 0:
+                style += "white-space:nowrap;"
+            if column >= 5:
                 style += "text-align:right;white-space:nowrap;"
-            if column in (4, 5):
+            if column in (3, 4):
                 style += "font-weight:600;"
             cells.append(f'<td style="{style}">{html.escape(value)}</td>')
         color = "#ffffff" if index % 2 == 0 else "#f8fafc"
@@ -328,8 +329,7 @@ def compose_email(
 
     has_draw = any(row.draw is not None for row in rows)
     headers = [
-        "Date (local)",
-        "Time (local)",
+        "Date / Time (local)",
         "Sport",
         "League",
         "Matchup",

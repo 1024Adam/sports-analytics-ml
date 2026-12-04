@@ -181,10 +181,11 @@ invalidation, and locking details.
 
 ### 3.4 Interpreting output
 
-1. **Stage 1 table:** `Date (local)`, `Time (local)`, `Matchup`, `P(Away)`, `P(Home)` (and `P(Draw)` for soccer).
+1. **Stage 1 table:** `Date / Time (local)`, `Matchup`, `P(Away)`, `P(Home)` (and `P(Draw)` for soccer).
    Game dates and kickoff times use the timezone of the machine running the command, including
    daylight-saving changes and a timezone abbreviation (for example `7:30 PM EST`, `8:30 PM EDT`,
-   or `12:30 AM UTC`). An absent, ambiguous, or timezone-naive kickoff is shown as `Unknown`;
+   or `12:30 AM UTC`), separated by a space (for example `2026-07-14 8:30 PM EDT`).
+   An absent, ambiguous, or timezone-naive kickoff is shown as `Unknown`;
    no kickoff is inferred from a date or a synthesized feature row.
 2. **Confidence & lineup warnings:**
    - *Starting goalie status:* `CONFIRMED` (`CONFIRMED_NHL_OFFICIAL` / `CONFIRMED_MORNING_SKATE`) or `PROJECTED_HEURISTIC`.
@@ -238,8 +239,10 @@ uv run sports-ml predict --watched --today --email
   as shell commands, and `${...}` interpolation is disabled to preserve literal passwords.
   A missing file is fine; an unreadable file fails with a usage error.
 - `--email` requires `--watched --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
+- Set `SPORTS_ML_EMAIL_TO=one@example.com,two@example.com` in `.env` for multiple recipients;
+  a single address also works. All recipients receive the same message.
 - The message contains plain-text and HTML versions of the console slate, live/data-source warnings, and status notes for started, final, postponed, cancelled, or skipped games.
-- Both email alternatives show the same `Date (local)` and `Time (local)` columns as the console,
+- Both email alternatives show the same `Date / Time (local)` column as the console,
   using the sender machine's timezone, not the recipient's. `SPORTS_ML_TIMEZONE`/`--timezone`
   still controls which calendar day `--today` selects; it does not override displayed game times.
 - The HTML report uses inline email-friendly styling: a dated header, a striped probability
@@ -254,7 +257,7 @@ uv run sports-ml predict --watched --today --email
 - `--today` (only with `--watched`; rejects `--games`) shows all of today's watched-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watched-team games today is a successful empty result.
 - Entries are keyed by `(sport, league, team)` and stored in `config/watchlist.toml` (git-ignored; `SPORTS_ML_WATCHLIST_FILE` overrides the path). An empty list prints a hint and exits 0.
 - `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
-- Output: one chronological table across all sports (Date (local), Sport, League, Matchup, Prediction, P(Away), P(Home); a P(Draw) column appears only when a soccer/NPB row has draws; `--verbose` adds expected score). Per-sport extras (`--include-players` Stage 2 tables, `--show-warnings`, football QB cards) print after it. Predictions come from the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
+- Output: one chronological table across all sports (Date / Time (local), Sport, League, Matchup, Prediction, P(Away), P(Home); a P(Draw) column appears only when a soccer/NPB row has draws; `--verbose` adds expected score). Per-sport extras (`--include-players` Stage 2 tables, `--show-warnings`, football QB cards) print after it. Predictions come from the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
 - Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (train that sport, [section 2](#2-build-features--train-models)), or `SOURCE_UNAVAILABLE` (re-run ingestion, [section 1](#1-ingest-data)). The exit code is non-zero only when every watched team failed.
 
 See the [README](../README.md) for full watchlist and concurrency-control details.

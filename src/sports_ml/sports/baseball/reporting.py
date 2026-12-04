@@ -23,8 +23,7 @@ def render_baseball_predictions(
     game_table = Table(
         title="Stage 1 — Calibrated Baseball Game Probabilities (MLB 2-Way & NPB 3-Way 12-Inning)"
     )
-    game_table.add_column("Date (local)", style="white", no_wrap=True)
-    game_table.add_column("Time (local)", no_wrap=True)
+    game_table.add_column("Date / Time (local)", style="white", no_wrap=True)
     game_table.add_column("Matchup", style="cyan", no_wrap=True)
     game_table.add_column("Prediction", justify="center")
     game_table.add_column("P(Away)", justify="right")
@@ -66,7 +65,7 @@ def _game_row(pred: BaseballMatchupPrediction, *, has_draws: bool, verbose: bool
         key=lambda outcome: outcome[0],
     )[1]
     row = [
-        *format_game_start(pred.start_time_utc, pred.game_date),
+        " ".join(format_game_start(pred.start_time_utc, pred.game_date)),
         f"{pred.away_team} @ {pred.home_team}{seq_tag}",
         predicted_outcome,
         away_probability,

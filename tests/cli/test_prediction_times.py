@@ -78,8 +78,17 @@ def test_all_sport_prediction_tables_include_machine_local_kickoff(
         Console(file=output, width=300), [prediction], verbose=False, show_warnings=False
     )
     rendered = output.getvalue()
-    assert "Date (local)" in rendered and "Time (local)" in rendered
-    assert expected_date in rendered and expected_time in rendered
+    assert "Date / Time (local)" in rendered
+    assert f"{expected_date} {expected_time}" in rendered
+
+    output = StringIO()
+    get_plugin(sport).render_predictions(
+        Console(file=output, width=300),
+        [prediction.model_copy(update={"start_time_utc": None})],
+        verbose=False,
+        show_warnings=False,
+    )
+    assert "2026-07-15 Unknown" in output.getvalue()
 
 
 @pytest.mark.parametrize(
@@ -100,5 +109,7 @@ def test_watched_console_and_email_use_the_same_machine_local_time(
     for subtype in ("plain", "html"):
         part = message.get_body(preferencelist=(subtype,))
         assert part is not None
-        assert expected_date in part.get_content() and expected_time in part.get_content()
-    assert expected_date in output.getvalue() and expected_time in output.getvalue()
+        assert f"{expected_date} {expected_time}" in part.get_content()
+        assert "Date / Time (local)" in part.get_content()
+    assert f"{expected_date} {expected_time}" in output.getvalue()
+    assert "Date / Time (local)" in output.getvalue()
