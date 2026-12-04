@@ -212,7 +212,6 @@ sports-analytics-ml/
 │   └── workflows/
 │       ├── ci.yml                   # Required sports-ml offline CI gate
 │       ├── factory-ci.yml           # Separate non-required factory offline checks
-│       ├── issue-automation.yml     # Manual, opt-in, documentation-only fixture workflow
 │       ├── issue-code-automation.yml # Manual, opt-in, source-free issue #75 draft-PR proof
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
 ├── factory/
@@ -576,16 +575,10 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    Runs separately on PRs and pushes to `main`, linting and type-checking `factory/`
    and running its offline tests. It does not call Gemini or require factory credentials.
    It is not a required PR check; the sports-ml gate excludes factory tests and linting.
-   The separate manual `.github/workflows/issue-automation.yml` runs only from
-   `main` and accepts the exact feature-template-compliant synthetic issue in
-   `factory/fixtures/issue.json`, plus one Markdown fixture; it rejects issue
-   comments and makes one Gemini request. It validates the untrusted diff in a
-   read-only job, then opens a PR through a scoped GitHub App token and requests
-   squash auto-merge only when approval and CI rules are verified. It is not a
-   general implementation agent and must remain disabled until maintainers confirm
-   the spending controls documented in [`factory/README.md`](../factory/README.md).
-   A separate source-free proof targets only issue #75 and two new Python files;
-   one source-free proposal is requested using up to three models in order, falling
+   The separate manual `.github/workflows/issue-code-automation.yml` is a source-free
+   proof that targets only issue #75 and two new Python files; it must remain disabled
+   until maintainers confirm the spending controls documented in
+   [`factory/README.md`](../factory/README.md). One source-free proposal is requested using up to three models in order, falling
    back only on HTTP 503 without a reported quota or authorization error. It is
    structurally validated and bound to its base, then
    receives isolated Ruff safe lint fixes and formatting if both files parse. A privileged
