@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import typer
 
+from sports_ml import config
+from sports_ml.cli import context
 from sports_ml.cli.commands.backtest import backtest_command
 from sports_ml.cli.commands.cache import compact_cache_command
 from sports_ml.cli.commands.check_sources import check_sources_command
@@ -25,6 +27,15 @@ features_app = typer.Typer(
     help="Build and inspect pre-game Gold feature matrices.",
     no_args_is_help=True,
 )
+
+
+@app.callback()
+def initialize_workspace() -> None:
+    """Load optional workspace environment settings before dispatching a command."""
+    with context.usage_errors():
+        config.load_workspace_env()
+
+
 app.add_typer(features_app, name="features")
 app.add_typer(watchlist_app, name="watchlist")
 

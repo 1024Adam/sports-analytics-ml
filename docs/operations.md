@@ -224,10 +224,15 @@ environment file and replace the placeholder values locally:
 cp .env.example .env
 # Edit .env with your SMTP account, app password, recipients, and timezone.
 
-uv run --env-file .env sports-ml predict --watched --today --email
+uv run sports-ml predict --watched --today --email
 ```
 
-- `.env.example` is a safe template; `.env` is ignored by Git. Use `uv run --env-file .env ...` to load it for a command.
+- `.env.example` is a safe template; `.env` is ignored by Git. All CLI commands automatically
+  load `.env` from the current working directory if it exists, before validation or dispatch.
+  Run from the workspace root; parent directories are not searched. Exported environment
+  variables take precedence over file values. Values are parsed as dotenv data, not executed
+  as shell commands, and `${...}` interpolation is disabled to preserve literal passwords.
+  A missing file is fine; an unreadable file fails with a usage error.
 - `--email` requires `--watched --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
 - The message contains plain-text and HTML versions of the console slate, live/data-source warnings, and status notes for started, final, postponed, cancelled, or skipped games.
 - An empty slate is emailed by default. `--no-email-on-empty` skips it successfully. `--force-email` sends again when the dated recipient/slate fingerprint is already marked sent.

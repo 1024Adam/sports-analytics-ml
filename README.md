@@ -133,9 +133,14 @@ uv run sports-ml predict --watched --max-concurrent-sports 1                    
 uv run sports-ml predict --watched --today          # alias: predict watched --today
 uv run sports-ml predict --watched --today --include-players --offline
 cp .env.example .env  # edit .env with your SMTP settings and app password
-uv run --env-file .env sports-ml predict --watched --today --email
+uv run sports-ml predict --watched --today --email
 ```
 `predict --watched` (with or without `--today`) prints a single chronological table across sports with Date (local), Sport, League, Matchup, Prediction, P(Away) and P(Home); a P(Draw) column is added only when a soccer or NPB row has draw probabilities, and `--verbose` adds an expected-score column. `--include-players` Stage 2 tables and `--show-warnings` output follow it. Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and watchlist-run warnings.
+
+The CLI automatically loads `.env` from the current working directory when present, preserving
+exported environment variables. Run from the workspace root after copying `.env.example` to `.env`;
+no `--env-file` argument is needed. Parent directories are not searched, and `${...}` interpolation
+is disabled so passwords remain literal.
 
 `predict --watched --today --email` optionally sends the same report as multipart HTML/plain-text email over Gmail-compatible SMTP. Configure `SPORTS_ML_SMTP_HOST`, `SPORTS_ML_SMTP_PORT` (`587` STARTTLS or `465` SSL), `SPORTS_ML_SMTP_USER`, `SPORTS_ML_SMTP_PASSWORD`, `SPORTS_ML_EMAIL_FROM`, and comma-separated `SPORTS_ML_EMAIL_TO`. Set `SPORTS_ML_TIMEZONE` or pass `--timezone America/New_York` for a UTC host to select the user's local day. Gmail requires an app password rather than the normal account password. Empty slates are emailed by default; use `--no-email-on-empty` to skip them. Duplicate delivery is prevented with a sent marker, while `--force-email` overrides it.
 The list lives in `config/watchlist.toml` (git-ignored; see `config/watchlist.example.toml`; override with `SPORTS_ML_WATCHLIST_FILE`). Each sport is synced once, a team that cannot be predicted prints a `SKIPPED` line (`NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS`, `SOURCE_UNAVAILABLE`) without stopping the others, and the exit code is non-zero only if every team failed. `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`.
