@@ -203,8 +203,6 @@ sports-analytics-ml/
 │   │   │   └── SKILL.md             # /address-pr-comments resolve review feedback
 │   │   ├── leak-free-feature-audit/
 │   │   │   └── SKILL.md             # /leak-free-feature-audit rules & pytest template
-│   │   ├── nhl-data-integration/
-│   │   │   └── SKILL.md             # NHL Web API v1, MoneyPuck & 2-Tier lineup specs
 │   │   ├── onboard-sport-plugin/
 │   │   │   └── SKILL.md             # Playbook for adding MLB Baseball & PGA Golf plugins
 │   │   └── update-documentation/
@@ -212,7 +210,7 @@ sports-analytics-ml/
 │   └── workflows/
 │       ├── ci.yml                   # Required sports-ml offline CI gate
 │       ├── factory-ci.yml           # Separate non-required factory offline checks
-│       ├── issue-code-automation.yml # Manual, opt-in, source-free issue #75 draft-PR proof
+│       ├── issue-code-automation.yml # Manual, opt-in: oldest approved issue → PR proof
 │       └── data-sources-health.yml  # Daily scheduled canary for NHL API, MoneyPuck & DailyFaceoff
 ├── factory/
 │   ├── docs/                        # Factory evaluation and operational findings
@@ -575,17 +573,25 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    Runs separately on PRs and pushes to `main`, linting and type-checking `factory/`
    and running its offline tests. It does not call Gemini or require factory credentials.
    It is not a required PR check; the sports-ml gate excludes factory tests and linting.
-   The separate manual `.github/workflows/issue-code-automation.yml` is a source-free
-   proof that targets only issue #75 and two new Python files; it must remain disabled
-   until maintainers confirm the spending controls documented in
-   [`factory/README.md`](../factory/README.md). One source-free proposal is requested using up to three models in order, falling
-   back only on HTTP 503 without a reported quota or authorization error. It is
-   structurally validated and bound to its base, then
-   receives isolated Ruff safe lint fixes and formatting if both files parse. A privileged
-   job verifies the resulting artifact and creates a draft PR without executing code. Required PR CI
-   runs generated code in a network-disabled container with a read-only checkout;
-   the factory does not request auto-merge or automatically remediate failures. This
-   is not a general source-code implementation agent.
+   The separate manual `.github/workflows/issue-code-automation.yml` selects the oldest
+   eligible open `factory-approved` issue (maintainer author, no existing
+   factory branch or PR, and a `## Factory targets` list of Python files under `src/` or
+   `tests/`) and exits successfully without a provider request when none exists. It must
+   remain disabled until maintainers confirm the spending controls documented in
+   [`factory/README.md`](../factory/README.md). A code proposal and then a documentation proposal are each requested using
+   up to three models in order, falling back only on HTTP 503 without a reported quota or authorization
+   error; the prompt contains the issue, the existing target files, and repository guidance
+   from the base revision (`CONTRIBUTING.md` sections 1 and 3, `implement-issue` steps 4 to 6,
+   and the leak-free audit skill for feature-like targets). The documentation pass sees the
+   code diff and a fixed set of candidate docs (`README.md`, `docs/operations.md`,
+   `docs/architecture.md`, the relevant sport spec) and returns exact text edits; if it fails,
+   the PR is still opened and says documentation was not updated. The proposal is
+   structurally validated and bound to its base and the issue digest, then receives safe
+   Ruff lint fixes and formatting if every file parses. A privileged job re-verifies the
+   issue and artifact and opens a ready-for-review PR without executing code. Factory PRs then run
+   the same required CI job as any other PR, directly on the runner; the factory does not
+   run tests, request auto-merge, or automatically remediate failures. It is an
+   experiment, not a validated production agent.
 3. **Daily Upstream Connectivity Canary (`.github/workflows/data-sources-health.yml`)**:
    Runs daily at `14:00 UTC` (and on manual `workflow_dispatch`) to execute `uv run sports-ml check-sources` for hockey and soccer, verifying live reachability and schema contracts without coupling PR checks to third-party uptime. Both sports are checked even if one fails; the workflow still fails for any unhealthy source. Upstream outages or access restrictions (such as an Understat maintenance page or a DailyFaceoff HTTP 403) require the provider to restore access.
 

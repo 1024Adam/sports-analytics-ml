@@ -1,54 +1,45 @@
-name: Trusted source-free issue proof
-run-name: Source-free issue ${{ inputs.issue_number }} implementation
+name: "Factory: Implement Issue"
 
 on:
   workflow_dispatch:
-    inputs:
-      issue_number:
-        description: Existing approved source-free proof issue
-        required: true
-        type: number
-      maintainer_confirmation:
-        description: Enter approve to authorize up to three live provider requests
-        required: true
-        type: string
 
 permissions: {}
 
 concurrency:
-  group: factory-issue-${{ inputs.issue_number }}
+  group: factory-issue-implementation
   cancel-in-progress: false
 
 jobs:
   authorize:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     permissions:
-      actions: read
       contents: read
       issues: read
       pull-requests: read
     outputs:
-      base_sha: ${{ steps.check.outputs.base_sha }}
+      base_sha: ${{ steps.dispatch.outputs.base_sha }}
+      found: ${{ steps.select.outputs.found }}
+      issue_number: ${{ steps.select.outputs.issue_number }}
+      issue_sha: ${{ steps.select.outputs.issue_sha }}
+      targets: ${{ steps.select.outputs.targets }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Require exact maintainer-approved issue
-        id: check
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Require maintainer dispatch from current main
+        id: dispatch
         uses: actions/github-script@v8
         env:
-          ISSUE_NUMBER: ${{ inputs.issue_number }}
-          CONFIRMATION: ${{ inputs.maintainer_confirmation }}
           LIVE_ENABLED: ${{ vars.FACTORY_LIVE_ENABLED }}
         with:
           script: |
-            const fs = require('fs');
-            const issueNumber = Number(process.env.ISSUE_NUMBER);
             if (context.ref !== 'refs/heads/main' || context.payload.repository.fork ||
-                issueNumber !== 75 || process.env.CONFIRMATION !== 'approve' ||
                 process.env.LIVE_ENABLED !== 'true') {
-              throw new Error('Invalid branch, issue, confirmation, or live setting');
+              throw new Error('Invalid branch or live setting');
             }
             const permission = await github.rest.repos.getCollaboratorPermissionLevel({
               owner: context.repo.owner, repo: context.repo.repo, username: context.actor,
@@ -56,53 +47,31 @@ jobs:
             if (!['admin', 'maintain'].includes(permission.data.role_name)) {
               throw new Error('Trigger actor must have admin or maintain permission');
             }
-            const issue = await github.rest.issues.get({
-              owner: context.repo.owner, repo: context.repo.repo, issue_number: issueNumber,
-            });
-            const body = fs.readFileSync('factory/fixtures/code-issue.md', 'utf8').trim();
-            if (issue.data.state !== 'open' ||
-                issue.data.title !== 'Add fractional-to-decimal odds conversion' ||
-                (issue.data.body || '').replace(/\r\n/g, '\n').trim() !== body ||
-                !issue.data.labels.some(label => (typeof label === 'string' ? label : label.name) === 'factory-approved')) {
-              throw new Error('Issue does not match the approved, opted-in source-free task');
-            }
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner, repo: context.repo.repo, issue_number: issueNumber, per_page: 100,
-            });
-            if (comments.length) throw new Error('Issue comments are not allowed');
-            const branch = `factory/issue-${issueNumber}`;
-            const pulls = await github.paginate(github.rest.pulls.list, {
-              owner: context.repo.owner, repo: context.repo.repo, state: 'all', per_page: 100,
-            });
-            if (pulls.some(pull => pull.head.ref === branch)) throw new Error('Factory PR already exists');
-            try {
-              await github.rest.git.getRef({owner: context.repo.owner, repo: context.repo.repo, ref: `heads/${branch}`});
-              throw new Error('Factory branch already exists');
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
-            for (const status of ['queued', 'in_progress']) {
-              const runs = await github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner, repo: context.repo.repo,
-                workflow_id: 'issue-code-automation.yml', event: 'workflow_dispatch', status, per_page: 100,
-              });
-              if (runs.data.workflow_runs.some(run =>
-                String(run.id) !== String(context.runId) &&
-                run.display_title === `Source-free issue ${issueNumber} implementation`
-              )) throw new Error('Duplicate or concurrent factory run');
-            }
             const base = await github.rest.repos.getBranch({
               owner: context.repo.owner, repo: context.repo.repo, branch: 'main',
             });
             if (context.sha !== base.data.commit.sha) throw new Error('Main changed after dispatch');
             core.setOutput('base_sha', base.data.commit.sha);
+      - name: Select the oldest eligible factory-approved issue
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python -m factory.issue_source select --repo "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+      - name: Report when no issue is eligible
+        if: steps.select.outputs.found != 'true'
+        run: echo "No eligible factory-approved issue was found; nothing was requested." >> "$GITHUB_STEP_SUMMARY"
 
   plan:
     needs: authorize
+    if: needs.authorize.outputs.found == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
       proposal_sha: ${{ steps.proposal.outputs.proposal_sha }}
     steps:
@@ -113,26 +82,27 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Check approved files do not exist
+      - name: Re-verify the selected issue and fetch its exact text
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
+          ISSUE_SHA: ${{ needs.authorize.outputs.issue_sha }}
         run: |
           set -euo pipefail
-          for file in src/sports_ml/core/market/fractional_odds.py tests/core/market/test_fractional_odds.py; do
-            if [ -e "$file" ] || [ -L "$file" ]; then
-              echo "::error::Approved target already exists: $file"
-              exit 1
-            fi
-          done
-      - name: Request one source-free proposal
+          python -m factory.issue_source fetch --repo "$GITHUB_REPOSITORY" --issue "$ISSUE_NUMBER" \
+            --expected-sha "$ISSUE_SHA" --output "$RUNNER_TEMP/issue.json"
+      - name: Request one code proposal, then one documentation proposal
         id: proposal
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
         run: |
           set -euo pipefail
-          python -m factory.code_automation generate --base-sha "$BASE_SHA" --output proposal >> "$GITHUB_OUTPUT"
+          python -m factory.code_automation generate --base-sha "$BASE_SHA" \
+            --issue-file "$RUNNER_TEMP/issue.json" --output proposal >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
         with:
-          name: issue-75-code-proposal
+          name: factory-code-proposal
           path: |
             proposal/proposal.json
             proposal/manifest.json
@@ -141,6 +111,7 @@ jobs:
 
   format-proposal:
     needs: [authorize, plan]
+    if: needs.authorize.outputs.found == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -153,26 +124,42 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.authorize.outputs.base_sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
       - uses: actions/download-artifact@v7
         with:
-          name: issue-75-code-proposal
+          name: factory-code-proposal
           path: proposal
-      - name: Prepare isolated formatter before materializing untrusted code
-        run: bash factory/run-code-gate.sh prepare
-      - name: Verify artifact and materialize approved new files
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: false
+      - name: Install locked dependencies before materializing untrusted code
+        run: |
+          uv python install 3.11
+          uv sync --locked --dev
+      - name: Verify artifact and materialize the target files and documentation
         env:
           BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
           PROPOSAL_SHA: ${{ needs.plan.outputs.proposal_sha }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
+          ISSUE_SHA: ${{ needs.authorize.outputs.issue_sha }}
+          TARGETS: ${{ needs.authorize.outputs.targets }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$BASE_SHA"
-          python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
-            --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
-      - name: Apply safe Ruff lint fixes and formatting in isolation
+          python -m factory.code_automation apply --base-sha "$BASE_SHA" --issue-number "$ISSUE_NUMBER" \
+            --issue-sha "$ISSUE_SHA" --targets "$TARGETS" --expected-sha "$PROPOSAL_SHA" \
+            --proposal proposal/proposal.json --manifest proposal/manifest.json \
+            --plan-output proposal/plan.md --changes-output proposal/changes.json \
+            --docs-status-output proposal/docs-status.txt
+      - name: Apply safe Ruff lint fixes and formatting
         id: format
+        env:
+          FACTORY_TARGETS: ${{ needs.authorize.outputs.targets }}
         run: |
           set -euo pipefail
-          output="$(bash factory/run-code-gate.sh format)"
+          output="$(uv run python -m factory.code_format format)"
           case "$output" in
             "") result=applied ;;
             "Ruff fixes applied; lint issues remain.") result=lint-remaining ;;
@@ -186,14 +173,18 @@ jobs:
         env:
           BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
           PROPOSAL_SHA: ${{ needs.plan.outputs.proposal_sha }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
+          ISSUE_SHA: ${{ needs.authorize.outputs.issue_sha }}
+          TARGETS: ${{ needs.authorize.outputs.targets }}
         run: |
           set -euo pipefail
-          python -m factory.code_automation repackage --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
+          python -m factory.code_automation repackage --base-sha "$BASE_SHA" --issue-number "$ISSUE_NUMBER" \
+            --issue-sha "$ISSUE_SHA" --targets "$TARGETS" --expected-sha "$PROPOSAL_SHA" \
             --proposal proposal/proposal.json --manifest proposal/manifest.json \
-            --formatted "$RUNNER_TEMP/factory-formatted" --output final-proposal >> "$GITHUB_OUTPUT"
+            --formatted "$PWD" --output final-proposal >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
         with:
-          name: issue-75-code-proposal-formatted
+          name: factory-code-proposal-formatted
           path: |
             final-proposal/proposal.json
             final-proposal/manifest.json
@@ -202,9 +193,13 @@ jobs:
 
   create-pr:
     needs: [authorize, format-proposal]
+    if: needs.authorize.outputs.found == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - name: Create least-privileged factory App token
         id: app-token
@@ -221,38 +216,60 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: true
           ref: ${{ needs.authorize.outputs.base_sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
       - uses: actions/download-artifact@v7
         with:
-          name: issue-75-code-proposal-formatted
+          name: factory-code-proposal-formatted
           path: proposal
-      - name: Verify artifact and base without executing proposed code
+      - name: Re-verify the issue, artifact and base without executing proposed code
         env:
           BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
           PROPOSAL_SHA: ${{ needs.format-proposal.outputs.proposal_sha }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
+          ISSUE_SHA: ${{ needs.authorize.outputs.issue_sha }}
+          TARGETS: ${{ needs.authorize.outputs.targets }}
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$BASE_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
-          python -m factory.code_automation apply --base-sha "$BASE_SHA" --expected-sha "$PROPOSAL_SHA" \
-            --proposal proposal/proposal.json --manifest proposal/manifest.json --plan-output proposal/plan.md
-          git config user.name "Factory Bot"
-          git config user.email "factory-bot@users.noreply.github.com"
-          git add -- src/sports_ml/core/market/fractional_odds.py tests/core/market/test_fractional_odds.py
-          git commit -m "Add fractional-to-decimal odds conversion" \
-            -m "Closes #75" \
-            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
-          git push origin HEAD:refs/heads/factory/issue-75
-      - name: Render PR body
+          test "$(GH_TOKEN="$APP_TOKEN" gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          python -m factory.issue_source fetch --repo "$GITHUB_REPOSITORY" --issue "$ISSUE_NUMBER" \
+            --expected-sha "$ISSUE_SHA" --output "$RUNNER_TEMP/issue.json"
+          python -m factory.code_automation apply --base-sha "$BASE_SHA" --issue-number "$ISSUE_NUMBER" \
+            --issue-sha "$ISSUE_SHA" --targets "$TARGETS" --expected-sha "$PROPOSAL_SHA" \
+            --proposal proposal/proposal.json --manifest proposal/manifest.json \
+            --plan-output proposal/plan.md --changes-output proposal/changes.json \
+            --docs-status-output proposal/docs-status.txt
+      - name: Render PR title and body
         env:
           FORMAT_RESULT: ${{ needs.format-proposal.outputs.format_result }}
         run: |
-          python -m factory.code_automation render-pr --plan proposal/plan.md \
-            --output proposal/pr-body.md --format-result "$FORMAT_RESULT"
-      - name: Open draft PR
+          set -euo pipefail
+          python -m factory.code_automation render-pr --issue-file "$RUNNER_TEMP/issue.json" \
+            --plan proposal/plan.md --changes proposal/changes.json \
+            --docs-status proposal/docs-status.txt --output proposal/pr-body.md \
+            --title-output proposal/pr-title.txt --format-result "$FORMAT_RESULT"
+      - name: Commit and push the factory branch
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
         run: |
           set -euo pipefail
-          gh pr create --draft --base main --head factory/issue-75 \
-            --title 'Add fractional-to-decimal odds conversion' --body-file proposal/pr-body.md
+          mapfile -t files < <(jq -r 'keys[]' proposal/changes.json)
+          git config user.name "Factory Bot"
+          git config user.email "factory-bot@users.noreply.github.com"
+          git add -- "${files[@]}"
+          git commit -m "$(cat proposal/pr-title.txt)" \
+            -m "Closes #$ISSUE_NUMBER" \
+            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          git push origin "HEAD:refs/heads/factory/issue-$ISSUE_NUMBER"
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          gh pr create --base main --head "factory/issue-$ISSUE_NUMBER" \
+            --title "$(cat proposal/pr-title.txt)" --body-file proposal/pr-body.md

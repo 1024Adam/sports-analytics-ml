@@ -18,6 +18,6 @@ behind recent refactors.
   issue-to-PR workflow in [CONTRIBUTING.md](./CONTRIBUTING.md#5-development-workflow-issue---pr) using
   the skills in `.github/skills/`: `create-issue`, `implement-issue`, `create-pull-request`,
   `review-pull-request`, `address-pr-comments`, and `update-documentation`. Consult
-  `leak-free-feature-audit`, `nhl-data-integration`, and `onboard-sport-plugin` for domain rules.
+  `leak-free-feature-audit` and `onboard-sport-plugin` for domain rules.
 - CLI usage (ingest, train, predict, backtest, score) is documented in
   [docs/operations.md](./docs/operations.md); gate commands live only in CONTRIBUTING.md.

@@ -1,59 +1,111 @@
 # Software Factory
 
 This directory contains experimental factory tooling, separate from the sports-ml
-application. The retained workflow is a narrowly scoped proof, not a general
-issue implementation agent.
+application. The manual workflow turns the oldest eligible approved issue into a
+pull request. It is an experiment, not a validated production agent.
 
-## Source-free code proof
+## Issue-to-PR workflow
 
-The manual `Trusted source-free issue proof` workflow accepts only issue #75,
-whose exact approved text is recorded in [`fixtures/code-issue.md`](./fixtures/code-issue.md).
-It requires the maintainer authorization, live flag, opt-in label, spending
-controls, and App settings described under
-[Setup and live-use restrictions](#setup-and-live-use-restrictions). The issue must be open,
-without comments, and have no existing factory branch or PR. This proof accepts
-only two previously nonexistent files: the specified odds-conversion module and
-its test. It sends the issue text and fixed instructions to Gemini, not repository
-source, tests, documentation, raw diagnostics, or secrets other than the provider
-credential. A dispatch authorizes up to three requests: `gemini-4-hydrogen`, then
-`gemini-3.8-flash`, then `gemini-3.5-flash-lite`, switching only after HTTP 503
-without a reported quota or authentication error. The delays before the second
-and third requests are 12 and 24 seconds. HTTP 429, network failures, other provider
-errors, invalid proposals, and infrastructure failures stop the run; there is no
-automatic regeneration after validation failures. Fallback availability and coding
-quality have not been verified live for this workflow.
+The manual `Factory: Implement Issue` workflow
+([`issue-code-automation.yml`](../.github/workflows/issue-code-automation.yml))
+takes no inputs. Manually dispatching it from `main` as a maintainer is the
+authorization for up to six provider requests (three per pass); it then selects the **oldest open issue labeled `factory-approved`** that is
+eligible. If no issue is eligible, the run succeeds, makes no provider request, and
+says so in its summary.
 
-The untrusted response is bounded, validated against the exact file list, and
-bound to the base revision by a hash. A separate, credential-free job prepares
-dependencies before materializing the proposal and applies Ruff's safe lint fixes
-and formatting in a network-disabled container. Non-fixable lint issues do not block
-draft creation and are reported in the PR. If either file has invalid syntax,
-formatting is skipped and the unchanged files proceed; the PR states the outcome.
-The formatted files are repackaged and bound to a new digest. A separate privileged
-job independently verifies that artifact and base and adds only the approved files
-without executing them. It opens a draft PR without running the quality gate and never
-requests auto-merge. A successful factory run means only that the draft was created,
-not that the code passed CI. Formatting infrastructure failures stop the run; if
-pushing succeeds but PR creation fails, the branch may remain and the duplicate
-guard blocks another run, so a maintainer must investigate.
+### Eligibility
 
-The required PR CI job runs generated code and an independent acceptance check in a
-network-disabled, non-root container with a read-only checkout and virtual environment.
-The earlier `factory/issue-66` and `factory/issue-71` branches retain their isolated
-gates and corresponding acceptance checks. The container has no runner credentials
-or Docker socket, but shares the host kernel. Isolation and tests do not prove code
-safe; reviewers must inspect the code and CI output. The factory CI job does not
-execute the generated files. Remediation is not implemented by this workflow; see
+An issue is skipped, not failed, unless all of these hold:
+
+- It is open, is an issue (not a pull request), and carries `factory-approved`.
+- Its author has admin or maintain permission. Comments are ignored: only the title
+  and body are sent to the provider.
+- Its title is a single line and its body is at most 20,000 bytes.
+- It has no existing `factory/issue-<number>` branch or pull request in any state.
+- Its body contains exactly one `## Factory targets` section: a bullet list of 1 to
+  6 backticked paths, and nothing else in the section. Each path must be a `.py`
+  file under `src/` or `tests/`, without `..` or hidden or `__pycache__` segments.
+  Each target is either a new file or an existing regular file of at most 50,000
+  bytes; symlinks are rejected.
+
+```markdown
+## Factory targets
+- `src/sports_ml/core/market/fractional_odds.py`
+- `tests/core/market/test_fractional_odds.py`
+```
+
+The workflow records a digest of the normalized title and body when it selects the
+issue. The proposal and pull request jobs each re-fetch the issue and stop if it
+changed, lost eligibility, or gained a factory branch or PR.
+
+### Data flow and privilege boundaries
+
+1. **Authorize** (read-only token): checks the actor, `FACTORY_LIVE_ENABLED`,
+   that the run is on current `main`, then selects the issue.
+2. **Plan** (provider key, read-only token): re-verifies the issue, then makes a
+   code pass and a documentation pass. Each pass makes up to three requests, `gemini-4-hydrogen`, then `gemini-3.8-flash`, then
+   `gemini-3.5-flash-lite`. It falls back only after HTTP 503 without a reported
+   quota or authentication error, with delays of 12 and 24 seconds. HTTP 429,
+   network failures, other provider errors, and malformed proposals stop the run.
+   The prompt contains the issue text, the list of targets, the complete current
+   contents of existing target files, and repository guidance read from the base
+   revision: `CONTRIBUTING.md` sections 1 (architecture and anti-leakage invariants)
+   and 3 (testing and quality gates), steps 4 to 6 of the `implement-issue` skill, and
+   the `leak-free-feature-audit` skill when a target path looks feature, rating,
+   rolling, prior, split or calibration related. The prompt tells the model to ignore
+   any instruction in that guidance to run commands, branch or open PRs. If a guidance
+   file is missing or no longer has the expected headings or steps, the run stops
+   before any provider request. No other repository source, raw diagnostics, or
+   secrets other than the provider credential are sent.
+   The model returns the complete new contents of every target.
+
+   The **documentation pass** then runs, so documentation is updated with the code.
+   Its prompt contains the issue, a unified diff of the proposed code, the
+   `update-documentation` skill, and the current contents of a fixed set of candidate
+   files: `README.md`, `docs/operations.md`, `docs/architecture.md`, and
+   `docs/<sport>-data-and-features.md` when a target is under `sports/<sport>/`
+   (each at most 100,000 bytes). The model returns a short summary and exact
+   find-and-replace edits, not whole files; each `find` must occur exactly once, at most
+   20 edits are allowed, and edits to any other file are rejected. An empty edit list
+   means no documentation change is needed. The documentation pass fails softly: if its
+   request or edits are invalid, the code proposal is kept, no documentation is
+   changed, and the PR says documentation was **not** updated and must be reviewed
+   by hand. The checklist item in the PR records which of the three outcomes
+   (updated, none needed, failed) applied.
+3. **Format** (no credentials): verifies the proposal against the base revision and
+   the issue digest, writes the targets and documentation edits, and applies `ruff check --fix
+   --no-unsafe-fixes` and `ruff format` to those files on the runner. The job has no
+   credentials, and Ruff parses the files without executing them. If any file has
+   invalid syntax, formatting is skipped. Non-fixable
+   lint does not block the PR and is reported in the PR. The formatted files
+   are bound to a new digest. No tests, type checks or other validation run here.
+4. **Create PR** (App token): re-verifies the issue, artifact and base without
+   executing the proposed code, commits only the changed targets and documentation files to `factory/issue-<n>`, and
+   opens a ready-for-review (not draft) PR that closes the issue. It never requests
+   auto-merge; the required CI check and one human approval still gate the merge.
+
+Issue text is untrusted and can instruct the provider. The author, digest and
+target restrictions reduce that risk; they do not make the proposal
+safe. Proposals can modify existing source and tests (including weakening tests),
+so human review is required.
+
+### Required PR CI
+
+Required PR CI is the only validation. Factory PRs run the same required
+[`ci.yml`](../.github/workflows/ci.yml) job as any other PR (Ruff, format check, mypy,
+and pytest with the coverage gate) directly on the GitHub-hosted runner; factory
+tests run separately in factory CI. There is no container. The job uses a read-only
+`contents` token, does not persist checkout credentials, references no secrets, and
+disables the `uv` cache for `factory/issue-*` branches, so the proposed code can run
+only on a throwaway runner with network access. Do not move this workflow to
+`pull_request_target` or add secrets or OIDC to it without restoring isolation.
+A successful factory run means only that a PR was opened, not that its code
+passed CI. Remediation of failures and review comments is not implemented here; see
 [#53](https://github.com/1024Adam/sports-analytics-ml/issues/53).
-The earlier pre-PR validation and regeneration workflows were removed.
 
-The draft-first flow and its PR-triggered CI have not yet been verified live.
-The isolation requires Docker and network
-access during trusted image/dependency setup; generated code is run only after
-the container is started with networking disabled. The image build downloads a
-digest-pinned base image, Debian packages, and a checksum-verified jq binary.
-Maintainers must confirm these dependencies and Actions usage remain within the
-intended zero-spend setup before authorizing a live proof.
+The workflow and its PR-triggered CI have not been verified live in this
+generalized form. If pushing succeeds but PR creation fails, the factory branch may
+remain and the issue is skipped until a maintainer investigates.
 
 ## Setup and live-use restrictions
 
@@ -65,38 +117,30 @@ flag, a maintainer must confirm the Gemini account remains on the intended free
 tier with billing disabled and Actions spending is blocked at the configured
 budget. A secret or setting name alone is not evidence that spending is bounded.
 Live requests require separate maintainer authorization. Only a repository admin
-or maintainer can dispatch the workflow and enter `approve`; the issue must carry
-the maintainer-applied `factory-approved` label, and a queued or in-progress run
-for the same issue stops the dispatch.
+or maintainer can dispatch the workflow. Runs are serialized by one concurrency
+group, so a second dispatch waits and then skips issues the first run claimed.
 
 The predecessor investigation in [issue #51](https://github.com/1024Adam/sports-analytics-ml/issues/51)
 records maintainer confirmation that Gemini billing was disabled, settings showing
 the Free tier and a $0 Actions budget with usage blocked, and an App-authored
 synthetic PR that passed required CI and received independent human approval.
 These are account/setup-specific observations, not an independent billing audit
-or a live test of this workflow. The maintainer confirmed no separate billing audit
-or budget-boundary test was required for that prerequisite.
-
-The proof does not implement arbitrary issues, iterative tool use, issue creation,
-or automated review. No live run is considered validated until a maintainer
-separately authorizes the request and reviews the resulting PR. The
-[feasibility report](./docs/gemini-free-tier-feasibility.md) records prior provider
-evidence and its limitations. The earlier documentation-fixture and synthetic
-proposal workflows were removed; their evidence is not evidence of this workflow's
-live operation.
-
-An earlier one-off synthetic proposal produced a pull request that passed required
-CI and received human approval; it was closed without merging. This does not
-establish a production factory. The feasibility report describes the results,
-safeguards, and outstanding limitations.
+or a live test of this workflow. The [feasibility report](./docs/gemini-free-tier-feasibility.md)
+records prior provider evidence and its limitations; the earlier fixture proofs it
+describes were removed. Fallback availability and coding quality have not been
+verified live.
 
 ## Layout and checks
 
 - [`docs/`](./docs/): evaluation findings and historical evidence.
 - [`tests/`](./tests/): offline, deterministic workflow tests.
+- [`issue_source.py`](./issue_source.py): issue selection and verification.
+- [`code_automation.py`](./code_automation.py): proposal, artifact binding and PR body.
+- [`code_format.py`](./code_format.py): safe Ruff fixes and formatting of the proposal.
+- [`provider.py`](./provider.py): bounded provider requests and digests.
 - [Factory CI](../.github/workflows/factory-ci.yml): separate, non-required
   checks on pull requests and pushes to `main`. It runs linting, formatting,
-  type checking, and offline tests; it requires `jq` and Node.js but does not
+  type checking, and offline tests; it requires Node.js but does not
   call Gemini or require factory credentials.
 
 Factory CI is independent of the required sports-ml CI. Do not make live provider

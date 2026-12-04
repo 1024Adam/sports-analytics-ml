@@ -1,4 +1,4 @@
-"""Offline safeguards for the source-free issue workflow."""
+"""Offline safeguards for the general issue implementation workflow."""
 
 import json
 import os
@@ -10,115 +10,138 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/issue-code-automation.yml"
+
+
+def _jobs() -> dict[str, str]:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    names = ["authorize", "plan", "format-proposal", "create-pr"]
+    jobs: dict[str, str] = {}
+    for index, name in enumerate(names):
+        after = text.split(f"\n  {name}:\n", 1)[1]
+        jobs[name] = after.split(f"\n  {names[index + 1]}:\n", 1)[0] if name != names[-1] else after
+    return jobs
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="github-script requires Node.js")
 @pytest.mark.parametrize(
-    ("issue", "duplicate", "accepted"),
-    [(75, False, True), (71, False, False), (76, False, False), (75, True, False)],
+    ("overrides", "accepted"),
+    [
+        ({}, True),
+        ({"REF": "refs/heads/feature"}, False),
+        ({"LIVE_ENABLED": "false"}, False),
+        ({"ROLE": "write"}, False),
+        ({"FORK": "true"}, False),
+        ({"MAIN_SHA": "newer"}, False),
+    ],
 )
-def test_authorization_accepts_only_new_fixture_and_rejects_duplicate(
-    issue: int, duplicate: bool, accepted: bool
+def test_dispatch_requires_maintainer_live_flag_and_current_main(
+    overrides: dict[str, str], accepted: bool
 ) -> None:
-    workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
-    script = textwrap.dedent(workflow.split("          script: |\n", 1)[1].split("\n  plan:", 1)[0])
+    authorize = _jobs()["authorize"]
+    script = textwrap.dedent(
+        authorize.split("          script: |\n", 1)[1].split("\n      - name:", 1)[0]
+    )
     harness = r"""
-const fs = require('fs');
-const listComments = async () => [];
-const listPulls = async () => process.env.DUPLICATE === 'true'
-  ? [{head: {ref: 'factory/issue-75'}, state: 'closed'}] : [];
-const github = {
-  paginate: async method => method(),
-  rest: {
-    repos: {
-      getCollaboratorPermissionLevel: async () => ({data: {role_name: 'admin'}}),
-      getBranch: async () => ({data: {commit: {sha: 'base'}}}),
-    },
-    issues: {
-      get: async () => ({data: {
-        state: 'open', title: 'Add fractional-to-decimal odds conversion',
-        body: fs.readFileSync('factory/fixtures/code-issue.md', 'utf8'),
-        labels: ['factory-approved'],
-      }}),
-      listComments,
-    },
-    pulls: {list: listPulls},
-    git: {getRef: async () => { throw Object.assign(new Error('missing'), {status: 404}); }},
-    actions: {listWorkflowRuns: async () => ({data: {workflow_runs: []}})},
-  },
-};
+const github = {rest: {repos: {
+  getCollaboratorPermissionLevel: async () => ({data: {role_name: process.env.ROLE}}),
+  getBranch: async () => ({data: {commit: {sha: process.env.MAIN_SHA}}}),
+}}};
 const context = {
-  ref: 'refs/heads/main', payload: {repository: {fork: false}},
-  repo: {owner: 'example', repo: 'example'}, actor: 'maintainer', runId: 1, sha: 'base',
+  ref: process.env.REF, payload: {repository: {fork: process.env.FORK === 'true'}},
+  repo: {owner: 'example', repo: 'example'}, actor: 'maintainer', sha: 'base',
 };
-const core = {setOutput: (key, value) => {
-  if (key !== 'base_sha' || value !== 'base') throw Error();
-}};
+let output = null;
+const core = {setOutput: (key, value) => { output = [key, value]; }};
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 (async () => {
   try {
     await new AsyncFunction('github', 'context', 'core', process.env.SCRIPT)(github, context, core);
-    console.log(JSON.stringify({accepted: true}));
+    console.log(JSON.stringify({accepted: true, output}));
   } catch (error) {
-    console.log(JSON.stringify({accepted: false, error: error.message}));
+    console.log(JSON.stringify({accepted: false}));
   }
 })();
 """
+    env = {
+        **os.environ,
+        "SCRIPT": script,
+        "REF": "refs/heads/main",
+        "LIVE_ENABLED": "true",
+        "ROLE": "admin",
+        "FORK": "false",
+        "MAIN_SHA": "base",
+        **overrides,
+    }
     result = subprocess.run(
-        ["node", "-e", harness],
-        cwd=ROOT,
-        env={
-            **os.environ,
-            "SCRIPT": script,
-            "ISSUE_NUMBER": str(issue),
-            "CONFIRMATION": "approve",
-            "LIVE_ENABLED": "true",
-            "DUPLICATE": str(duplicate).lower(),
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
+        ["node", "-e", harness], env=env, capture_output=True, text=True, check=True, timeout=10
     )
     outcome = json.loads(result.stdout)
     assert outcome["accepted"] is accepted
-    if duplicate:
-        assert outcome["error"] == "Factory PR already exists"
+    if accepted:
+        assert outcome["output"] == ["base_sha", "base"]
 
 
-def test_source_free_workflow_separates_credentials_and_code_execution() -> None:
-    workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
-    plan = workflow.split("  plan:\n", 1)[1].split("  format-proposal:\n", 1)[0]
-    formatting = workflow.split("  format-proposal:\n", 1)[1].split("  create-pr:\n", 1)[0]
-    privileged = workflow.split("  create-pr:\n", 1)[1]
-    assert "GEMINI_API_KEY" in plan
-    assert "FACTORY_APP_PRIVATE_KEY" not in plan
+def test_workflow_is_manual_without_issue_input_and_selects_oldest_issue() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    trigger = workflow.split("\npermissions:", 1)[0]
+    assert "workflow_dispatch:" in trigger
+    assert "inputs:" not in trigger and "issue_number" not in trigger
+    assert "push:" not in trigger and "pull_request" not in trigger and "schedule:" not in trigger
+    authorize = _jobs()["authorize"]
+    assert "python -m factory.issue_source select" in authorize
+    assert "GEMINI_API_KEY" not in authorize and "FACTORY_APP_PRIVATE_KEY" not in authorize
+    assert "persist-credentials: false" in authorize
+    for name in ("plan", "format-proposal", "create-pr"):
+        assert "if: needs.authorize.outputs.found == 'true'" in _jobs()[name]
+    assert "group: factory-issue-implementation" in workflow
+    assert "cancel-in-progress: false" in workflow
+    assert "No eligible factory-approved issue was found" in authorize
+
+
+def test_workflow_separates_credentials_and_code_execution() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    plan, formatting, privileged = (
+        _jobs()["plan"],
+        _jobs()["format-proposal"],
+        _jobs()["create-pr"],
+    )
+    assert "GEMINI_API_KEY" in plan and "FACTORY_APP_PRIVATE_KEY" not in plan
     assert "persist-credentials: false" in plan
+    assert plan.index("issue_source fetch") < plan.index("code_automation generate")
     assert "needs: [authorize, plan]" in formatting
     assert "needs: [authorize, format-proposal]" in privileged
     assert workflow.count("code_automation generate") == 1
-    assert "GEMINI_API_KEY" not in formatting
+    assert "GEMINI_API_KEY" not in formatting and "GH_TOKEN" not in formatting
     assert "FACTORY_APP_PRIVATE_KEY" not in formatting
     assert "persist-credentials: false" in formatting
-    assert formatting.index("run-code-gate.sh prepare") < formatting.index("code_automation apply")
-    assert formatting.index("code_automation apply") < formatting.index("run-code-gate.sh format")
-    assert formatting.index("run-code-gate.sh format") < formatting.index(
-        "code_automation repackage"
-    )
-    assert "run-code-gate.sh run" not in workflow
-    assert "code_automation apply" in privileged
+    assert "issues: read" not in formatting
+    assert formatting.index("uv sync --locked --dev") < formatting.index("code_automation apply")
+    assert formatting.index("code_automation apply") < formatting.index("factory.code_format")
+    assert formatting.index("factory.code_format") < formatting.index("code_automation repackage")
+    for step in ("--targets", "--issue-sha", "--issue-number"):
+        assert step in formatting and step in privileged
+    assert "docker" not in workflow.lower() and "run-code-gate" not in workflow
+    assert "pytest" not in workflow and "mypy" not in workflow
+    for text in (formatting, privileged):
+        assert "--docs-status-output proposal/docs-status.txt" in text
+    assert "--docs-status proposal/docs-status.txt" in privileged
+    assert "jq -r 'keys[]' proposal/changes.json" in privileged
+    assert "jq -r '.[]' <<<\"$TARGETS\"" not in privileged
+    assert privileged.index("issue_source fetch") < privileged.index("code_automation apply")
     assert privileged.index("code_automation apply") < privileged.index("git push")
-    assert privileged.index("git push") < privileged.index("gh pr create --draft")
+    assert privileged.index("git push") < privileged.index("gh pr create --base main")
     assert "GEMINI_API_KEY" not in privileged
     assert "needs.plan.outputs.proposal_sha" in formatting
     assert "steps.formatted.outputs.proposal_sha" in formatting
     assert "needs.format-proposal.outputs.proposal_sha" in privileged
     assert "needs.format-proposal.outputs.format_result" in privileged
-    assert "name: issue-75-code-proposal-formatted" in privileged
-    assert 'test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"' in privileged
+    assert "name: factory-code-proposal-formatted" in privileged
+    assert 'gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"' in privileged
     assert "enablePullRequestAutoMerge" not in privileged
-    assert "gh pr create " not in privileged.replace("gh pr create --draft ", "")
-    assert "gh pr create --draft" in privileged
+    assert privileged.count("gh pr create ") == 1 and "--draft" not in privileged
+    assert "gh pr create --base main" in privileged
+    assert "issue-75" not in workflow
 
 
 @pytest.mark.parametrize(
@@ -134,13 +157,13 @@ def test_source_free_workflow_separates_credentials_and_code_execution() -> None
 def test_format_result_is_fixed_and_fail_closed(
     tmp_path: Path, formatter_output: str, status: int, expected: str
 ) -> None:
-    workflow = (ROOT / ".github/workflows/issue-code-automation.yml").read_text(encoding="utf-8")
-    step = workflow.split(
-        "      - name: Apply safe Ruff lint fixes and formatting in isolation\n", 1
-    )[1].split("\n      - name:", 1)[0]
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    step = workflow.split("      - name: Apply safe Ruff lint fixes and formatting\n", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
     script = textwrap.dedent(step.split("        run: |\n", 1)[1])
     bash_env = tmp_path / "bash-env"
-    bash_env.write_text('bash() { printf "%s" "$FORMAT_OUTPUT"; return "$FORMAT_EXIT"; }\n')
+    bash_env.write_text('uv() { printf "%s" "$FORMAT_OUTPUT"; return "$FORMAT_EXIT"; }\n')
     output = tmp_path / "output"
     output.touch()
     result = subprocess.run(
@@ -161,57 +184,14 @@ def test_format_result_is_fixed_and_fail_closed(
     assert "untrusted ::error:: source" not in result.stdout + result.stderr
 
 
-def test_factory_pr_ci_uses_network_isolation_without_checkout_credentials() -> None:
+def test_pr_ci_uses_one_unconditional_path_without_secrets_or_checkout_credentials() -> None:
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    gate = (ROOT / "factory/run-code-gate.sh").read_text(encoding="utf-8")
     assert "persist-credentials: false" in ci
-    assert "github.head_ref == 'factory/issue-66'" in ci
-    assert "github.head_ref == 'factory/issue-71'" in ci
-    assert "github.head_ref == 'factory/issue-75'" in ci
-    untrusted_exclusion = (
-        "github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71'"
-        " && github.head_ref != 'factory/issue-75'"
-    )
-    assert ci.count(untrusted_exclusion) == 7
-    isolated_condition = (
-        "github.head_ref == 'factory/issue-66' || github.head_ref == 'factory/issue-71'"
-        " || github.head_ref == 'factory/issue-75'"
-    )
-    assert ci.count(isolated_condition) == 2
-    assert "github.head_ref == 'factory/issue-71' && 'issue-71' || 'issue-75'" in ci
-    assert "FACTORY_GATE_FIXTURE:" in ci
-    assert "run-code-gate.sh prepare" in ci and "run-code-gate.sh run" in ci
-    isolated = gate.split("run_gate() {", 1)[1].split("\ncase ", 1)[0]
-    assert "--network none" in isolated
-    assert "--read-only" in isolated
-    assert "--cap-drop ALL" in isolated
-    assert "--security-opt no-new-privileges" in isolated
-    assert "dst=/workspace,readonly" in isolated
-    assert "dst=/opt/factory-venv,readonly" in isolated
-    assert "check_odds_conversion.py" in isolated
-    assert "check_fractional_odds.py" in isolated
-
-
-@pytest.mark.parametrize(
-    ("fixture", "expected_status"),
-    [("issue-66", 0), ("issue-71", 0), ("issue-75", 0), ("unknown", 1)],
-)
-def test_gate_rejects_unapproved_fixture(
-    tmp_path: Path, fixture: str, expected_status: int
-) -> None:
-    bash_env = tmp_path / "bash-env"
-    bash_env.write_text("docker() { return 0; }\n", encoding="utf-8")
-    env = {
-        **os.environ,
-        "BASH_ENV": str(bash_env),
-        "RUNNER_TEMP": str(tmp_path),
-        "FACTORY_GATE_FIXTURE": fixture,
-    }
-    result = subprocess.run(
-        ["bash", str(ROOT / "factory/run-code-gate.sh"), "run"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == expected_status
+    assert "secrets." not in ci and "pull_request_target" not in ci and "id-token" not in ci
+    assert "docker" not in ci.lower() and "run-code-gate" not in ci
+    assert "\n        if:" not in ci
+    assert "enable-cache: ${{ !startsWith(github.head_ref, 'factory/issue-') }}" in ci
+    for command in ("ruff check .", "ruff format --check .", "mypy src tests", "pytest --cov"):
+        assert command in ci
+    assert not (ROOT / "factory/run-code-gate.sh").exists()
+    assert not (ROOT / "factory/Dockerfile.code-gate").exists()

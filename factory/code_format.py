@@ -1,22 +1,20 @@
-"""Apply safe Ruff fixes and formatting to a proposal in an isolated container."""
+"""Apply safe Ruff fixes and formatting to the materialized proposal files."""
 
 from __future__ import annotations
 
 import ast
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+from factory.issue_source import validate_targets
 from factory.provider import FactoryStop
 
-TARGETS = (
-    "src/sports_ml/core/market/fractional_odds.py",
-    "tests/core/market/test_fractional_odds.py",
-)
 
-
-def format_candidate(root: Path) -> None:
-    paths = [root / target for target in TARGETS]
+def format_candidate(root: Path, targets: tuple[str, ...]) -> None:
+    paths = [root / target for target in targets]
     try:
         for path in paths:
             ast.parse(path.read_text(encoding="utf-8"))
@@ -30,7 +28,7 @@ def format_candidate(root: Path) -> None:
             "ruff",
             "check",
             "--config",
-            "/workspace/pyproject.toml",
+            str(root / "pyproject.toml"),
             "--fix",
             "--no-unsafe-fixes",
             *(str(path) for path in paths),
@@ -47,7 +45,7 @@ def format_candidate(root: Path) -> None:
             "ruff",
             "format",
             "--config",
-            "/workspace/pyproject.toml",
+            str(root / "pyproject.toml"),
             *(str(path) for path in paths),
         ],
         capture_output=True,
@@ -61,6 +59,11 @@ def format_candidate(root: Path) -> None:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["format"]:
-        format_candidate(Path("/output"))
+        try:
+            format_candidate(
+                Path.cwd(), validate_targets(json.loads(os.environ["FACTORY_TARGETS"]))
+            )
+        except (FactoryStop, KeyError, ValueError) as error:
+            raise SystemExit(f"Factory stopped: {error}") from error
     else:
         raise SystemExit("Unsupported operation")

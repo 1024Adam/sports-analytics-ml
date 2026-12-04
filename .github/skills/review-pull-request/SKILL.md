@@ -20,8 +20,7 @@ disable-model-invocation: false
 3. **Leakage review (mandatory for feature, rating, rolling, prior, split, or calibration changes)**:
    walk the five rules in [leak-free-feature-audit](../leak-free-feature-audit/SKILL.md). Flag
    unsorted or unshifted windows, post-event signals, whole-season priors, unsafe calibration splits,
-   and a missing future-mutation invariance test as blocking. For NHL feeds also see
-   [nhl-data-integration](../nhl-data-integration/SKILL.md).
+   and a missing future-mutation invariance test as blocking.
 4. **Architecture**: boundaries and size limits in [CONTRIBUTING.md](../../../CONTRIBUTING.md) section 1
    (`core` <- `sports/<sport>` <- `cli`, no cross-sport imports, no `if sport ==` in `cli/`, plugin
    registration, shared cache/Parquet helpers). New sports: [onboard-sport-plugin](../onboard-sport-plugin/SKILL.md).

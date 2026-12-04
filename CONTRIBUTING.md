@@ -88,4 +88,4 @@ Work is tracked in GitHub issues and delivered through pull requests. Use the te
 | Resolve review feedback | `address-pr-comments` |
 | Sync documentation | `update-documentation` |
 
-Domain references used by those skills: `leak-free-feature-audit` (leakage checklist), `nhl-data-integration`, and `onboard-sport-plugin`. Operational CLI usage (ingest, train, predict, backtest, score) lives in [`docs/operations.md`](./docs/operations.md).
+Domain references used by those skills: `leak-free-feature-audit` (leakage checklist) and `onboard-sport-plugin`. Operational CLI usage (ingest, train, predict, backtest, score) lives in [`docs/operations.md`](./docs/operations.md).

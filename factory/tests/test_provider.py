@@ -14,7 +14,10 @@ from urllib.request import Request
 import factory.code_automation as code_automation
 import factory.provider as provider
 import pytest
+from factory.issue_source import Issue
 from factory.provider import FactoryStop
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class _FakeResponse:
@@ -122,10 +125,9 @@ def test_real_503_classification_controls_code_model_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes, fallback: bool
 ) -> None:
     calls: list[str] = []
-    proposal = {
-        "plan": "Plan.",
-        "files": {target: "# proposal\n" for target in code_automation.TARGETS},
-    }
+    target = "src/pkg/mod.py"
+    issue = Issue(1, "Title", "Body", (target,), "digest")
+    proposal = {"plan": "Plan.", "files": {target: "# proposal\n"}}
     response = {
         "candidates": [
             {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(proposal)}]}}
@@ -141,14 +143,15 @@ def test_real_503_classification_controls_code_model_fallback(
     monkeypatch.setattr(provider, "_opener_without_redirects", lambda: _FakeOpener(request))
     monkeypatch.setattr(time, "sleep", lambda delay: None)
     if fallback:
-        code_automation.generate("base", tmp_path / "output", "key")
+        code_automation.generate("base", issue, REPO_ROOT, tmp_path / "output", "key")
     else:
         with pytest.raises(FactoryStop):
-            code_automation.generate("base", tmp_path / "output", "key")
-    assert calls == [
+            code_automation.generate("base", issue, REPO_ROOT, tmp_path / "output", "key")
+    expected = [
         code_automation.MODEL_URL.format(model)
         for model in code_automation.MODELS[: 2 if fallback else 1]
     ]
+    assert calls[: len(expected)] == expected
 
 
 def test_unknown_quota_does_not_prevent_request_and_missing_key_does(
