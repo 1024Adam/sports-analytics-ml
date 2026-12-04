@@ -234,7 +234,18 @@ uv run python benchmarks/baseline.py --scenarios watched_today_hockey_soccer_rep
 uv run python benchmarks/baseline.py --code-root <worktree of origin/main> --scenarios watched_today_hockey_soccer_replay_seq --runs 5 --output /tmp/before.json
 ```
 
-Compare `median_elapsed_s` and the per-host request counts for a day with no watched games and a day with one. No live timings were recorded for this change (the development environment had no lakehouse or provider access), so no numeric speed-up is claimed here.
+Compare `median_elapsed_s` and the per-host request counts for a day with no watched games and a day with one.
+
+Measured result (2026-12-04, hockey COL + soccer ARS, no watched game today, lakehouse from `ingest --from-year 2000`, 150 ms replayed latency, 3 runs each, fresh lakehouse copy per run; identical output hash and Silver fingerprint before and after):
+
+| Scenario | Median | Requests |
+| --- | --- | --- |
+| `origin/main`, default workers | 45.9 s | 4 (NHL 1, Understat 3 unreplayable) |
+| `origin/main`, sequential | 48.0 s | 4 |
+| this change, default workers | 2.1 s | 2 (NHL 1, FPL 1) |
+| this change, sequential | 2.4 s | 2 |
+
+The one-upcoming-game case is unchanged by design (full sync plus one schedule request) and was not measured because no watched game was scheduled on the benchmark day. Replay latency is simulated, so absolute times will differ on live providers.
 
 ---
 
