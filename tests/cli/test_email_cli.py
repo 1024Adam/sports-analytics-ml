@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from typer.testing import CliRunner
 
@@ -11,7 +13,9 @@ from sports_ml.cli.app import app
 def test_email_requires_watched_today() -> None:
     result = CliRunner().invoke(app, ["predict", "--email"])
     assert result.exit_code != 0
-    assert "--email requires --watched --today" in result.output
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    output = output.replace("│", " ")
+    assert "--email requires --watched --today" in " ".join(output.split())
 
 
 def test_missing_smtp_settings_fail_before_work(monkeypatch: pytest.MonkeyPatch) -> None:
