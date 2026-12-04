@@ -8,8 +8,9 @@ pull request. It is an experiment, not a validated production agent.
 
 The manual `Factory: Implement Issue` workflow
 ([`issue-code-automation.yml`](../.github/workflows/issue-code-automation.yml))
-takes one optional input, `issue_number`. Manually dispatching it from `main` as a
-maintainer is the authorization for up to six provider requests (three per pass).
+takes two inputs, `issue_number` (optional) and `model` (a dropdown, default `auto`).
+Manually dispatching it from `main` as a maintainer is the authorization for up to six
+provider requests with `auto` (three per pass) or exactly two with a chosen model.
 
 - **Blank:** it selects the **oldest open issue labeled `factory-approved`** that is
   eligible. If no issue is eligible, the run succeeds, makes no provider request, and
@@ -63,9 +64,15 @@ changed, lost eligibility, or gained a factory branch or PR.
 1. **Authorize** (read-only token): checks the actor, `FACTORY_LIVE_ENABLED`,
    that the run is on current `main`, then selects the issue.
 2. **Plan** (provider key, read-only token): re-verifies the issue, then makes a
-   code pass and a documentation pass. Each pass makes up to three requests, `gemini-4-hydrogen`, then `gemini-3.8-flash`, then
+   code pass and a documentation pass. With `model: auto`, each pass makes up to three
+   requests, `gemini-4-hydrogen`, then `gemini-3.8-flash`, then
    `gemini-3.5-flash-lite`. It falls back only after HTTP 503 without a reported
-   quota or authentication error, with delays of 12 and 24 seconds. HTTP 429,
+   quota or authentication error, with delays of 12 and 24 seconds.
+   Choosing a specific model (`gemini-4-hydrogen`, `gemini-3.8-flash` or
+   `gemini-3.5-flash-lite`) uses only that model for both passes with **no fallback**:
+   an HTTP 503 stops a code pass, and fails a documentation pass softly. The choice is
+   checked against the same list in the workflow dropdown, the command line and the
+   code. HTTP 429,
    network failures, other provider errors, and malformed proposals stop the run.
    The prompt contains the issue text, the list of targets, the complete current
    contents of existing target files, any read-only context files, and repository guidance read from the base

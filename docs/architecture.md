@@ -580,7 +580,7 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    and/or workflow files, with an optional read-only `## Factory context` list) and exits successfully without a provider request when none exists. It must
    remain disabled until maintainers confirm the spending controls documented in
    [`factory/README.md`](../factory/README.md). A code proposal and then a documentation proposal are each requested using
-   up to three models in order, falling back only on HTTP 503 without a reported quota or authorization
+   either the model chosen in the workflow's `model` dropdown (no fallback) or, for `auto`, up to three models in order, falling back only on HTTP 503 without a reported quota or authorization
    error; the prompt contains the issue, the existing target files, and repository guidance
    from the base revision (`CONTRIBUTING.md` sections 1 and 3, `implement-issue` steps 4 to 6,
    and the leak-free audit skill for feature-like targets). The documentation pass sees the
