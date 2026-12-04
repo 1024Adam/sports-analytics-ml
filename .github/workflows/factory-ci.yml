@@ -32,7 +32,6 @@ jobs:
 
       - name: Verify offline test prerequisites
         run: |
-          command -v jq
           command -v node
 
       - name: Run Ruff linter

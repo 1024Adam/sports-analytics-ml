@@ -24,8 +24,7 @@ disable-model-invocation: false
    - Sport-agnostic code in `src/sports_ml/core/`; sport behavior in `src/sports_ml/sports/<sport>/`
      behind `SportPlugin`; CLI only parses and dispatches via `get_plugin(sport)` (no `if sport ==`).
    - Full type annotations, `RANDOM_SEED` from `src/sports_ml/config.py`, shared cache/Parquet helpers.
-   - New sport: follow [onboard-sport-plugin](../onboard-sport-plugin/SKILL.md). NHL ingestion or
-     fixtures: use [nhl-data-integration](../nhl-data-integration/SKILL.md).
+   - New sport: follow [onboard-sport-plugin](../onboard-sport-plugin/SKILL.md).
 5. **Enforce the leakage checklist** for any rating, rolling window, prior, split, calibration, or
    feature change: apply the five rules in [leak-free-feature-audit](../leak-free-feature-audit/SKILL.md)
    and add its future-mutation invariance test. Any exception to a rule must be stated in the PR.

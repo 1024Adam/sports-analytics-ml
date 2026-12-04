@@ -31,41 +31,24 @@ jobs:
           fi
 
       - name: Install uv
-        if: github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71' && github.head_ref != 'factory/issue-75'
         uses: astral-sh/setup-uv@v4
         with:
-          enable-cache: true
+          enable-cache: ${{ !startsWith(github.head_ref, 'factory/issue-') }}
 
       - name: Set up Python 3.11
-        if: github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71' && github.head_ref != 'factory/issue-75'
         run: uv python install 3.11
 
       - name: Install dependencies from lockfile
-        if: github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71' && github.head_ref != 'factory/issue-75'
         run: uv sync --locked --dev
 
       - name: Run Ruff linter
-        if: github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71' && github.head_ref != 'factory/issue-75'
         run: uv run ruff check . --extend-exclude factory
 
       - name: Run Ruff format check
-        if: github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71' && github.head_ref != 'factory/issue-75'
         run: uv run ruff format --check . --extend-exclude factory
 
       - name: Run Mypy static type checker
-        if: github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71' && github.head_ref != 'factory/issue-75'
         run: uv run mypy src tests
 
       - name: Run Pytest unit & anti-leakage suite
-        if: github.head_ref != 'factory/issue-66' && github.head_ref != 'factory/issue-71' && github.head_ref != 'factory/issue-75'
         run: uv run pytest --cov=sports_ml --cov-fail-under=90
-
-      - name: Prepare isolated factory gate
-        if: github.head_ref == 'factory/issue-66' || github.head_ref == 'factory/issue-71' || github.head_ref == 'factory/issue-75'
-        run: bash factory/run-code-gate.sh prepare
-
-      - name: Run isolated factory gate
-        if: github.head_ref == 'factory/issue-66' || github.head_ref == 'factory/issue-71' || github.head_ref == 'factory/issue-75'
-        env:
-          FACTORY_GATE_FIXTURE: ${{ github.head_ref == 'factory/issue-66' && 'issue-66' || github.head_ref == 'factory/issue-71' && 'issue-71' || 'issue-75' }}
-        run: bash factory/run-code-gate.sh run
