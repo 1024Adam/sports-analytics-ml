@@ -228,22 +228,29 @@ def test_failed_send_has_no_marker(tmp_path: Path) -> None:
     assert not list((tmp_path / "email_sent").glob("*.json"))
 
 
-def test_empty_slate_and_no_email_on_empty(tmp_path: Path) -> None:
+@pytest.mark.parametrize("force", [False, True])
+def test_empty_slate_skips_email_by_default(tmp_path: Path, force: bool) -> None:
     empty = WatchlistTodayResult(day=date(2026, 3, 14), window_utc=(datetime.now(), datetime.now()))
     assert not send_email_report(
         _settings(),
         empty,
         tmp_path,
         tz=None,
-        email_on_empty=False,
+        force=force,
         smtp_factory=lambda **kwargs: pytest.fail("SMTP must not be called"),
     )
+    assert not list((tmp_path / "email_sent").glob("*.json"))
+
+
+def test_empty_slate_email_can_be_enabled_explicitly(tmp_path: Path) -> None:
+    empty = WatchlistTodayResult(day=date(2026, 3, 14), window_utc=(datetime.now(), datetime.now()))
     fake = FakeSMTP()
     assert send_email_report(
         _settings(),
         empty,
         tmp_path,
         tz=None,
+        email_on_empty=True,
         smtp_factory=lambda **kwargs: fake,
     )
     message = fake.sent

@@ -180,7 +180,7 @@ def predict_command(
     max_concurrent_matchups: MatchupWorkersOption = None,
     max_concurrent_sports: SportWorkersOption = None,
     email: EmailOption = False,
-    email_on_empty: EmailOnEmptyOption = True,
+    email_on_empty: EmailOnEmptyOption = None,
     force_email: ForceEmailOption = False,
     timezone: TimezoneOption = None,
 ) -> None:
@@ -210,8 +210,8 @@ def predict_command(
         raise typer.BadParameter("--today is only valid with --watched (or `predict watched`).")
     if email and not today:
         raise typer.BadParameter("--email requires --watched --today.")
-    if (force_email or not email_on_empty) and not email:
-        raise typer.BadParameter("--force-email and --no-email-on-empty require --email.")
+    if (force_email or email_on_empty is not None) and not email:
+        raise typer.BadParameter("--force-email and --email-on-empty options require --email.")
 
     email_settings = None
     if email:
@@ -232,7 +232,7 @@ def predict_command(
             debug=debug,
             concurrency=concurrency,
             email=email,
-            email_on_empty=email_on_empty,
+            email_on_empty=bool(email_on_empty),
             force_email=force_email,
             timezone=timezone if timezone is not None else None,
             email_settings=email_settings,

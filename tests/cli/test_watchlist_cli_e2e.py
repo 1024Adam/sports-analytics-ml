@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import smtplib
 import time
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -564,6 +565,26 @@ def test_today_with_no_watched_games_is_a_clear_success(
     out = _invoke("predict", "watched", "--today", "--offline")
     assert "No watched-team games scheduled today" in out and "SKIPPED" not in out
     assert "offline mode" in out
+
+
+def test_today_with_no_games_does_not_send_email(
+    world: Path, watchlist_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _watch(("hockey", "COL"))
+    _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
+    for key, value in {
+        "SPORTS_ML_SMTP_HOST": "smtp.example.com",
+        "SPORTS_ML_SMTP_PORT": "587",
+        "SPORTS_ML_SMTP_USER": "sender@example.com",
+        "SPORTS_ML_SMTP_PASSWORD": "test-only-password",
+        "SPORTS_ML_EMAIL_FROM": "sender@example.com",
+        "SPORTS_ML_EMAIL_TO": "recipient@example.com",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(smtplib, "SMTP", lambda *a, **k: pytest.fail("SMTP must not be used"))
+    out = _invoke("predict", "watched", "--today", "--offline", "--email", "--force-email")
+    assert "No watched-team games scheduled today" in out
+    assert not list((world / "data" / "predictions" / "email_sent").glob("*.json"))
 
 
 def test_today_warns_visibly_when_live_sync_fails_even_with_no_games(

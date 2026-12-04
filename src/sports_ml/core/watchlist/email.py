@@ -407,7 +407,7 @@ def send_email_report(
     predictions_dir: Path,
     *,
     tz: tzinfo | None,
-    email_on_empty: bool = True,
+    email_on_empty: bool = False,
     force: bool = False,
     smtp_factory: SMTPFactory | None = None,
     now: datetime | None = None,

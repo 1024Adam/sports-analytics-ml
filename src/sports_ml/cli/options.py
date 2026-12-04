@@ -134,10 +134,10 @@ EmailOption = Annotated[
     ),
 ]
 EmailOnEmptyOption = Annotated[
-    bool,
+    bool | None,
     typer.Option(
         "--email-on-empty/--no-email-on-empty",
-        help="Send a no-games email on an empty --today slate (default: enabled).",
+        help="Send a no-games email on an empty --today slate (default: disabled).",
     ),
 ]
 ForceEmailOption = Annotated[

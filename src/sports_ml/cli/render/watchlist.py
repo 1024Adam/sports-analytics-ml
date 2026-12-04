@@ -337,7 +337,7 @@ def run_watchlist_today_command(
     verbose: bool = False,
     budget: ExecutionBudget | None = None,
     email: bool = False,
-    email_on_empty: bool = True,
+    email_on_empty: bool = False,
     force_email: bool = False,
     timezone: str | None = None,
     email_settings: EmailSettings | None = None,
