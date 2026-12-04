@@ -62,6 +62,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
             "--today",
             "--verbose",
             "--watched",
+            "--watchlist",
             "--week",
             "-d",
             "-n",

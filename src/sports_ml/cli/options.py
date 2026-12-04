@@ -15,7 +15,7 @@ from sports_ml.core.data.concurrency import MAX_MATCHUP_WORKERS, MAX_SPORT_WORKE
 
 TargetArgument = Annotated[
     str | None,
-    typer.Argument(help="Optional: 'watched' (alias of --watched)."),
+    typer.Argument(help="Optional: 'watchlist' (alias of --watchlist)."),
 ]
 SportOption = Annotated[
     str | None,
@@ -90,7 +90,7 @@ SportWorkersOption = Annotated[
     typer.Option(
         "--max-concurrent-sports",
         help=(
-            f"With --watched: sync and predict up to this many sports at once "
+            f"With --watchlist: sync and predict up to this many sports at once "
             f"(1-{MAX_SPORT_WORKERS}; default {MAX_SPORT_WORKERS}, "
             "capped at the CPU count). "
             "1 forces sequential; results and ledger rows are identical either way."
@@ -112,8 +112,9 @@ WeekOption = Annotated[
 WatchedOption = Annotated[
     bool,
     typer.Option(
+        "--watchlist",
         "--watched",
-        help="Predict the next game(s) of every watched team across sports "
+        help="Predict the next game(s) of every team on your watchlist across sports "
         "(see `sports-ml watchlist`). Exclusive with --sport/--team/--matchup/--date.",
     ),
 ]
@@ -121,7 +122,7 @@ TodayOption = Annotated[
     bool,
     typer.Option(
         "--today",
-        help="With --watched: show ALL of today's (local calendar day) watched games, "
+        help="With --watchlist: show ALL of today's (local calendar day) watchlist games, "
         "including started/finished ones (status plus the latest verified saved pregame "
         "prediction; never a new prediction for a started game). Incompatible with --games.",
     ),
@@ -130,7 +131,7 @@ EmailOption = Annotated[
     bool,
     typer.Option(
         "--email",
-        help="Email the watched-games --today report over SMTP.",
+        help="Email the watchlist games --today report over SMTP.",
     ),
 ]
 EmailOnEmptyOption = Annotated[

@@ -1,4 +1,4 @@
-"""Sport-agnostic watched-slate email composition, SMTP delivery, and sent markers."""
+"""Sport-agnostic watchlist-slate email composition, SMTP delivery, and sent markers."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from sports_ml.core.watchlist.watchlist_today import EventStatus, WatchlistToday
 
 
 class EmailDeliveryError(RuntimeError):
-    """A watched-slate email could not be delivered over SMTP."""
+    """A watchlist-slate email could not be delivered over SMTP."""
 
 
 @dataclass(frozen=True)
@@ -117,7 +117,7 @@ def _predicted_label(
 
 
 def email_rows(result: WatchlistTodayResult, tz: tzinfo | None) -> list[EmailRow]:
-    """Build the email table from the same watched result as the console renderer."""
+    """Build the email table from the same watchlist result as the console renderer."""
     rows: list[EmailRow] = []
     for game in result.games:
         event = game.event
@@ -269,7 +269,7 @@ def _html_report(
     else:
         content = (
             '<p style="margin:0;padding:24px;background-color:#f8fafc;'
-            'color:#475569;line-height:1.6;">No watched games today '
+            'color:#475569;line-height:1.6;">No watchlist games today '
             f"({local_day.isoformat()}, local time).</p>"
         )
     if warnings:
@@ -282,11 +282,11 @@ def _html_report(
             + "</ul></div>"
         )
     day_label = local_day.strftime("%A, %B %d, %Y")
-    count_label = f"{len(rows)} watched {'game' if len(rows) == 1 else 'games'}"
+    count_label = f"{len(rows)} watchlist {'game' if len(rows) == 1 else 'games'}"
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />'
         '<meta name="viewport" content="width=device-width, initial-scale=1" />'
-        "<title>Watched games</title></head>"
+        "<title>Watchlist games</title></head>"
         '<body style="margin:0;padding:16px;background-color:#f1f5f9;'
         'font-family:Arial,Helvetica,sans-serif;color:#0f172a;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
@@ -298,7 +298,7 @@ def _html_report(
         '<tr><td style="padding:24px;background-color:#0f172a;color:#ffffff;">'
         '<p style="margin:0 0 8px;color:#cbd5e1;font-size:12px;letter-spacing:1px;">'
         "SPORTS ANALYTICS ML</p>"
-        '<h1 style="margin:0 0 8px;font-size:26px;">Your watched games</h1>'
+        '<h1 style="margin:0 0 8px;font-size:26px;">Your Watchlist Games</h1>'
         f'<p style="margin:0;color:#cbd5e1;font-size:14px;">{day_label} &middot; {count_label}'
         " &middot; Game times in the sender's local timezone</p></td></tr>"
         '<tr><td style="padding:20px 16px;">' + content + "</td></tr>"
@@ -316,11 +316,11 @@ def compose_email(
     tz: tzinfo | None,
     now: datetime | None = None,
 ) -> EmailMessage:
-    """Compose a multipart/alternative plain-text and HTML watched-slate report."""
+    """Compose a multipart/alternative plain-text and HTML watchlist-slate report."""
     clock = now or datetime.now(tz=UTC)
     local_day = result.day
     rows = email_rows(result, tz)
-    subject = f"Watched games for {local_day.isoformat()} ({len(rows)} games)"
+    subject = f"Watchlist games for {local_day.isoformat()} ({len(rows)} games)"
     message = EmailMessage()
     message["From"] = settings.from_address
     message["To"] = ", ".join(settings.to_addresses)
@@ -340,7 +340,7 @@ def compose_email(
         headers.append("P(Draw)")
     headers.append("P(Home)")
     if not rows:
-        plain = f"No watched games today ({local_day.isoformat()}, local time).\n"
+        plain = f"No watchlist games today ({local_day.isoformat()}, local time).\n"
     else:
         plain_lines = [" | ".join(headers)]
         for row in rows:

@@ -166,5 +166,5 @@ Run `sports-ml predict --sport soccer` for the default table (`Date / Time (loca
 
 Prediction results expose an optional timezone-aware `start_time_utc` from the uniquely matched
 Silver schedule row. Missing or ambiguous kickoffs are not inferred from synthesized features.
-Dates and times are displayed in the command machine's local timezone (also in watched-game email).
+Dates and times are displayed in the command machine's local timezone (also in watchlist-game email).
 

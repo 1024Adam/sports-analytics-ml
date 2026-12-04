@@ -245,7 +245,7 @@ sports-analytics-ml/
 │       │   ├── app.py               # Typer app assembly: command registration only
 │       │   ├── context.py           # Shared Rich console + `UserInputError` -> usage-error mapping
 │       │   ├── options.py           # Reusable Typer option/argument aliases (`predict` flags)
-│       │   ├── commands/            # One thin module per command: ingest, features, train, refresh, backtest, predict, score, check_sources, cache (`compact-cache`), watchlist (`watchlist add|remove|list` + `predict --watched` runner)
+│       │   ├── commands/            # One thin module per command: ingest, features, train, refresh, backtest, predict, score, check_sources, cache (`compact-cache`), watchlist (`watchlist add|remove|list` + `predict --watchlist` runner)
 │       │   └── render/
 │       │       └── watchlist.py     # Watchlist run Rich rendering
 │       ├── orchestration/
@@ -411,7 +411,7 @@ Built with `typer` and `rich`. The CLI is designed around two workflows: a **str
 #### A. Streamlined Daily & Setup Workflow
 You do **not** need to manually run `features build` or `backtest` just to train a model or predict tonight's games:
 * `sports-ml train` automatically builds/updates the Gold feature tables from your Silver data if they are missing or stale before fitting the model.
-* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command. `--max-concurrent-matchups N` (1-4, default 4 capped at the CPU count; `1` forces sequential) predicts matchups concurrently, and with `--watched` `--max-concurrent-sports N` (1-4, default 4 capped at the CPU count) syncs and predicts sports at the same time, both with identical output and ledger rows (football's matchups always run sequentially).
+* `sports-ml predict` **connects live by default** (use `--offline` only if you want to skip network calls): it incrementally syncs completed current-season games through yesterday, pulls tonight's live matchup context via the **2-Tier Live Lineup & Goalie Resolver** (Tier 1: NHL API official pre-game warmup lineup & active roster; Tier 2: daytime morning-skate starting goalies, line combinations, and injury statuses), refreshes pre-game rolling features, and outputs predictions in one command. `--max-concurrent-matchups N` (1-4, default 4 capped at the CPU count; `1` forces sequential) predicts matchups concurrently, and with `--watchlist` `--max-concurrent-sports N` (1-4, default 4 capped at the CPU count) syncs and predicts sports at the same time, both with identical output and ledger rows (football's matchups always run sequentially).
 
 ```bash
 # First-Time Setup (or periodic monthly retrain):
@@ -460,7 +460,7 @@ sports-ml score-predictions --sport football
 # Watchlist (Milestone 30): a thin orchestration layer over each plugin's predict_team_next_games
 sports-ml watchlist add --sport hockey --team COL
 sports-ml watchlist list
-sports-ml predict --watched --games 1 --offline
+sports-ml predict --watchlist --games 1 --offline
 
 # Sync only the current season to date (or a specific date window)
 sports-ml ingest --sport hockey --current-season

@@ -1,4 +1,4 @@
-"""`sports-ml predict` (including the cross-sport `--watched` mode)."""
+"""`sports-ml predict` (including the cross-sport `--watchlist` mode)."""
 
 from __future__ import annotations
 
@@ -56,13 +56,13 @@ def _validate_watched_options(
 ) -> None:
     if today and n_games is not None:
         raise typer.BadParameter(
-            "--games cannot be combined with --today: --today lists every watched game "
+            "--games cannot be combined with --today: --today lists every watchlist game "
             "today (including both games of a doubleheader) and never truncates."
         )
     if conflicts:
         raise typer.BadParameter(
-            f"--watched cannot be combined with {', '.join(conflicts)}; "
-            "it predicts every watched team's next game across all sports."
+            f"--watchlist cannot be combined with {', '.join(conflicts)}; "
+            "it predicts every watchlist team's next game across all sports."
         )
 
 
@@ -203,13 +203,13 @@ def predict_command(
             ),
         )
     if max_concurrent_sports is not None and not (watched or target is not None):
-        raise typer.BadParameter("--max-concurrent-sports only applies to --watched.")
-    if target is not None and target.strip().lower() != "watched":
-        raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watched'?")
+        raise typer.BadParameter("--max-concurrent-sports only applies to --watchlist.")
+    if target is not None and target.strip().lower() not in ("watchlist", "watched"):
+        raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watchlist'?")
     if today and not (watched or target is not None):
-        raise typer.BadParameter("--today is only valid with --watched (or `predict watched`).")
+        raise typer.BadParameter("--today is only valid with --watchlist (or `predict watchlist`).")
     if email and not today:
-        raise typer.BadParameter("--email requires --watched --today.")
+        raise typer.BadParameter("--email requires --watchlist --today.")
     if (force_email or email_on_empty is not None) and not email:
         raise typer.BadParameter("--force-email and --email-on-empty options require --email.")
 

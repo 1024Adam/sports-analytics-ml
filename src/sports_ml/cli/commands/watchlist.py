@@ -1,4 +1,4 @@
-"""`sports-ml watchlist ...` commands and the `predict --watched` runner."""
+"""`sports-ml watchlist ...` commands and the `predict --watchlist` runner."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from sports_ml.core.watchlist.watchlist import (
 
 watchlist_app = typer.Typer(
     name="watchlist",
-    help="Manage your watched teams (used by `sports-ml predict --watched`).",
+    help="Manage your watchlist teams (used by `sports-ml predict --watchlist`).",
     no_args_is_help=True,
 )
 
@@ -50,7 +50,7 @@ def watchlist_add_command(
     ] = None,
     label: Annotated[str | None, typer.Option("--label", help="Optional display label.")] = None,
 ) -> None:
-    """Watch a team (keyed by sport, league and team)."""
+    """Add a team to your watchlist (keyed by sport, league and team)."""
     from sports_ml.cli import context
 
     path, config = _load_watchlist()
@@ -61,7 +61,7 @@ def watchlist_add_command(
             updated.save(path)
     except WatchlistConfigError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    verb = "Watched" if added else "Already watched"
+    verb = "Added to watchlist" if added else "Already on watchlist"
     context.console.print(f"{verb}: {entry.sport} / {entry.league} / {entry.team} ({full_name})")
 
 
@@ -71,7 +71,7 @@ def watchlist_remove_command(
     team: Annotated[str, typer.Option("--team", "-t", help="Team code or name.")],
     league: Annotated[str | None, typer.Option("--league", help="League filter.")] = None,
 ) -> None:
-    """Remove a watched team."""
+    """Remove a team from your watchlist."""
     from sports_ml.cli import context
 
     path, config = _load_watchlist()
@@ -80,7 +80,7 @@ def watchlist_remove_command(
     except WatchlistConfigError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if not removed:
-        context.console.print(f"[yellow]Not watched:[/yellow] {sport} {team}")
+        context.console.print(f"[yellow]Not on watchlist:[/yellow] {sport} {team}")
         raise typer.Exit(code=1)
     updated.save(path)
     for entry in removed:
@@ -89,7 +89,7 @@ def watchlist_remove_command(
 
 @watchlist_app.command("list")
 def watchlist_list_command() -> None:
-    """List watched teams."""
+    """List watchlist teams."""
     from sports_ml.cli import context
     from sports_ml.cli.render.watchlist import EMPTY_HINT
 
@@ -97,7 +97,7 @@ def watchlist_list_command() -> None:
     if not config.teams:
         context.console.print(EMPTY_HINT)
         return
-    table = Table(title=f"Watched Teams ({path})")
+    table = Table(title=f"Watchlist Teams ({path})")
     for col in ("Sport", "League", "Team", "Name", "Label"):
         table.add_column(col)
     for t in config.teams:

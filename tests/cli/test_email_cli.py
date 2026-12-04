@@ -15,12 +15,15 @@ from sports_ml.cli.commands import predict
 from sports_ml.core.watchlist.email import EmailSettings
 
 
+def _plain_error(output: str) -> str:
+    output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    return " ".join(output.replace("│", " ").split())
+
+
 def test_email_requires_watched_today() -> None:
     result = CliRunner().invoke(app, ["predict", "--email"])
     assert result.exit_code != 0
-    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
-    output = output.replace("│", " ")
-    assert "--email requires --watched --today" in " ".join(output.split())
+    assert "--email requires --watchlist --today" in _plain_error(result.output)
 
 
 def test_missing_smtp_settings_fail_before_work(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -30,7 +33,7 @@ def test_missing_smtp_settings_fail_before_work(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delenv("SPORTS_ML_SMTP_PASSWORD", raising=False)
     monkeypatch.delenv("SPORTS_ML_EMAIL_FROM", raising=False)
     monkeypatch.delenv("SPORTS_ML_EMAIL_TO", raising=False)
-    result = CliRunner().invoke(app, ["predict", "--watched", "--today", "--email", "--offline"])
+    result = CliRunner().invoke(app, ["predict", "--watchlist", "--today", "--email", "--offline"])
     assert result.exit_code != 0
     assert "SPORTS_ML_SMTP_HOST" in result.output
 
@@ -64,7 +67,7 @@ def test_cli_automatically_loads_workspace_env_before_email_validation(
         dispatched.append((settings, kwargs["email_on_empty"]))
 
     monkeypatch.setattr(predict, "run_watchlist_predict", capture_dispatch)
-    result = CliRunner().invoke(app, ["predict", "--watched", "--today", "--email", *flags])
+    result = CliRunner().invoke(app, ["predict", "--watchlist", "--today", "--email", *flags])
     assert result.exit_code == 0, result.output
     assert len(dispatched) == 1
     assert dispatched[0][0].host == "smtp.example.com"
@@ -75,9 +78,9 @@ def test_cli_automatically_loads_workspace_env_before_email_validation(
 
 @pytest.mark.parametrize("flag", ["--email-on-empty", "--no-email-on-empty"])
 def test_empty_email_flags_require_email(flag: str) -> None:
-    result = CliRunner().invoke(app, ["predict", "--watched", "--today", flag])
+    result = CliRunner().invoke(app, ["predict", "--watchlist", "--today", flag])
     assert result.exit_code != 0
-    assert "require --email" in " ".join(result.output.split())
+    assert "require --email" in _plain_error(result.output)
 
 
 def test_empty_watchlist_skips_email_by_default(
@@ -96,7 +99,7 @@ def test_empty_watchlist_skips_email_by_default(
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(smtplib, "SMTP", lambda *a, **k: pytest.fail("SMTP must not be used"))
     result = CliRunner().invoke(
-        app, ["predict", "--watched", "--today", "--email", "--force-email"]
+        app, ["predict", "--watchlist", "--today", "--email", "--force-email"]
     )
     assert result.exit_code == 0, result.output
     assert not list((tmp_path / "data" / "predictions" / "email_sent").glob("*.json"))

@@ -273,7 +273,7 @@ Run `sports-ml predict --sport hockey` for the default compact table (`Date / Ti
 
 Prediction results expose an optional timezone-aware `start_time_utc` from the uniquely matched
 Silver schedule row. Missing or ambiguous kickoffs are not inferred from synthesized features.
-Dates and times are displayed in the command machine's local timezone (also in watched-game email).
+Dates and times are displayed in the command machine's local timezone (also in watchlist-game email).
 
 Cross-invocation reuse of the four hockey prediction feature frames is **experimental and off by
 default**. Set `SPORTS_ML_HOCKEY_PREDICTION_CACHE=1` to opt in; `0` or an unset variable disables

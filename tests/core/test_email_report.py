@@ -101,7 +101,7 @@ def test_compose_multipart_matches_console_columns_and_has_headers(machine_timez
         tz=ZoneInfo("America/New_York"),
         now=datetime(2026, 3, 14, 12, 0, tzinfo=UTC),
     )
-    assert message["Subject"] == "Watched games for 2026-03-14 (1 games)"
+    assert message["Subject"] == "Watchlist games for 2026-03-14 (1 games)"
     assert message["From"] == "sender@example.com"
     assert message["To"] == "one@example.com, two@example.com"
     assert message["Date"]
@@ -127,6 +127,9 @@ def test_compose_multipart_matches_console_columns_and_has_headers(machine_timez
     ]
     assert "P(Away)" in html_text
     assert "P(Draw)" not in html_text
+    assert "<title>Watchlist games</title>" in html_text
+    assert "Your Watchlist Games" in html_text
+    assert "1 watchlist game" in html_text
     assert re.search(r"<td\b[^>]*>2026-03-14 11:30 PM EDT</td>", html_text)
     assert "app-secret" not in plain
     assert "app-secret" not in html_text
@@ -257,10 +260,10 @@ def test_empty_slate_email_can_be_enabled_explicitly(tmp_path: Path) -> None:
     assert message is not None
     body = message.get_body(preferencelist=("plain",))
     assert body is not None
-    assert "No watched games today" in body.get_content()
+    assert "No watchlist games today" in body.get_content()
     html_part = message.get_body(preferencelist=("html",))
     assert html_part is not None
-    assert "No watched games today" in html_part.get_content()
+    assert "No watchlist games today" in html_part.get_content()
     assert '<table id="games"' not in html_part.get_content()
 
 

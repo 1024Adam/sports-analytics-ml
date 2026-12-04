@@ -46,7 +46,8 @@ SyncHooks = Mapping[str, Callable[[], None]]
 Renderers = Mapping[str, Callable[[list[Any]], None]]
 
 EMPTY_HINT = (
-    "No watched teams yet. Add one with `sports-ml watchlist add --sport hockey --team COL` "
+    "No teams on your watchlist yet. Add one with "
+    "`sports-ml watchlist add --sport hockey --team COL` "
     "(sports: hockey, soccer, baseball, football)."
 )
 
@@ -182,7 +183,7 @@ def render_watchlist_overview(
     show_warnings: bool = False,
     verbose: bool = False,
 ) -> None:
-    """One chronological table of upcoming watched games (kickoff shown in local time)."""
+    """One chronological table of upcoming watchlist games (kickoff shown in local time)."""
     if show_warnings:
         for warning in result.warnings:
             console.print(f"[yellow]Warning: {warning}[/yellow]")
@@ -192,7 +193,7 @@ def render_watchlist_overview(
             for p in result.predictions
         ]
         render_watchlist_table(
-            console, rows, title="Watched Teams — Upcoming Games (local time)", verbose=verbose
+            console, rows, title="Watchlist Games — Upcoming (local time)", verbose=verbose
         )
     for skip in result.skips:
         detail = f" — {skip.detail}" if skip.detail else ""
@@ -217,7 +218,7 @@ def run_watchlist_command(
     verbose: bool = False,
     budget: ExecutionBudget | None = None,
 ) -> int:
-    """Run `predict --watched`; returns the process exit code (non-zero only if all failed).
+    """Run `predict --watchlist`; returns the process exit code (non-zero only if all failed).
 
     Per-step progress lines are streamed only when `debug` is set.
     """
@@ -280,12 +281,12 @@ def render_today_overview(
     include_players: bool,
     verbose: bool = False,
 ) -> None:
-    """Single chronological table of every watched game today, plus status notes and issues."""
+    """Single chronological table of every watchlist game today, plus status notes and issues."""
     for warning in result.warnings:
         console.print(f"[yellow]Warning: {escape(warning)}[/yellow]")
     day = result.day.strftime("%a %Y-%m-%d")
     if not result.games:
-        console.print(f"No watched-team games scheduled today ({day}, local time).")
+        console.print(f"No watchlist games scheduled today ({day}, local time).")
     else:
         rows: list[_Row] = []
         for g in result.games:
@@ -298,7 +299,7 @@ def render_today_overview(
                 assert row is not None
                 rows.append(row)
         render_watchlist_table(
-            console, rows, title=f"Watched Teams — Today ({day}, local time)", verbose=verbose
+            console, rows, title=f"Watchlist Games — Today ({day}, local time)", verbose=verbose
         )
         _render_today_game_notes(console, result, include_players=include_players)
     for issue in result.issues:
@@ -342,7 +343,7 @@ def run_watchlist_today_command(
     timezone: str | None = None,
     email_settings: EmailSettings | None = None,
 ) -> int:
-    """Run `predict --watched --today`; returns the process exit code."""
+    """Run `predict --watchlist --today`; returns the process exit code."""
     tz = validate_timezone(timezone)
     if not config.teams:
         console.print(EMPTY_HINT)

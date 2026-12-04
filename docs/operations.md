@@ -144,7 +144,7 @@ uv run sports-ml train --sport football --include-stage2 --version v1
 4. **Matchup filter (`--matchup AWAY@HOME`)**: for example `TOR@BOS` or `BOS vs TOR`, when not using `--team`. If omitted, all scheduled games on the date are predicted.
 5. **Stage 2 (`--include-players` / `--no-include-players`)**: omit for Stage 1 only. `--include-players` adds skater (`E[TOI]`, `E[G]`, `E[A]`, `E[PTS]`, `E[SOG]`, `P(1+ PT)`) and goalie (`E[SA]`, `E[SV]`, `E[GA]`, `E[SV%]`) projections.
 6. **Network mode (`--offline`)**: by default `predict` syncs current-season completed games and schedules live first. `--offline` predicts strictly from cached local Silver tables.
-7. **Concurrent matchups (`--max-concurrent-matchups N`, default 4 capped at the CPU count)**: predicts up to `N` (1-4) matchups at once for slates, `--team --games N` and `--watched` (including `--today`); `1` forces sequential. Predictions, output order and ledger rows are identical to a sequential run (ledger writes are replayed in order); with `--today` every game is still re-checked against the live clock right before its own ledger write. Football always runs sequentially. Live lookups still obey a one-request-per-provider limit. Values outside 1-4 are rejected before any work starts.
+7. **Concurrent matchups (`--max-concurrent-matchups N`, default 4 capped at the CPU count)**: predicts up to `N` (1-4) matchups at once for slates, `--team --games N` and `--watchlist` (including `--today`); `1` forces sequential. Predictions, output order and ledger rows are identical to a sequential run (ledger writes are replayed in order); with `--today` every game is still re-checked against the live clock right before its own ledger write. Football always runs sequentially. Live lookups still obey a one-request-per-provider limit. Values outside 1-4 are rejected before any work starts.
 
 ### 3.2 Prerequisite
 
@@ -166,7 +166,7 @@ uv run sports-ml predict --sport soccer --date 2026-10-25
 uv run sports-ml predict --sport hockey --date 2026-10-25 --matchup TOR@BOS --include-players
 uv run sports-ml predict --sport soccer --date 2026-10-25 --matchup MCI@ARS --include-players
 
-# With --watched, up to 4 sports also sync and predict at once by default (--max-concurrent-sports 1 forces sequential)
+# With --watchlist, up to 4 sports also sync and predict at once by default (--max-concurrent-sports 1 forces sequential)
 # Matchups run up to 4 at once by default; force sequential with 1
 uv run sports-ml predict --sport hockey --date 2026-10-25 --include-players --max-concurrent-matchups 1
 
@@ -209,27 +209,29 @@ uv run sports-ml predict --sport football --date 2026-11-08                     
 - Warnings to relay: `CONFIRMED_QB`, `PROBABLE_QB`, `QB_UNCERTAIN`, `BACKUP_QB`, `EARLY_SEASON_SHRINKAGE`, `DEBUT_OR_NEW_QB_PRIOR`, `NEUTRAL_OR_INTERNATIONAL_SITE`, `KEY_OFFENSIVE_PLAYER_OUT`, `STAGE1_ONLY_NO_PLAYER_DATA`.
 - Starters come from the 2-tier resolver (confirmed / depth chart minus inactives, else depth chart + injury report); predictions append to `data/predictions/football_predictions.parquet` (and `football_player_predictions.parquet` with `--include-players`).
 
-### 3.6 Watchlist (`predict --watched`)
+### 3.6 Watchlist (`predict --watchlist`)
 
 Use this for "my teams" across sports instead of naming a sport:
 
 ```bash
 uv run sports-ml watchlist add --sport hockey --team COL        # also: soccer ARS, baseball LAD/OAK (-> ATH), football KC
 uv run sports-ml watchlist list
-uv run sports-ml predict --watched                           # alias: predict watched
-uv run sports-ml predict --watched --games 3 --include-players --offline
-uv run sports-ml predict --watched --debug                   # stream sync/timing progress (-d on any predict)
-uv run sports-ml predict --watched --today                   # every watched-team game on the local calendar day
+uv run sports-ml predict --watchlist                           # alias: predict watchlist
+uv run sports-ml predict --watchlist --games 3 --include-players --offline
+uv run sports-ml predict --watchlist --debug                   # stream sync/timing progress (-d on any predict)
+uv run sports-ml predict --watchlist --today                   # every watchlist-team game on the local calendar day
 ```
 
-To email the same watched-team report after it is printed to the console, copy the example
+Existing scripts may continue to use the aliases `--watched` and `predict watched`.
+
+To email the same watchlist-team report after it is printed to the console, copy the example
 environment file and replace the placeholder values locally:
 
 ```bash
 cp .env.example .env
 # Edit .env with your SMTP account, app password, recipients, and timezone.
 
-uv run sports-ml predict --watched --today --email
+uv run sports-ml predict --watchlist --today --email
 ```
 
 - `.env.example` is a safe template; `.env` is ignored by Git. All CLI commands automatically
@@ -238,7 +240,7 @@ uv run sports-ml predict --watched --today --email
   variables take precedence over file values. Values are parsed as dotenv data, not executed
   as shell commands, and `${...}` interpolation is disabled to preserve literal passwords.
   A missing file is fine; an unreadable file fails with a usage error.
-- `--email` requires `--watched --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
+- `--email` requires `--watchlist --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
 - Set `SPORTS_ML_EMAIL_TO=one@example.com,two@example.com` in `.env` for multiple recipients;
   a single address also works. All recipients receive the same message.
 - The message contains plain-text and HTML versions of the console slate, live/data-source warnings, and status notes for started, final, postponed, cancelled, or skipped games.
@@ -256,11 +258,11 @@ uv run sports-ml predict --watched --today --email
 - Gmail uses a 16-character app password (not the normal account password), and SMTP must use port `587` with STARTTLS or `465` with SSL.
 - Missing or invalid SMTP settings and invalid timezone names are rejected before prediction or network work. Passwords are never printed or included in email content.
 
-- `--today` (only with `--watched`; rejects `--games`) shows all of today's watched-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watched-team games today is a successful empty result.
+- `--today` (only with `--watchlist`; rejects `--games`) shows all of today's watchlist-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watchlist-team games today is a successful empty result.
 - Entries are keyed by `(sport, league, team)` and stored in `config/watchlist.toml` (git-ignored; `SPORTS_ML_WATCHLIST_FILE` overrides the path). An empty list prints a hint and exits 0.
-- `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
+- `--watchlist` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
 - Output: one chronological table across all sports (Date / Time (local), Sport, League, Matchup, Prediction, P(Away), P(Home); a P(Draw) column appears only when a soccer/NPB row has draws; `--verbose` adds expected score). Per-sport extras (`--include-players` Stage 2 tables, `--show-warnings`, football QB cards) print after it. Predictions come from the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
-- Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (train that sport, [section 2](#2-build-features--train-models)), or `SOURCE_UNAVAILABLE` (re-run ingestion, [section 1](#1-ingest-data)). The exit code is non-zero only when every watched team failed.
+- Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (train that sport, [section 2](#2-build-features--train-models)), or `SOURCE_UNAVAILABLE` (re-run ingestion, [section 1](#1-ingest-data)). The exit code is non-zero only when every watchlist team failed.
 
 See the [README](../README.md) for full watchlist and concurrency-control details.
 

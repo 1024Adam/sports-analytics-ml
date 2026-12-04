@@ -1,4 +1,4 @@
-"""`predict --watched --today`: the full local-day slate of watched games, started or not.
+"""`predict --watchlist --today`: the full local-day slate of watchlist games, started or not.
 
 Sport-agnostic orchestration over `WatchlistSportAdapter` hooks. The invariants:
 
