@@ -236,16 +236,14 @@ uv run python benchmarks/baseline.py --code-root <worktree of origin/main> --sce
 
 Compare `median_elapsed_s` and the per-host request counts for a day with no watched games and a day with one.
 
-Measured result (2026-12-04, hockey COL + soccer ARS, no watched game today, lakehouse from `ingest --from-year 2000`, 150 ms replayed latency, 3 runs each, fresh lakehouse copy per run; identical output hash and Silver fingerprint before and after):
+Measured result (2026-12-04, hockey + soccer ARS, lakehouse from `ingest --from-year 2000` and trained with `refresh`, 150 ms replayed latency, 3 runs each, fresh lakehouse copy per run). Output hash, Silver fingerprint and (for the active case) the hockey prediction ledger fingerprint are identical before and after:
 
-| Scenario | Median | Requests |
+| Scenario | `origin/main` | This change |
 | --- | --- | --- |
-| `origin/main`, default workers | 45.9 s | 4 (NHL 1, Understat 3 unreplayable) |
-| `origin/main`, sequential | 48.0 s | 4 |
-| this change, default workers | 2.1 s | 2 (NHL 1, FPL 1) |
-| this change, sequential | 2.4 s | 2 |
+| No watched game today (hockey COL + soccer ARS) | 44.5 s, 5 requests | 2.5 s, 2 requests |
+| Hockey NYI plays later today + idle soccer ARS (full prediction, ledger write) | 61.7 s, 7 requests | 58.9 s, 6 requests |
 
-Active-sport case (`watched_today_upcoming_replay`: hockey NYI plays later the same day, soccer ARS idle; same method): `origin/main` 39.2 s with 6 requests (NHL 2, FPL 1, Understat 3 unreplayable), this change 37.5 s with 4 requests (NHL 3: one schedule read plus the unchanged full sync, FPL 1). The active sport keeps its full sync, so the time is essentially unchanged (hockey dominates; the idle soccer sync it no longer runs was hidden by parallelism) and costs one extra schedule request. No hockey model was trained in the benchmark lakehouse, so both runs end in `NO_TRAINED_ARTIFACTS` and prediction time is not measured. Baseball and football are not covered by the benchmark scenarios; an on-demand run with a real watchlist (hockey COL/TOR, football BUF/DEN, MLB TOR, no games today) took 4.1 s on this change, with every sport reporting `slate confirmed ... skipping full sync`. Target derived from the baseline: an idle or status-only sport costs at most one schedule request and a few seconds (met: 0.6-1.4 s per sport), and an active sport costs its previous full sync plus that one request. Replay latency is simulated, so absolute times will differ on live providers.
+In the active case the hockey sync, feature build and prediction still run unchanged (about 55 s of the total, dominated by hockey); only the idle soccer sync (Understat requests, reconciliation) disappears, and one extra schedule request is made per sport, so the gain is modest because soccer runs concurrently with hockey. (`origin/main` also requested 3 unreplayable Understat URLs.) Baseball and football are not covered by the replay scenarios; an on-demand run with a real watchlist (hockey COL/TOR, football BUF/DEN, MLB TOR, no games today, live providers) took 4.1 s on this change, with every sport reporting `slate confirmed ... skipping full sync`. Target derived from the baseline: an idle or status-only sport costs at most one schedule request and a few seconds (met: 0.6-1.4 s per sport), and an active sport costs its previous full sync plus that one request (met). Replay latency is simulated, so absolute times will differ on live providers.
 
 ---
 
