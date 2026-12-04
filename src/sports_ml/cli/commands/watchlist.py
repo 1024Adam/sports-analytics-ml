@@ -12,6 +12,7 @@ from rich.table import Table
 
 from sports_ml.config import get_settings
 from sports_ml.core.data.concurrency import ConcurrencyLimits, make_budget
+from sports_ml.core.watchlist.email import EmailSettings
 from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
     WatchlistConfigError,
@@ -120,6 +121,11 @@ def run_watchlist_predict(
     debug: bool = False,
     today: bool = False,
     concurrency: ConcurrencyLimits | None = None,
+    email: bool = False,
+    email_on_empty: bool = True,
+    force_email: bool = False,
+    timezone: str | None = None,
+    email_settings: EmailSettings | None = None,
 ) -> None:
     from sports_ml.cli import context
     from sports_ml.cli.render.watchlist import run_watchlist_command, run_watchlist_today_command
@@ -158,6 +164,11 @@ def run_watchlist_predict(
             debug=debug,
             verbose=verbose,
             budget=budget,
+            email=email,
+            email_on_empty=email_on_empty,
+            force_email=force_email,
+            timezone=timezone,
+            email_settings=email_settings,
         )
     else:
         code = run_watchlist_command(

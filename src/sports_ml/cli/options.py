@@ -126,6 +126,34 @@ TodayOption = Annotated[
         "prediction; never a new prediction for a started game). Incompatible with --games.",
     ),
 ]
+EmailOption = Annotated[
+    bool,
+    typer.Option(
+        "--email",
+        help="Email the watched-games --today report over SMTP.",
+    ),
+]
+EmailOnEmptyOption = Annotated[
+    bool,
+    typer.Option(
+        "--email-on-empty/--no-email-on-empty",
+        help="Send a no-games email on an empty --today slate (default: enabled).",
+    ),
+]
+ForceEmailOption = Annotated[
+    bool,
+    typer.Option(
+        "--force-email",
+        help="Send even if the same dated slate was already sent.",
+    ),
+]
+TimezoneOption = Annotated[
+    str | None,
+    typer.Option(
+        "--timezone",
+        help="IANA timezone for --today (for example America/New_York).",
+    ),
+]
 DebugOption = Annotated[
     bool,
     typer.Option(

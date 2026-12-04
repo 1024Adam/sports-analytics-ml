@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import polars as pl
+import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
@@ -21,6 +22,12 @@ from rich.table import Table
 from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import ExecutionBudget
 from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.watchlist.email import (
+    EmailDeliveryError,
+    EmailSettings,
+    send_email_report,
+    validate_timezone,
+)
 from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
     WatchlistRunResult,
@@ -30,6 +37,7 @@ from sports_ml.core.watchlist.watchlist_today import (
     EventStatus,
     WatchedGame,
     WatchlistTodayResult,
+    local_day_bounds,
     run_watchlist_today,
 )
 from sports_ml.sports.watchlist import build_watchlist_adapters
@@ -328,10 +336,36 @@ def run_watchlist_today_command(
     debug: bool = False,
     verbose: bool = False,
     budget: ExecutionBudget | None = None,
+    email: bool = False,
+    email_on_empty: bool = True,
+    force_email: bool = False,
+    timezone: str | None = None,
+    email_settings: EmailSettings | None = None,
 ) -> int:
     """Run `predict --watched --today`; returns the process exit code."""
+    tz = validate_timezone(timezone)
     if not config.teams:
         console.print(EMPTY_HINT)
+        if email and email_settings is not None:
+            now = utc_now()
+            day, start, end = local_day_bounds(now, tz)
+            empty_result = WatchlistTodayResult(
+                day=day,
+                window_utc=(start, end),
+            )
+            try:
+                send_email_report(
+                    email_settings,
+                    empty_result,
+                    settings.paths.predictions_dir,
+                    tz=tz,
+                    email_on_empty=email_on_empty,
+                    force=force_email,
+                    now=now,
+                )
+            except EmailDeliveryError as exc:
+                console.print(f"[red]Email delivery failed: {escape(str(exc))}[/red]")
+                raise typer.Exit(code=1) from exc
         return 0
     adapters = build_watchlist_adapters(
         settings, include_players=include_players, offline=offline, sync=sync
@@ -340,6 +374,7 @@ def run_watchlist_today_command(
         config.teams,
         adapters,
         clock=lambda: utc_now(),
+        tz=tz,
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
         budget=budget,
     )
@@ -348,6 +383,19 @@ def run_watchlist_today_command(
     render_today_overview(console, result, include_players=include_players, verbose=verbose)
     for sport, games in result.generated_by_sport().items():
         renderers[sport]([g.prediction for g in games])
+    if email and email_settings is not None:
+        try:
+            send_email_report(
+                email_settings,
+                result,
+                settings.paths.predictions_dir,
+                tz=tz,
+                email_on_empty=email_on_empty,
+                force=force_email,
+            )
+        except EmailDeliveryError as exc:
+            console.print(f"[red]Email delivery failed: {escape(str(exc))}[/red]")
+            raise typer.Exit(code=1) from exc
     return result.exit_code
 
 

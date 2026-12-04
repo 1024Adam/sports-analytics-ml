@@ -217,6 +217,27 @@ uv run sports-ml predict --watched --debug                   # stream sync/timin
 uv run sports-ml predict --watched --today                   # every watched-team game on the local calendar day
 ```
 
+To email the same watched-team report after it is printed to the console:
+
+```bash
+export SPORTS_ML_SMTP_HOST=smtp.gmail.com
+export SPORTS_ML_SMTP_PORT=587
+export SPORTS_ML_SMTP_USER=you@gmail.com
+export SPORTS_ML_SMTP_PASSWORD='your-gmail-app-password'
+export SPORTS_ML_EMAIL_FROM=you@gmail.com
+export SPORTS_ML_EMAIL_TO='you@gmail.com,other@example.com'
+export SPORTS_ML_TIMEZONE=America/New_York
+
+uv run sports-ml predict --watched --today --email
+```
+
+- `--email` requires `--watched --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
+- The message contains plain-text and HTML versions of the console slate, live/data-source warnings, and status notes for started, final, postponed, cancelled, or skipped games.
+- An empty slate is emailed by default. `--no-email-on-empty` skips it successfully. `--force-email` sends again when the dated recipient/slate fingerprint is already marked sent.
+- Sent markers are stored under `data/predictions/email_sent/`. A failed SMTP send does not create a marker.
+- Gmail uses a 16-character app password (not the normal account password), and SMTP must use port `587` with STARTTLS or `465` with SSL.
+- Missing or invalid SMTP settings and invalid timezone names are rejected before prediction or network work. Passwords are never printed or included in email content.
+
 - `--today` (only with `--watched`; rejects `--games`) shows all of today's watched-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watched-team games today is a successful empty result.
 - Entries are keyed by `(sport, league, team)` and stored in `config/watchlist.toml` (git-ignored; `SPORTS_ML_WATCHLIST_FILE` overrides the path). An empty list prints a hint and exits 0.
 - `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
