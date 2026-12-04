@@ -47,6 +47,7 @@ from replay_hook import summarize
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LAKE_DIRS = ("data/raw", "data/silver", "data/gold", "data/bronze", "artifacts")
 NHL_WATCH = (("hockey", "COL"), ("hockey", "BOS"), ("hockey", "TOR"))
+TODAY_WATCH = (("hockey", "COL"), ("soccer", "ARS"))
 MULTI_WATCH = (
     *NHL_WATCH,
     ("soccer", "ARS"),
@@ -194,6 +195,7 @@ def build_scenarios(silver: Path) -> list[Scenario]:
     day, away, home = _next_hockey_game(silver)
     nhl = ("predict", "--offline", "--sport", "hockey", "--date", day)
     watched = ("predict", "--offline", "--watched")
+    today = ("predict", "--watched", "--today")
     hockey_ingest = ("ingest", "--sport", "hockey", "--current-season")
     soccer_ingest = ("ingest", "--sport", "soccer", "--current-season")
     replayed = [
@@ -214,6 +216,15 @@ def build_scenarios(silver: Path) -> list[Scenario]:
         *_paired("watched_nhl_next", watched, NHL_WATCH),
         *_paired("watched_nhl_next_players", (*watched, "--include-players"), NHL_WATCH),
         *_paired("watched_multi_sport", watched, MULTI_WATCH),
+        # `--today` over replayed NHL and FPL feeds; compare against a pre-change checkout with
+        # `--code-root <worktree of origin/main>` (the replay log gives per-host request counts).
+        Scenario("watched_today_hockey_soccer_replay", today, TODAY_WATCH, replay=True),
+        Scenario(
+            "watched_today_hockey_soccer_replay_seq",
+            (*today, *SEQUENTIAL_WATCHED),
+            TODAY_WATCH,
+            replay=True,
+        ),
         Scenario("ingest_hockey_offline", ("ingest", "--sport", "hockey", "--offline")),
         Scenario("ingest_soccer_offline", ("ingest", "--sport", "soccer", "--offline")),
         *replayed,

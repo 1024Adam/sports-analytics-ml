@@ -218,12 +218,23 @@ uv run sports-ml predict --watched --today                   # every watched-tea
 ```
 
 - `--today` (only with `--watched`; rejects `--games`) shows all of today's watched-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watched-team games today is a successful empty result.
+- `--today` skips a sport's full live sync when a cheap uncached live schedule read and the cached Silver schedule both show no still-open watched game in the local-day window (empty or status-only slate); any doubt (failed/unsupported read, e.g. a watched NPB club, an upcoming/unknown/kickoff-less game, a game the cache has not seen or lists differently) runs the full sync as before. `--debug` prints the per-sport decision and timing. Request counts and timings for the no-game and one-upcoming-game cases can be replayed with the `watched_today_*` scenarios of `benchmarks/baseline.py` (see [Benchmark](#benchmark-watched-today)).
 - Entries are keyed by `(sport, league, team)` and stored in `config/watchlist.toml` (git-ignored; `SPORTS_ML_WATCHLIST_FILE` overrides the path). An empty list prints a hint and exits 0.
 - `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
 - Output: one chronological table across all sports (Date (local), Sport, League, Matchup, Prediction, P(Away), P(Home); a P(Draw) column appears only when a soccer/NPB row has draws; `--verbose` adds expected score). Per-sport extras (`--include-players` Stage 2 tables, `--show-warnings`, football QB cards) print after it. Predictions come from the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
 - Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (train that sport, [section 2](#2-build-features--train-models)), or `SOURCE_UNAVAILABLE` (re-run ingestion, [section 1](#1-ingest-data)). The exit code is non-zero only when every watched team failed.
 
 See the [README](../README.md) for full watchlist and concurrency-control details.
+
+<a id="benchmark-watched-today"></a>
+**Benchmark (`--today` sync avoidance).** Per sport, the old path always ran the full current-season sync (hockey: schedule week + 15 days of schedules + reconciliation; soccer: FPL/Football-Data/Understat feeds + reconciliation; baseball: MLB season + NPB calendar + reconciliation; football: nflverse assets, odds, weather, forecasts). The new path costs one uncached schedule request per sport (hockey 1 request, soccer 2 FPL requests with the 1-hour bootstrap cache, baseball 1 MLB request, football 1 `games.csv` download) and then either skips the sync (empty/status-only slate: no predictor load, no Silver/Gold writes, so ~1 request instead of a full sync) or runs the unchanged full sync (one-upcoming-game sport: the same work plus the one schedule request). The offline regression tests (`tests/core/watchlist/test_watchlist_discovery.py`) assert exactly that: an inactive sport records 0 sync calls and 0 predictor loads, an active sport records 1 sync, and outputs/ledger writes match the no-discovery baseline. Wall-clock numbers depend on cache state, data size, providers and parallelism, so measure them on your lakehouse with the isolated-copy harness (each run starts from a fresh copy, with provider replay):
+
+```bash
+uv run python benchmarks/baseline.py --scenarios watched_today_hockey_soccer_replay watched_today_hockey_soccer_replay_seq --runs 5 --output /tmp/after.json
+uv run python benchmarks/baseline.py --code-root <worktree of origin/main> --scenarios watched_today_hockey_soccer_replay_seq --runs 5 --output /tmp/before.json
+```
+
+Compare `median_elapsed_s` and the per-host request counts for a day with no watched games and a day with one. No live timings were recorded for this change (the development environment had no lakehouse or provider access), so no numeric speed-up is claimed here.
 
 ---
 

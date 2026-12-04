@@ -361,6 +361,10 @@ class NHLWebAPIClient:
             write_cached_json(cache_path, payload)
         return payload
 
+    def fetch_schedule_live(self, date_str: str) -> dict[str, Any]:
+        """Fetch the 7-day schedule week from `YYYY-MM-DD`, bypassing the schedule cache."""
+        return self._get_json(f"/schedule/{date_str}")
+
     def fetch_club_schedule_season(
         self,
         team_tricode: str,

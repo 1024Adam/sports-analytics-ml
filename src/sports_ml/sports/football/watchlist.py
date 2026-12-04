@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from typing import Any
 
 import polars as pl
@@ -17,8 +18,38 @@ from sports_ml.core.watchlist.watchlist import (
     WatchlistConfigError,
     WatchlistSportAdapter,
 )
-from sports_ml.core.watchlist.watchlist_silver import build_silver_adapter, predict_next_games
+from sports_ml.core.watchlist.watchlist_silver import (
+    build_silver_adapter,
+    events_from_frame,
+    predict_next_games,
+)
 from sports_ml.sports.football.constants import get_football_team_metadata, normalize_football_team
+
+
+def _live_slate(settings: Settings, start: datetime, end: datetime) -> list[ScheduledEvent]:
+    """The nflverse schedule refetched now (the asset a full sync refreshes), windowed by day.
+
+    A refresh that fell back to a stale cache is not a live read, so it raises.
+    """
+    from sports_ml.sports.football.ingestion.nflverse_client import NflverseClient
+    from sports_ml.sports.football.ingestion.reconciler import build_games_frame
+
+    client = NflverseClient(settings.paths.raw_dir / "football" / "nflverse")
+    schedule = client.fetch_schedule(ttl_seconds=0.0)
+    if client.stale_assets:
+        raise RuntimeError("the nflverse schedule could not be refreshed (stale cache)")
+    gameday = pl.col("gameday").cast(pl.Utf8).str.slice(0, 10)
+    schedule = schedule.filter(
+        (gameday >= (start - timedelta(days=2)).date().isoformat())
+        & (gameday <= (end + timedelta(days=1)).date().isoformat())
+    )
+    return events_from_frame(
+        build_games_frame(schedule),
+        sport="football",
+        league="NFL",
+        id_col="game_id",
+        date_col="game_date",
+    )
 
 
 def build_watchlist_adapter(
@@ -68,6 +99,11 @@ def build_watchlist_adapter(
         )
         return rows if not rows.is_empty() else None
 
+    def discover(
+        teams: Sequence[WatchedTeam], start: datetime, end: datetime
+    ) -> Sequence[ScheduledEvent] | None:
+        return _live_slate(settings, start, end)
+
     return build_silver_adapter(
         settings,
         sport="football",
@@ -88,6 +124,7 @@ def build_watchlist_adapter(
         # The football predictor lazily builds and mutates shared Silver/Gold/starter state and
         # its Stage 2 build is Python-bound, so concurrent calls are neither safe nor faster.
         parallel_safe=False,
+        discover_slate=None if offline else discover,
     )
 
 

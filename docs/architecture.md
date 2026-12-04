@@ -287,6 +287,8 @@ sports-analytics-ml/
 │       │       ├── watchlist.py     # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
 │       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator, upcoming-game preflight)
 │       │       ├── watchlist_saved.py  # Latest verifiable pregame ledger row for started/finished games
+│       │       ├── watchlist_status.py # `EventStatus` + `classify_event` (kickoff/state classification)
+│       │       ├── watchlist_discovery.py # `--today`: skip a sport's full sync when live + cached schedules agree the slate is settled
 │       │       └── watchlist_today.py  # `--today` slate classification, concurrent per-sport/per-game runs over the same adapters
 │       └── sports/
 │           ├── plugin.py            # `SportPlugin` protocol + `IngestRequest` / `PredictRequest`
@@ -479,7 +481,7 @@ The watchlist is one feature split across three layers, each with a single respo
 
 | Layer | Location | Owns |
 | :--- | :--- | :--- |
-| Agnostic engine | `core/watchlist/watchlist.py`, `core/watchlist/watchlist_today.py`, `core/watchlist/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
+| Agnostic engine | `core/watchlist/watchlist.py`, `core/watchlist/watchlist_today.py`, `core/watchlist/watchlist_discovery.py`, `core/watchlist/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration (including the sync-skip decision from each adapter's optional `discover_slate` live schedule read), Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
 | Sport hooks | `sports/<sport>/watchlist.py` | The sport's `TeamResolver` and `build_watchlist_adapter(...)` over its predictor (`predict_team_next_games`, `predict_matchup`). Exposed to the CLI only through `SportPlugin.team_resolver` / `SportPlugin.build_watchlist_adapter`. |
 | Composition and UI | `sports/watchlist.py`, `cli/commands/watchlist.py`, `cli/render/watchlist.py` | `sports/watchlist.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
 
