@@ -1,4 +1,4 @@
-"""`sports-ml predict` (including the cross-sport `--watched` mode)."""
+"""`sports-ml predict` (including the cross-sport `--watchlist` mode)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,9 @@ from sports_ml.cli.commands.watchlist import run_watchlist_predict
 from sports_ml.cli.options import (
     DateOption,
     DebugOption,
+    EmailOnEmptyOption,
+    EmailOption,
+    ForceEmailOption,
     GameSeqOption,
     GamesOption,
     IncludePlayersOption,
@@ -22,6 +25,7 @@ from sports_ml.cli.options import (
     SportWorkersOption,
     TargetArgument,
     TeamOption,
+    TimezoneOption,
     TodayOption,
     VerboseOption,
     WatchedOption,
@@ -35,6 +39,11 @@ from sports_ml.core.data.concurrency import (
 )
 from sports_ml.core.errors import UserInputError
 from sports_ml.core.features.seasons import parse_iso_date
+from sports_ml.core.watchlist.email import (
+    EmailSettings,
+    email_settings_from_env,
+    validate_timezone,
+)
 from sports_ml.sports.plugin import PredictRequest
 from sports_ml.sports.registry import get_plugin
 
@@ -47,13 +56,13 @@ def _validate_watched_options(
 ) -> None:
     if today and n_games is not None:
         raise typer.BadParameter(
-            "--games cannot be combined with --today: --today lists every watched game "
+            "--games cannot be combined with --today: --today lists every watchlist game "
             "today (including both games of a doubleheader) and never truncates."
         )
     if conflicts:
         raise typer.BadParameter(
-            f"--watched cannot be combined with {', '.join(conflicts)}; "
-            "it predicts every watched team's next game across all sports."
+            f"--watchlist cannot be combined with {', '.join(conflicts)}; "
+            "it predicts every watchlist team's next game across all sports."
         )
 
 
@@ -87,6 +96,11 @@ def _predict_watched(
     show_warnings: bool,
     debug: bool,
     concurrency: ConcurrencyLimits,
+    email: bool,
+    email_on_empty: bool,
+    force_email: bool,
+    timezone: str | None,
+    email_settings: EmailSettings | None = None,
 ) -> None:
     _validate_watched_options(today=today, n_games=n_games, conflicts=conflicts)
     run_watchlist_predict(
@@ -98,6 +112,11 @@ def _predict_watched(
         debug=debug,
         today=today,
         concurrency=concurrency,
+        email=email,
+        email_on_empty=email_on_empty,
+        force_email=force_email,
+        timezone=timezone,
+        email_settings=email_settings,
     )
 
 
@@ -160,6 +179,10 @@ def predict_command(
     debug: DebugOption = False,
     max_concurrent_matchups: MatchupWorkersOption = None,
     max_concurrent_sports: SportWorkersOption = None,
+    email: EmailOption = False,
+    email_on_empty: EmailOnEmptyOption = None,
+    force_email: ForceEmailOption = False,
+    timezone: TimezoneOption = None,
 ) -> None:
     """Generate Stage 1 game win probabilities and optional Stage 2 player projections."""
     with context.usage_errors(ValueError):  # validated before any sync or model work
@@ -180,11 +203,21 @@ def predict_command(
             ),
         )
     if max_concurrent_sports is not None and not (watched or target is not None):
-        raise typer.BadParameter("--max-concurrent-sports only applies to --watched.")
-    if target is not None and target.strip().lower() != "watched":
-        raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watched'?")
+        raise typer.BadParameter("--max-concurrent-sports only applies to --watchlist.")
+    if target is not None and target.strip().lower() not in ("watchlist", "watched"):
+        raise typer.BadParameter(f"Unknown predict target '{target}'. Did you mean 'watchlist'?")
     if today and not (watched or target is not None):
-        raise typer.BadParameter("--today is only valid with --watched (or `predict watched`).")
+        raise typer.BadParameter("--today is only valid with --watchlist (or `predict watchlist`).")
+    if email and not today:
+        raise typer.BadParameter("--email requires --watchlist --today.")
+    if (force_email or email_on_empty is not None) and not email:
+        raise typer.BadParameter("--force-email and --email-on-empty options require --email.")
+
+    email_settings = None
+    if email:
+        with context.usage_errors(UserInputError):
+            email_settings = email_settings_from_env()
+            validate_timezone(timezone)
     if watched or target is not None:
         _predict_watched(
             conflicts=_watched_conflicts(
@@ -198,6 +231,11 @@ def predict_command(
             show_warnings=show_warnings,
             debug=debug,
             concurrency=concurrency,
+            email=email,
+            email_on_empty=bool(email_on_empty),
+            force_email=force_email,
+            timezone=timezone if timezone is not None else None,
+            email_settings=email_settings,
         )
         return
 

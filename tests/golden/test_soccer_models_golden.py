@@ -254,7 +254,7 @@ def trained_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 
 def _prediction_state(pred: Any) -> Any:
-    state = pred.model_dump()
+    state = pred.model_dump(exclude={"start_time_utc"})
     return state
 
 

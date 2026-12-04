@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from sports_ml import config
-from sports_ml.config import RANDOM_SEED, DataLakePaths, Settings, get_settings
+from sports_ml.config import RANDOM_SEED, DataLakePaths, Settings, get_settings, load_workspace_env
+from sports_ml.core.errors import UserInputError
 
 
 def test_random_seed_is_fixed_and_shared_by_settings() -> None:
@@ -59,3 +61,41 @@ def test_settings_are_immutable_with_documented_defaults() -> None:
     assert settings.prior_season_weight + settings.league_mean_weight == pytest.approx(1.0)
     assert settings.elo_base_rating == 1500.0
     assert 0.0 <= settings.stage2_reconciliation_gamma <= 1.0
+
+
+def test_workspace_env_loads_quoted_values_without_overriding_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SPORTS_ML_EMAIL_TO", raising=False)
+    monkeypatch.delenv("SPORTS_ML_SMTP_PASSWORD", raising=False)
+    monkeypatch.setenv("SPORTS_ML_TIMEZONE", "UTC")
+    (tmp_path / ".env").write_text(
+        'SPORTS_ML_EMAIL_TO="one@example.com,two@example.com"\n'
+        "SPORTS_ML_SMTP_PASSWORD='literal-${VALUE} # password'\n"
+        "SPORTS_ML_TIMEZONE=America/New_York\n",
+        encoding="utf-8",
+    )
+    load_workspace_env()
+    assert os.environ["SPORTS_ML_EMAIL_TO"] == "one@example.com,two@example.com"
+    assert os.environ["SPORTS_ML_SMTP_PASSWORD"] == "literal-${VALUE} # password"
+    assert os.environ["SPORTS_ML_TIMEZONE"] == "UTC"
+
+
+def test_workspace_env_is_optional_and_does_not_search_parent_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SPORTS_ML_EMAIL_TO", raising=False)
+    (tmp_path / ".env").write_text("SPORTS_ML_EMAIL_TO=parent@example.com\n", encoding="utf-8")
+    child = tmp_path / "child"
+    child.mkdir()
+    monkeypatch.chdir(child)
+    load_workspace_env()
+    assert "SPORTS_ML_EMAIL_TO" not in os.environ
+
+
+def test_unreadable_workspace_env_reports_a_usage_error(tmp_path: Path) -> None:
+    env_path = tmp_path / ".env"
+    env_path.mkdir()
+    with pytest.raises(UserInputError, match="Cannot read workspace .env"):
+        load_workspace_env(env_path)

@@ -6,9 +6,26 @@ import os
 from pathlib import Path
 from typing import Final
 
+from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field
 
+from sports_ml.core.errors import UserInputError
+
 RANDOM_SEED: Final[int] = 42
+
+
+def load_workspace_env(path: Path | None = None) -> None:
+    """Load the current directory's `.env`, preserving exported environment variables."""
+    env_path = path if path is not None else Path.cwd() / ".env"
+    try:
+        with env_path.open(encoding="utf-8") as stream:
+            load_dotenv(stream=stream, override=False, interpolate=False)
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeError) as exc:
+        raise UserInputError(
+            "Cannot read workspace .env; check its permissions and encoding."
+        ) from exc
 
 
 def _default_repo_root() -> Path:

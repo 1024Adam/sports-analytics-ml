@@ -5,7 +5,7 @@ from __future__ import annotations
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.formatting import format_game_start, format_outcome_probabilities
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, MulticlassBenchmarkReport
 from sports_ml.core.reporting import render_market_disagreement_table
 from sports_ml.sports.baseball.models import BaseballMatchupPrediction
@@ -23,7 +23,7 @@ def render_baseball_predictions(
     game_table = Table(
         title="Stage 1 — Calibrated Baseball Game Probabilities (MLB 2-Way & NPB 3-Way 12-Inning)"
     )
-    game_table.add_column("Date", style="white", no_wrap=True)
+    game_table.add_column("Date / Time (local)", style="white", no_wrap=True)
     game_table.add_column("Matchup", style="cyan", no_wrap=True)
     game_table.add_column("Prediction", justify="center")
     game_table.add_column("P(Away)", justify="right")
@@ -65,7 +65,7 @@ def _game_row(pred: BaseballMatchupPrediction, *, has_draws: bool, verbose: bool
         key=lambda outcome: outcome[0],
     )[1]
     row = [
-        pred.game_date.isoformat(),
+        " ".join(format_game_start(pred.start_time_utc, pred.game_date)),
         f"{pred.away_team} @ {pred.home_team}{seq_tag}",
         predicted_outcome,
         away_probability,

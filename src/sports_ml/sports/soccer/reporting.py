@@ -8,7 +8,7 @@ import polars as pl
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.formatting import format_game_start, format_outcome_probabilities
 from sports_ml.core.modeling.evaluation import (
     MulticlassBenchmarkReport,
     MulticlassEvaluationMetrics,
@@ -44,7 +44,7 @@ def render_soccer_predictions(
 
 def _build_match_table(predictions: Sequence[SoccerMatchupPrediction], *, verbose: bool) -> Table:
     match_table = Table(title="Stage 1 — Calibrated EPL 3-Way (1X2) Match Probabilities")
-    match_table.add_column("Date", style="white", no_wrap=True)
+    match_table.add_column("Date / Time (local)", style="white", no_wrap=True)
     match_table.add_column("Matchup", style="cyan", no_wrap=True)
     match_table.add_column("Prediction", justify="center")
     match_table.add_column("P(Away)", justify="right")
@@ -67,7 +67,7 @@ def _build_match_table(predictions: Sequence[SoccerMatchupPrediction], *, verbos
             key=lambda outcome: outcome[0],
         )[1]
         row = [
-            pred.match_date.isoformat(),
+            " ".join(format_game_start(pred.start_time_utc, pred.match_date)),
             f"{pred.away_team} @ {pred.home_team}",
             predicted_outcome,
             away_probability,

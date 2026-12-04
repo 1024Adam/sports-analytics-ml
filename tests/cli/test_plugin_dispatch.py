@@ -298,7 +298,7 @@ def test_watched_teams_work_for_a_fake_plugin_without_cli_edits(
     assert added.exit_code == 0, added.output
     assert "Tiger Woods" in added.output
 
-    result = runner.invoke(app, ["predict", "--watched", "--offline"])
+    result = runner.invoke(app, ["predict", "--watchlist", "--offline"])
     assert result.exit_code == 0, result.output
     assert "golf" in result.output and "TW" in result.output
     assert ("render", 1) in golf.calls
@@ -360,7 +360,7 @@ def test_invalid_matchup_concurrency_is_rejected_before_any_work(golf: FakePlugi
     for args in (
         ["predict", "--sport", "golf", "--max-concurrent-matchups", "0"],
         ["predict", "--sport", "golf", "--max-concurrent-matchups", "9"],
-        ["predict", "--watched", "--max-concurrent-matchups", "5"],
+        ["predict", "--watchlist", "--max-concurrent-matchups", "5"],
     ):
         result = runner.invoke(app, args)
         assert result.exit_code == 2, (args, result.output)
@@ -418,8 +418,8 @@ def _plain(output: str) -> str:
 def test_concurrent_sports_only_apply_to_watched_predictions(golf: FakePlugin) -> None:
     result = runner.invoke(app, ["predict", "--sport", "golf", "--max-concurrent-sports", "2"])
     assert result.exit_code == 2
-    assert "only applies to --watched" in _plain(result.output)
+    assert "only applies to --watchlist" in _plain(result.output)
 
-    bad = runner.invoke(app, ["predict", "--watched", "--max-concurrent-sports", "5"])
+    bad = runner.invoke(app, ["predict", "--watchlist", "--max-concurrent-sports", "5"])
     assert bad.exit_code == 2
     assert "sport_workers must be between 1 and 4" in _plain(bad.output)

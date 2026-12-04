@@ -239,6 +239,7 @@ class HockeyMatchupPredictor(
         pred_obj = MatchupPrediction(
             game_id=game_id_val,
             game_date=game_date,
+            start_time_utc=self._scheduled_start_time(home_code, away_code, game_date),
             home_team=home_code,
             away_team=away_code,
             home_win_prob=home_prob,

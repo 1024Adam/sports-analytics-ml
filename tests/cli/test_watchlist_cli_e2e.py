@@ -1,4 +1,4 @@
-"""Offline end-to-end tests for `watchlist` and `predict --watched` across all four sports.
+"""Offline end-to-end tests for `watchlist` and `predict --watchlist` across all four sports.
 
 Hockey uses a stubbed predictor (no hockey Silver fixtures exist); baseball, soccer and football
 run the real offline pipeline (ingest -> features -> train) on tiny fixtures.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import smtplib
 import time
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -225,15 +226,15 @@ def _float_values(row: dict[str, Any]) -> dict[str, float]:
 
 
 def test_watchlist_add_list_remove_cli(watchlist_file: Path) -> None:
-    assert "No watched teams yet" in _invoke("watchlist", "list")
-    assert "Watched: hockey / nhl / COL" in _invoke(
+    assert "No teams on your watchlist yet" in _invoke("watchlist", "list")
+    assert "Added to watchlist: hockey / nhl / COL" in _invoke(
         "watchlist", "add", "--sport", "hockey", "--team", "COL"
     )
-    assert "Watched: baseball / mlb / ATH" in _invoke(
+    assert "Added to watchlist: baseball / mlb / ATH" in _invoke(
         "watchlist", "add", "--sport", "baseball", "--team", "OAK"
     )
     out = _invoke("watchlist", "add", "--sport", "baseball", "--team", "ATH")
-    assert "Already watched" in out
+    assert "Already on watchlist" in out
     _invoke("watchlist", "add", "--sport", "baseball", "--team", "HAN")
     listing = _invoke("watchlist", "list")
     assert "Colorado Avalanche" in listing and "npb" in listing and "Athletics" in listing
@@ -244,7 +245,7 @@ def test_watchlist_add_list_remove_cli(watchlist_file: Path) -> None:
     assert "Unknown NHL team" in _invoke(
         "watchlist", "add", "--sport", "hockey", "--team", "ZZZ", ok=False
     )
-    assert "Not watched" in _invoke(
+    assert "Not on watchlist" in _invoke(
         "watchlist", "remove", "--sport", "hockey", "--team", "BOS", ok=False
     )
     assert "Removed: hockey / nhl / COL" in _invoke(
@@ -254,12 +255,12 @@ def test_watchlist_add_list_remove_cli(watchlist_file: Path) -> None:
 
 
 def test_empty_list_prints_hint_and_exits_zero(watchlist_file: Path) -> None:
-    out = _invoke("predict", "--watched", "--offline")
+    out = _invoke("predict", "--watchlist", "--offline")
     assert "sports-ml watchlist add --sport" in out
     assert not watchlist_file.exists()
 
 
-# --------------------------------------------------------------------- predict --watched
+# --------------------------------------------------------------------- predict --watchlist
 
 
 def test_watched_predictions_are_chronological_and_identical_to_single_team_runs(
@@ -267,13 +268,13 @@ def test_watched_predictions_are_chronological_and_identical_to_single_team_runs
 ) -> None:
     _watch(("baseball", "LAD"), ("hockey", "COL"), ("soccer", "ARS"), ("football", "KC"))
     _StubHockeyPredictor.calls.clear()
-    out = _invoke("predict", "--watched", "--offline")
+    out = _invoke("predict", "--watchlist", "--offline")
 
     # one chronological overview: football 2023 < hockey 2024-01 < soccer 2024-10 < baseball 2025
     order = [out.index(f"│ {s} ") for s in ("football", "hockey", "soccer", "baseball")]
     assert order == sorted(order)
     assert [c in out for c in ("NFL", "NHL", "EPL", "MLB")] == [True] * 4
-    assert "Watched Teams — Upcoming Games" in out and "SKIPPED" not in out
+    assert "Watchlist Games — Upcoming" in out and "SKIPPED" not in out
     assert "KC @ BUF" in out
     # one unified table (no per-sport tables); P(Draw) appears because soccer has draws
     assert out.count("┏") == 1 and "Stage 1 — Calibrated" not in out
@@ -287,10 +288,10 @@ def test_watched_predictions_are_chronological_and_identical_to_single_team_runs
     }
     assert _StubHockeyPredictor.calls == [("COL", 1, True)]
 
-    verbose = _invoke("predict", "--watched", "--offline", "--verbose")
+    verbose = _invoke("predict", "--watchlist", "--offline", "--verbose")
     assert "Expected score (A-H)" in verbose and verbose.count("┏") == 1
     assert "2.70 - 3.10" in verbose  # hockey stub (away - home)
-    with_warnings = _invoke("predict", "--watched", "--offline", "--show-warnings")
+    with_warnings = _invoke("predict", "--watchlist", "--offline", "--show-warnings")
     assert "stub hockey warning" in with_warnings
 
     single = {
@@ -325,7 +326,7 @@ def test_partial_failure_skips_without_aborting_and_all_failed_exits_nonzero(
     parked = artifacts.with_name("latest_parked")
     shutil.move(artifacts, parked)
     try:
-        result = runner.invoke(app, ["predict", "--watched", "--offline"])
+        result = runner.invoke(app, ["predict", "--watchlist", "--offline"])
         assert result.exit_code == 0, result.output  # other teams still rendered
         out = result.output
         assert "SKIPPED" in out and "hockey/nhl BOS" in out and "NO_UPCOMING_GAME" in out
@@ -335,7 +336,7 @@ def test_partial_failure_skips_without_aborting_and_all_failed_exits_nonzero(
 
         for sport, team in (("hockey", "COL"), ("soccer", "ARS")):
             _invoke("watchlist", "remove", "--sport", sport, "--team", team)
-        failed = runner.invoke(app, ["predict", "--watched", "--offline"])
+        failed = runner.invoke(app, ["predict", "--watchlist", "--offline"])
         assert failed.exit_code != 0
         assert failed.output.count("SKIPPED") == 2
     finally:
@@ -344,7 +345,7 @@ def test_partial_failure_skips_without_aborting_and_all_failed_exits_nonzero(
 
 def test_source_failures_are_reported_per_team(world: Path, watchlist_file: Path) -> None:
     _watch(("baseball", "LAD"), ("baseball", "OAK"))  # ATH has no games in the fixture schedule
-    out = _invoke("predict", "--watched", "--offline")
+    out = _invoke("predict", "--watchlist", "--offline")
     assert "LAD" in out and "SKIPPED" in out and "baseball/mlb ATH" in out
     assert "NO_UPCOMING_GAME" in out or "SOURCE_UNAVAILABLE" in out
 
@@ -365,12 +366,12 @@ def test_each_sport_syncs_once_regardless_of_team_count(
     monkeypatch.setattr(soccer_service, "run_soccer_ingestion", counter("soccer"))
     monkeypatch.setattr(baseball_service, "run_baseball_ingestion", counter("baseball"))
     _watch(("hockey", "COL"), ("hockey", "BOS"), ("football", "KC"), ("football", "BUF"))
-    out = _invoke("predict", "--watched")
+    out = _invoke("predict", "--watchlist")
     assert calls == {"hockey": 1, "football": 1, "soccer": 0, "baseball": 0}  # once per sport
     assert "COL" in out and "BUF" in out
 
     calls.update(hockey=0, football=0)
-    _invoke("predict", "--watched", "--offline")
+    _invoke("predict", "--watchlist", "--offline")
     assert calls == {
         "hockey": 0,
         "football": 0,
@@ -381,11 +382,13 @@ def test_each_sport_syncs_once_regardless_of_team_count(
 
 def test_games_option_and_alias_and_exclusive_options(world: Path, watchlist_file: Path) -> None:
     _watch(("baseball", "LAD"), ("hockey", "COL"))
-    flag = _invoke("predict", "--watched", "--offline")
+    flag = _invoke("predict", "--watchlist", "--offline")
+    assert flag == _invoke("predict", "watchlist", "--offline")
+    assert flag == _invoke("predict", "--watched", "--offline")
     alias = _invoke("predict", "watched", "--offline")
     assert flag == alias
 
-    two = _invoke("predict", "--watched", "--games", "2", "--offline")
+    two = _invoke("predict", "--watchlist", "--games", "2", "--offline")
     assert two.count("MLB") == 2  # LAD has two scheduled games (days 13 and 14)
     assert flag.count("MLB") == 1
 
@@ -395,13 +398,13 @@ def test_games_option_and_alias_and_exclusive_options(world: Path, watchlist_fil
         ["--matchup", "COL@BOS"],
         ["--date", "2024-01-15"],
     ):
-        bad = runner.invoke(app, ["predict", "--watched", *extra])
+        bad = runner.invoke(app, ["predict", "--watchlist", *extra])
         assert bad.exit_code != 0
         assert "cannot be combined" in _plain(bad.output) and extra[0] in _plain(bad.output)
         alias_bad = runner.invoke(app, ["predict", "watched", *extra])
         assert alias_bad.exit_code != 0 and "cannot be combined" in _plain(alias_bad.output)
     assert runner.invoke(app, ["predict", "wached"]).exit_code != 0
-    # without --watched nothing changes: `--sport` still defaults to hockey
+    # without --watchlist nothing changes: `--sport` still defaults to hockey
     assert "61.2%" in _invoke("predict", "--team", "COL", "--offline")
 
 
@@ -420,8 +423,8 @@ def test_missing_artifacts_skip_before_any_download_and_progress_is_streamed(
     parked = artifacts.with_name("latest_parked")
     shutil.move(artifacts, parked)
     try:
-        quiet = _invoke("predict", "--watched")
-        out = _invoke("predict", "--watched", "--debug")
+        quiet = _invoke("predict", "--watchlist")
+        out = _invoke("predict", "--watchlist", "--debug")
     finally:
         shutil.move(parked, artifacts)
     assert syncs == ["hockey", "hockey"]  # football has no model, so nothing is downloaded for it
@@ -432,7 +435,7 @@ def test_missing_artifacts_skip_before_any_download_and_progress_is_streamed(
     assert out.index("hockey COL: predicted in") < out.index("SKIPPED")  # streamed, not deferred
 
 
-# ------------------------------------------------------------------ predict --watched --today
+# ------------------------------------------------------------------ predict --watchlist --today
 
 LEDGER_FILES = {
     "hockey": "hockey_predictions.parquet",
@@ -523,8 +526,8 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     stamp_before = _ledger_stamp(world, sport)
 
     _freeze(monkeypatch, kickoff - timedelta(hours=2))
-    before = _invoke("predict", "--watched", "--today", "--offline")
-    assert "Watched Teams — Today" in before and "(saved)" not in before
+    before = _invoke("predict", "--watchlist", "--today", "--offline")
+    assert "Watchlist Games — Today" in before and "(saved)" not in before
     assert before.count("┏") == 1  # one unified table
     assert f"{event.away_team} @ {event.home_team}" in before
     # Exactly one write (soccer's ledger de-duplicates per match, so it replaces its row).
@@ -536,7 +539,7 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     # Kickoff has passed: status only; no inference, no new ledger row. The row generated
     # above carries today's wall-clock stamp (after this synthetic kickoff), so it is rejected.
     _freeze(monkeypatch, kickoff + timedelta(hours=1))
-    during = _invoke("predict", "--watched", "--today", "--offline")
+    during = _invoke("predict", "--watchlist", "--today", "--offline")
     assert "STARTED" in during and "(saved)" not in during
     assert "no verified pregame prediction" in during
     assert _ledger_len(world, sport) == ledger_before + written
@@ -545,7 +548,7 @@ def test_today_predicts_unstarted_once_then_shows_status_only_after_kickoff(
     # A genuinely pregame row is reused and labelled as historical; the latest one wins.
     _inject_pregame_row(world, sport, kickoff - timedelta(hours=5))
     _inject_pregame_row(world, sport, kickoff - timedelta(hours=1))
-    reused = _plain(_invoke("predict", "--watched", "--today", "--offline"))
+    reused = _plain(_invoke("predict", "--watchlist", "--today", "--offline"))
     assert "historical" in reused and "(saved)" in reused
     assert "no verified pregame prediction" not in reused
     expected_stamp = (kickoff - timedelta(hours=1)).astimezone().strftime("%Y-%m-%d %H:%M")
@@ -561,7 +564,7 @@ def test_today_both_watched_opponents_make_one_matchup_with_both_labels(
     before = _ledger_len(world, "baseball")
     _freeze(monkeypatch, event.kickoff_utc - timedelta(hours=1))
 
-    out = _invoke("predict", "--watched", "--today", "--offline")
+    out = _invoke("predict", "--watchlist", "--today", "--offline")
 
     assert out.count("SDP @ LAD") == 1  # both sides watched -> a single row
     assert _ledger_len(world, "baseball") == before + 1
@@ -573,8 +576,28 @@ def test_today_with_no_watched_games_is_a_clear_success(
     _watch(("hockey", "COL"))
     _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
     out = _invoke("predict", "watched", "--today", "--offline")
-    assert "No watched-team games scheduled today" in out and "SKIPPED" not in out
+    assert "No watchlist games scheduled today" in out and "SKIPPED" not in out
     assert "offline mode" in out
+
+
+def test_today_with_no_games_does_not_send_email(
+    world: Path, watchlist_file: Path, new_york: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _watch(("hockey", "COL"))
+    _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
+    for key, value in {
+        "SPORTS_ML_SMTP_HOST": "smtp.example.com",
+        "SPORTS_ML_SMTP_PORT": "587",
+        "SPORTS_ML_SMTP_USER": "sender@example.com",
+        "SPORTS_ML_SMTP_PASSWORD": "test-only-password",
+        "SPORTS_ML_EMAIL_FROM": "sender@example.com",
+        "SPORTS_ML_EMAIL_TO": "recipient@example.com",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(smtplib, "SMTP", lambda *a, **k: pytest.fail("SMTP must not be used"))
+    out = _invoke("predict", "watched", "--today", "--offline", "--email", "--force-email")
+    assert "No watchlist games scheduled today" in out
+    assert not list((world / "data" / "predictions" / "email_sent").glob("*.json"))
 
 
 def test_today_warns_visibly_when_live_sync_fails_even_with_no_games(
@@ -586,9 +609,9 @@ def test_today_warns_visibly_when_live_sync_fails_even_with_no_games(
     monkeypatch.setattr(hockey_service, "run_hockey_ingestion", boom)
     _watch(("hockey", "COL"))
     _freeze(monkeypatch, datetime(2030, 6, 1, 16, tzinfo=UTC))
-    out = _invoke("predict", "--watched", "--today")  # no --show-warnings needed
+    out = _invoke("predict", "--watchlist", "--today")  # no --show-warnings needed
     assert "cached schedules may be incomplete" in out
-    assert "No watched-team games scheduled today" in out
+    assert "No watchlist games scheduled today" in out
 
 
 def test_today_missing_model_fails_only_for_games_needing_a_prediction(
@@ -601,9 +624,9 @@ def test_today_missing_model_fails_only_for_games_needing_a_prediction(
     shutil.move(artifacts, parked)
     try:
         _freeze(monkeypatch, event.kickoff_utc - timedelta(hours=1))
-        needs_model = runner.invoke(app, ["predict", "--watched", "--today", "--offline"])
+        needs_model = runner.invoke(app, ["predict", "--watchlist", "--today", "--offline"])
         _freeze(monkeypatch, event.kickoff_utc + timedelta(hours=1))
-        status_only = runner.invoke(app, ["predict", "--watched", "--today", "--offline"])
+        status_only = runner.invoke(app, ["predict", "--watchlist", "--today", "--offline"])
     finally:
         shutil.move(parked, artifacts)
     assert needs_model.exit_code == 1
@@ -617,7 +640,7 @@ def test_today_player_projections_for_started_games_are_reported_unavailable(
     _watch(("hockey", "COL"))
     event = _next_event(world, "hockey", "COL")
     _freeze(monkeypatch, event.kickoff_utc + timedelta(hours=1))
-    out = _plain(_invoke("predict", "--watched", "--today", "--offline", "--include-players"))
+    out = _plain(_invoke("predict", "--watchlist", "--today", "--offline", "--include-players"))
     assert "player projections are unavailable" in out
 
 
@@ -625,13 +648,13 @@ def test_today_option_validation_and_existing_behavior_unchanged(
     world: Path, watchlist_file: Path
 ) -> None:
     only_today = runner.invoke(app, ["predict", "--today"])
-    assert only_today.exit_code != 0 and "only valid with --watched" in _plain(only_today.output)
-    games = runner.invoke(app, ["predict", "--watched", "--today", "--games", "2"])
+    assert only_today.exit_code != 0 and "only valid with --watchlist" in _plain(only_today.output)
+    games = runner.invoke(app, ["predict", "--watchlist", "--today", "--games", "2"])
     assert games.exit_code != 0 and "--games cannot be combined" in _plain(games.output)
     conflict = runner.invoke(app, ["predict", "watched", "--today", "--team", "COL"])
     assert conflict.exit_code != 0 and "cannot be combined" in _plain(conflict.output)
 
     _watch(("baseball", "LAD"), ("hockey", "COL"))
-    normal = _invoke("predict", "--watched", "--offline")
-    assert "Upcoming Games" in normal and "Watched Teams — Today" not in normal
+    normal = _invoke("predict", "--watchlist", "--offline")
+    assert "Watchlist Games — Upcoming" in normal and "Watchlist Games — Today" not in normal
     assert normal == _invoke("predict", "watched", "--offline")

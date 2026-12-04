@@ -37,6 +37,21 @@ def write_parquet_atomic(frame: pl.DataFrame, path: Path, *, compression: str = 
         tmp_path.unlink(missing_ok=True)
 
 
+def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+    """Write text to a sibling temporary file and atomically replace `path`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def write_gold_tables(directory: Path, tables: Mapping[str, pl.DataFrame]) -> None:
     """Atomically write Gold tables under one lock so concurrent builds never interleave."""
     directory.mkdir(parents=True, exist_ok=True)

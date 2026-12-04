@@ -22,7 +22,7 @@ from tests.golden.digest import digest
 
 
 def _dump(pred: MatchupPrediction) -> str:
-    return digest(pred.model_dump())
+    return digest(pred.model_dump(exclude={"start_time_utc"}))
 
 
 def _error(fn: Any, *args: Any, **kwargs: Any) -> tuple[str, str]:

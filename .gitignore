@@ -33,6 +33,7 @@ htmlcov/
 # Environment & IDE files
 .env
 .env.*
+!.env.example
 .DS_Store
 
 # Personal watchlist (see config/watchlist.example.toml)

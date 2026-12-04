@@ -50,6 +50,15 @@ def _run(root: Path, workers: int, include_players: bool) -> tuple[str, pl.DataF
             offline=True,
             persist_ledger=True,
         )
+    schedule = pl.read_parquet(settings.paths.silver_dir / "soccer" / "matches.parquet")
+    for prediction in predictions:
+        matched = schedule.filter(
+            (pl.col("match_date") == prediction.match_date)
+            & (pl.col("home_team") == prediction.home_team)
+            & (pl.col("away_team") == prediction.away_team)
+        )
+        assert matched.height == 1
+        assert prediction.start_time_utc == matched["start_time_utc"][0]
     return (
         digest([p.model_dump() for p in predictions]),
         pl.read_parquet(ledger_path).drop("predicted_at_utc"),

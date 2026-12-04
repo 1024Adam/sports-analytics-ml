@@ -14,13 +14,20 @@ from datetime import UTC, datetime
 from typing import Any
 
 import polars as pl
+import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
 from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import ExecutionBudget
-from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.formatting import format_game_start, format_outcome_probabilities
+from sports_ml.core.watchlist.email import (
+    EmailDeliveryError,
+    EmailSettings,
+    send_email_report,
+    validate_timezone,
+)
 from sports_ml.core.watchlist.watchlist import (
     WatchlistConfig,
     WatchlistRunResult,
@@ -30,6 +37,7 @@ from sports_ml.core.watchlist.watchlist_today import (
     EventStatus,
     WatchedGame,
     WatchlistTodayResult,
+    local_day_bounds,
     run_watchlist_today,
 )
 from sports_ml.sports.watchlist import build_watchlist_adapters
@@ -38,7 +46,8 @@ SyncHooks = Mapping[str, Callable[[], None]]
 Renderers = Mapping[str, Callable[[list[Any]], None]]
 
 EMPTY_HINT = (
-    "No watched teams yet. Add one with `sports-ml watchlist add --sport hockey --team COL` "
+    "No teams on your watchlist yet. Add one with "
+    "`sports-ml watchlist add --sport hockey --team COL` "
     "(sports: hockey, soccer, baseball, football)."
 )
 
@@ -134,7 +143,7 @@ def render_watchlist_table(
     """Single chronological table: date, sport, league, matchup, prediction and probabilities."""
     has_draw = any(r.draw for r in rows)
     table = Table(title=title)
-    table.add_column("Date", style="white", no_wrap=True)
+    table.add_column("Date / Time (local)", style="white", no_wrap=True)
     table.add_column("Sport", no_wrap=True)
     table.add_column("League", no_wrap=True)
     table.add_column("Matchup", style="cyan", no_wrap=True)
@@ -154,7 +163,7 @@ def render_watchlist_table(
             if has_draw and not r.draw:
                 cells[1] = "—"
         values = [
-            r.when.astimezone().strftime("%Y-%m-%d") if r.when else "?",
+            " ".join(format_game_start(r.when)),
             r.sport,
             r.league.upper(),
             r.matchup,
@@ -174,7 +183,7 @@ def render_watchlist_overview(
     show_warnings: bool = False,
     verbose: bool = False,
 ) -> None:
-    """One chronological table of upcoming watched games (kickoff shown in local time)."""
+    """One chronological table of upcoming watchlist games (kickoff shown in local time)."""
     if show_warnings:
         for warning in result.warnings:
             console.print(f"[yellow]Warning: {warning}[/yellow]")
@@ -184,7 +193,7 @@ def render_watchlist_overview(
             for p in result.predictions
         ]
         render_watchlist_table(
-            console, rows, title="Watched Teams — Upcoming Games (local time)", verbose=verbose
+            console, rows, title="Watchlist Games — Upcoming (local time)", verbose=verbose
         )
     for skip in result.skips:
         detail = f" — {skip.detail}" if skip.detail else ""
@@ -209,7 +218,7 @@ def run_watchlist_command(
     verbose: bool = False,
     budget: ExecutionBudget | None = None,
 ) -> int:
-    """Run `predict --watched`; returns the process exit code (non-zero only if all failed).
+    """Run `predict --watchlist`; returns the process exit code (non-zero only if all failed).
 
     Per-step progress lines are streamed only when `debug` is set.
     """
@@ -272,12 +281,12 @@ def render_today_overview(
     include_players: bool,
     verbose: bool = False,
 ) -> None:
-    """Single chronological table of every watched game today, plus status notes and issues."""
+    """Single chronological table of every watchlist game today, plus status notes and issues."""
     for warning in result.warnings:
         console.print(f"[yellow]Warning: {escape(warning)}[/yellow]")
     day = result.day.strftime("%a %Y-%m-%d")
     if not result.games:
-        console.print(f"No watched-team games scheduled today ({day}, local time).")
+        console.print(f"No watchlist games scheduled today ({day}, local time).")
     else:
         rows: list[_Row] = []
         for g in result.games:
@@ -290,7 +299,7 @@ def render_today_overview(
                 assert row is not None
                 rows.append(row)
         render_watchlist_table(
-            console, rows, title=f"Watched Teams — Today ({day}, local time)", verbose=verbose
+            console, rows, title=f"Watchlist Games — Today ({day}, local time)", verbose=verbose
         )
         _render_today_game_notes(console, result, include_players=include_players)
     for issue in result.issues:
@@ -328,10 +337,36 @@ def run_watchlist_today_command(
     debug: bool = False,
     verbose: bool = False,
     budget: ExecutionBudget | None = None,
+    email: bool = False,
+    email_on_empty: bool = False,
+    force_email: bool = False,
+    timezone: str | None = None,
+    email_settings: EmailSettings | None = None,
 ) -> int:
-    """Run `predict --watched --today`; returns the process exit code."""
+    """Run `predict --watchlist --today`; returns the process exit code."""
+    tz = validate_timezone(timezone)
     if not config.teams:
         console.print(EMPTY_HINT)
+        if email and email_settings is not None:
+            now = utc_now()
+            day, start, end = local_day_bounds(now, tz)
+            empty_result = WatchlistTodayResult(
+                day=day,
+                window_utc=(start, end),
+            )
+            try:
+                send_email_report(
+                    email_settings,
+                    empty_result,
+                    settings.paths.predictions_dir,
+                    tz=tz,
+                    email_on_empty=email_on_empty,
+                    force=force_email,
+                    now=now,
+                )
+            except EmailDeliveryError as exc:
+                console.print(f"[red]Email delivery failed: {escape(str(exc))}[/red]")
+                raise typer.Exit(code=1) from exc
         return 0
     adapters = build_watchlist_adapters(
         settings, include_players=include_players, offline=offline, sync=sync
@@ -340,6 +375,7 @@ def run_watchlist_today_command(
         config.teams,
         adapters,
         clock=lambda: utc_now(),
+        tz=tz,
         on_event=(lambda message: console.print(f"[dim]{message}[/dim]")) if debug else None,
         budget=budget,
     )
@@ -348,6 +384,19 @@ def run_watchlist_today_command(
     render_today_overview(console, result, include_players=include_players, verbose=verbose)
     for sport, games in result.generated_by_sport().items():
         renderers[sport]([g.prediction for g in games])
+    if email and email_settings is not None:
+        try:
+            send_email_report(
+                email_settings,
+                result,
+                settings.paths.predictions_dir,
+                tz=tz,
+                email_on_empty=email_on_empty,
+                force=force_email,
+            )
+        except EmailDeliveryError as exc:
+            console.print(f"[red]Email delivery failed: {escape(str(exc))}[/red]")
+            raise typer.Exit(code=1) from exc
     return result.exit_code
 
 

@@ -31,6 +31,17 @@ def _run(
     _ledger(predictor).unlink(missing_ok=True)
     with matchup_concurrency(predictor, ConcurrencyLimits(matchup_workers=workers)):
         predictions = getattr(predictor, call)(offline=True, persist_ledger=True, **kwargs)
+    schedule = pl.read_parquet(predictor.settings.paths.silver_dir / "baseball" / "games.parquet")
+    for prediction in predictions:
+        matched = schedule.filter(
+            (pl.col("game_date") == prediction.game_date)
+            & (pl.col("home_team") == prediction.home_team)
+            & (pl.col("away_team") == prediction.away_team)
+            & (pl.col("league") == prediction.league)
+            & (pl.col("event_seq") == prediction.event_seq)
+        )
+        assert matched.height == 1
+        assert prediction.start_time_utc == matched["start_time_utc"][0]
     ledger = pl.read_parquet(_ledger(predictor)).drop("predicted_at_utc")
     return digest([p.model_dump() for p in predictions]), ledger
 

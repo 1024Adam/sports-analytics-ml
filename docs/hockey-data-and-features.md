@@ -269,7 +269,11 @@ Using MoneyPuck bulk shot archives (`shots_{YYYY}.csv.gz`) and NHL API play-by-p
 
 ## CLI Prediction Output
 
-Run `sports-ml predict --sport hockey` for the default compact table (`Date`, `Matchup`, `Prediction`, `P(Away)`, `P(Home)`). Add `--verbose` to include expected goals (away-home) and goalie status (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
+Run `sports-ml predict --sport hockey` for the default compact table (`Date / Time (local)`, `Matchup`, `Prediction`, `P(Away)`, `P(Home)`). Add `--verbose` to include expected goals (away-home) and goalie status (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
+
+Prediction results expose an optional timezone-aware `start_time_utc` from the uniquely matched
+Silver schedule row. Missing or ambiguous kickoffs are not inferred from synthesized features.
+Dates and times are displayed in the command machine's local timezone (also in watchlist-game email).
 
 Cross-invocation reuse of the four hockey prediction feature frames is **experimental and off by
 default**. Set `SPORTS_ML_HOCKEY_PREDICTION_CACHE=1` to opt in; `0` or an unset variable disables

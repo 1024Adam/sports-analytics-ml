@@ -6,7 +6,7 @@ import polars as pl
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.formatting import format_game_start, format_outcome_probabilities
 from sports_ml.core.market.market import LineBettingReport
 from sports_ml.sports.football.models.market_eval import FootballMarketEvaluation
 from sports_ml.sports.football.models.predictor import (
@@ -75,14 +75,14 @@ def render_football_predictions(
 
     table = Table(title="NFL Matchup Predictions (Stage 1)")
     for col, just in (
-        ("Date", "left"),
+        ("Date / Time (local)", "left"),
         ("Matchup", "left"),
         ("Prediction", "center"),
         ("P(Away)", "right"),
         ("P(Home)", "right"),
     ):
-        style = {"Date": "white", "Matchup": "cyan"}.get(col)
-        table.add_column(col, justify=just, style=style)  # type: ignore[arg-type]
+        style = {"Date / Time (local)": "white", "Matchup": "cyan"}.get(col)
+        table.add_column(col, justify=just, style=style, no_wrap=col == "Date / Time (local)")  # type: ignore[arg-type]
     if verbose:
         for col in ("Week", "Projected Score", "Margin (Home)", "Total"):
             table.add_column(col, justify="right")
@@ -92,7 +92,7 @@ def render_football_predictions(
         )
         predicted_team = p.away_team if p.away_win_prob >= p.home_win_prob else p.home_team
         row = [
-            p.game_date.isoformat(),
+            " ".join(format_game_start(p.start_time_utc, p.game_date)),
             f"{p.away_team} @ {p.home_team}",
             predicted_team,
             away_probability,

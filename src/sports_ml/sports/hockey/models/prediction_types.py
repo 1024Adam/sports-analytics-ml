@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class PlayerMatchupProjections(BaseModel):
@@ -25,6 +25,7 @@ class MatchupPrediction(BaseModel):
 
     game_id: int | None = None
     game_date: date
+    start_time_utc: AwareDatetime | None = None
     home_team: str
     away_team: str
     home_win_prob: float

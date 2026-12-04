@@ -198,7 +198,7 @@ def test_golden_predict_matchup(tmp_path: Path) -> None:
         predictor.predict_matchup("SDP", "LAD", date(2025, 6, 1), include_players=True),
         predictor.predict_matchup("LAD", "SDP", date(2025, 5, 4), league="MLB", offline=True),
     ]
-    dumped = [p.model_dump() for p in preds]
+    dumped = [p.model_dump(exclude={"start_time_utc"}) for p in preds]
     ledger = pl.read_parquet(
         predictor.settings.paths.predictions_dir / "baseball_predictions.parquet"
     )

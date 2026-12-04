@@ -246,6 +246,16 @@ def test_end_to_end_cli_and_predictor_pipeline(
         settings=settings,
     )
     s1_pred = predictor.predict_matchup("BOS", "TOR", date(2024, 10, 20), include_players=False)
+    assert s1_pred.start_time_utc is None
+    schedule = pl.read_parquet(settings.paths.silver_dir / "hockey" / "games.parquet")
+    scheduled = schedule.sort(["game_date", "game_id"]).row(-1, named=True)
+    scheduled_prediction = predictor.predict_matchup(
+        scheduled["home_team"],
+        scheduled["away_team"],
+        scheduled["game_date"],
+        include_players=False,
+    )
+    assert scheduled_prediction.start_time_utc == scheduled["start_time_utc"]
     assert s1_pred.player_projections is None
     assert s1_pred.home_win_prob + s1_pred.away_win_prob == pytest.approx(1.0)
     assert len(s1_pred.warnings) > 0

@@ -25,7 +25,7 @@ _KW: dict[str, Any] = {"offline": True, "persist_ledger": False}
 
 
 def _dump(preds: list[BaseballMatchupPrediction]) -> str:
-    return digest([p.model_dump() for p in preds])
+    return digest([p.model_dump(exclude={"start_time_utc"}) for p in preds])
 
 
 def _slate_results(predictor: BaseballMatchupPredictor) -> dict[str, str]:

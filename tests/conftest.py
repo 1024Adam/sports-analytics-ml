@@ -2,13 +2,43 @@
 
 from __future__ import annotations
 
+import os
+import time
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
+from unittest.mock import patch
 
 import polars as pl
 import pytest
 
+from sports_ml import config
 from sports_ml.config import Settings, get_settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_workspace_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Never load a developer's real workspace credentials during CLI tests."""
+    monkeypatch.setattr(
+        config, "load_workspace_env", partial(config.load_workspace_env, path=tmp_path / ".env")
+    )
+    with patch.dict(os.environ):
+        yield
+
+
+@pytest.fixture
+def machine_timezone(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Set the process-local timezone and restore it after the test."""
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", request.param)
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
 
 
 @pytest.fixture

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from sports_ml.sports.baseball.constants import BaseballLeague
 
@@ -29,6 +29,7 @@ class BaseballMatchupPrediction(BaseModel):
     event_seq: int = 1
     league: BaseballLeague = "MLB"
     game_date: date
+    start_time_utc: AwareDatetime | None = None
     home_team: str
     away_team: str
     home_win_prob: float
