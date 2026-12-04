@@ -105,7 +105,6 @@ def test_source_free_workflow_separates_credentials_and_code_execution() -> None
     assert formatting.index("run-code-gate.sh format") < formatting.index(
         "code_automation repackage"
     )
-    assert "run-code-gate.sh diagnose" not in workflow
     assert "run-code-gate.sh run" not in workflow
     assert "code_automation apply" in privileged
     assert privileged.index("code_automation apply") < privileged.index("git push")
@@ -216,72 +215,3 @@ def test_gate_rejects_unapproved_fixture(
         check=False,
     )
     assert result.returncode == expected_status
-
-
-def test_diagnostics_reject_legacy_fixture(tmp_path: Path) -> None:
-    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "FACTORY_GATE_FIXTURE": "issue-66"}
-    result = subprocess.run(
-        ["bash", str(ROOT / "factory/run-code-gate.sh"), "diagnose"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "Diagnostics require a fractional-odds fixture" in result.stderr
-
-
-@pytest.mark.parametrize(
-    ("failure", "exit_code", "expected", "success"),
-    [
-        ("none", 0, "result=passed\nfeedback=\n", True),
-        ("lint", 1, 'result=failed\nfeedback={"category":"lint","diagnostics":[]}\n', True),
-        ("types", 1, 'result=failed\nfeedback={"category":"types","diagnostics":[]}\n', True),
-        ("tests", 1, "result=failed\nfeedback=tests\n", True),
-        ("tests", 2, "result=failed\nfeedback=tests\n", True),
-        ("preflight", 1, "", False),
-        ("types", 2, "", False),
-        ("types", 125, "", False),
-        ("factory-tests", 1, "", False),
-    ],
-)
-@pytest.mark.parametrize("fixture", ["issue-71", "issue-75"])
-def test_diagnostics_emit_only_fixed_categories(
-    tmp_path: Path, failure: str, exit_code: int, expected: str, success: bool, fixture: str
-) -> None:
-    bash_env = tmp_path / "bash-env"
-    bash_env.write_text(
-        "docker() {\n"
-        "for arg do last=$arg; done\n"
-        """if [ "$last" = "lint-feedback" ]; then\n"""
-        """echo '{"category":"lint","diagnostics":[]}'; return 0; fi\n"""
-        """if [ "$last" = "types-feedback" ]; then\n"""
-        """echo '{"category":"types","diagnostics":[]}'; return 0; fi\n"""
-        "echo 'untrusted test output ::error:: secret' >&2\n"
-        'if [ "$last" = "$FAILURE" ]; then return "$EXIT_CODE"; fi\n'
-        "return 0\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    output = tmp_path / "output"
-    output.touch()
-    env = {
-        **os.environ,
-        "BASH_ENV": str(bash_env),
-        "RUNNER_TEMP": str(tmp_path),
-        "GITHUB_WORKSPACE": str(ROOT),
-        "GITHUB_OUTPUT": str(output),
-        "FACTORY_GATE_FIXTURE": fixture,
-        "FAILURE": failure,
-        "EXIT_CODE": str(exit_code),
-    }
-    result = subprocess.run(
-        ["bash", str(ROOT / "factory/run-code-gate.sh"), "diagnose"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert (result.returncode == 0) is success
-    assert output.read_text(encoding="utf-8") == expected
-    assert "untrusted test output" not in result.stdout + result.stderr

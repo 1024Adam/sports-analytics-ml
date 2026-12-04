@@ -54,16 +54,6 @@ run_gate() {
             uv run mypy factory/tests
             uv run pytest factory/tests
             ;;
-          preflight) uv sync --check --locked --offline ;;
-          lint) uv run ruff check . ;;
-          lint-feedback) uv run python -m factory.code_feedback ;;
-          format) uv run ruff format --check . ;;
-          types) uv run mypy src tests ;;
-          types-feedback) uv run python -m factory.code_feedback types ;;
-          acceptance) uv run python "$acceptance" ;;
-          tests) uv run pytest --cov=sports_ml --cov-fail-under=90 ;;
-          factory-types) uv run mypy factory/tests ;;
-          factory-tests) uv run pytest factory/tests ;;
           *) exit 127 ;;
         esac
       ' sh "$1"
@@ -99,43 +89,10 @@ case "${1:-}" in
       --workdir /workspace --env HOME=/tmp --env UV_CACHE_DIR=/tmp/uv-cache \
       --env UV_PROJECT_ENVIRONMENT=/opt/factory-venv --env UV_NO_SYNC=1 --env UV_OFFLINE=1 \
       --env PYTHONDONTWRITEBYTECODE=1 --env RUFF_CACHE_DIR=/tmp/ruff \
-      "$image" uv run python -m factory.code_feedback format
-    ;;
-  diagnose)
-    if [ "$fixture" != issue-71 ] && [ "$fixture" != issue-75 ]; then
-      echo "Diagnostics require a fractional-odds fixture" >&2
-      exit 1
-    fi
-    if ! run_gate preflight >/dev/null 2>&1; then
-      echo "Isolated gate preflight failed" >&2
-      exit 1
-    fi
-    for category in lint format types acceptance tests factory-types factory-tests; do
-      if run_gate "$category" >/dev/null 2>&1; then
-        continue
-      else
-        status=$?
-      fi
-      # pytest also reports collection failures with exit code 2.
-      if { [ "$status" -ne 1 ] && ! { [ "$category" = tests ] && [ "$status" -eq 2 ]; }; } ||
-         [ "$category" = factory-types ] || [ "$category" = factory-tests ]; then
-        echo "Isolated gate failed unexpectedly at $category (exit $status)" >&2
-        exit 1
-      fi
-      feedback="$category"
-      if [ "$category" = lint ]; then
-        feedback="$(run_gate lint-feedback)"
-      elif [ "$category" = types ]; then
-        feedback="$(run_gate types-feedback)"
-      fi
-      printf 'result=failed\nfeedback=%s\n' "$feedback" >> "${GITHUB_OUTPUT:?}"
-      echo "Isolated validation failed: $category"
-      exit 0
-    done
-    printf 'result=passed\nfeedback=\n' >> "${GITHUB_OUTPUT:?}"
+      "$image" uv run python -m factory.code_format format
     ;;
   *)
-    echo "Usage: bash factory/run-code-gate.sh prepare|run|format|diagnose" >&2
+    echo "Usage: bash factory/run-code-gate.sh prepare|run|format" >&2
     exit 2
     ;;
 esac

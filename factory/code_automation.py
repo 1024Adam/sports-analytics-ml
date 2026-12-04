@@ -10,12 +10,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from factory.code_feedback import format_feedback
-from factory.issue_automation import (
+from factory.provider import (
     MAX_PROVIDER_RESPONSE_BYTES,
     FactoryStop,
     ProviderUnavailable,
-    render_pr_body,
     request_once,
     sha256_bytes,
 )
@@ -23,6 +21,7 @@ from factory.issue_automation import (
 ISSUE_NUMBER = 75
 ISSUE_TITLE = "Add fractional-to-decimal odds conversion"
 ISSUE_BODY = Path("factory/fixtures/code-issue.md")
+PR_TEMPLATE = Path(".github/pull_request_template.md")
 TARGETS = (
     "src/sports_ml/core/market/fractional_odds.py",
     "tests/core/market/test_fractional_odds.py",
@@ -30,13 +29,6 @@ TARGETS = (
 MAX_FILE_BYTES = 50_000
 MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
 MODEL_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
-FEEDBACK = {
-    "lint": "The previous proposal failed the Ruff lint check.",
-    "format": "The previous proposal failed the Ruff formatting check.",
-    "types": "The previous proposal failed strict type checking.",
-    "acceptance": "The previous proposal failed the independent acceptance check.",
-    "tests": "The previous proposal failed the offline test and coverage gate.",
-}
 
 
 def _validate_proposal(value: object) -> dict[str, Any]:
@@ -58,16 +50,10 @@ def _validate_proposal(value: object) -> dict[str, Any]:
     return value
 
 
-def generate(base_sha: str, output_dir: Path, api_key: str, feedback: str | None = None) -> str:
+def generate(base_sha: str, output_dir: Path, api_key: str) -> str:
     if not base_sha:
         raise FactoryStop("Proposal base revision is missing")
     issue = ISSUE_BODY.read_text(encoding="utf-8")
-    retry_instruction = (
-        f" {format_feedback(feedback, FEEDBACK)} "
-        "Generate a fresh complete proposal and address these issues."
-        if feedback is not None
-        else ""
-    )
     prompt = (
         "Implement the following approved issue by creating exactly the two specified new Python "
         "files. No repository source is provided. Do not access files, the network, or secrets. "
@@ -78,7 +64,7 @@ def generate(base_sha: str, output_dir: Path, api_key: str, feedback: str | None
         "rule sets and Ruff formatting: maximum line length 100, including docstrings; "
         "sort imports and separate standard-library, third-party, and first-party imports. "
         "Annotate all functions, including tests, for strict type checking. "
-        f"Return no Markdown fences or extra text.{retry_instruction}\n\n"
+        "Return no Markdown fences or extra text.\n\n"
         f"Issue: {ISSUE_TITLE}\n{issue}"
     )
     payload = {
@@ -227,30 +213,49 @@ def render_code_pr(plan_path: Path, output_path: Path, *, format_result: str) ->
     text = plan_path.read_text(encoding="utf-8").replace("~", "")
     plan = f"~~~text\n{text}\n~~~"
     placeholder = "FACTORY_UNTRUSTED_PLAN_PLACEHOLDER"
-    body = render_pr_body(
-        Path(".github/pull_request_template.md"),
-        ISSUE_NUMBER,
-        TARGETS[0],
-        placeholder,
+    body = PR_TEMPLATE.read_text(encoding="utf-8")
+    changes_comment = (
+        "<!-- Key files or modules touched, grouped by layer "
+        "(`core/`, `sports/<sport>/`, `cli/`, docs). -->"
     )
-    body = body.replace("\nCloses #\n\n## Changes", "\n## Changes", 1)
-    body = body.replace("for opted-in fixture issue", "for opted-in source-free issue")
-    body = body.replace(
-        f"- Documentation: update `{TARGETS[0]}`.",
-        f"- Core: add `{TARGETS[0]}`.\n- Tests: add `{TARGETS[1]}`.",
+    leakage_item = (
+        "- [ ] **Leakage:** temporal boundaries (`.shift(1)` / walk-forward splits) "
+        "are preserved; a future-mutation invariance test covers any new rolling, "
+        "rating, prior, or feature module (or N/A: reason)"
     )
-    body = body.replace(
-        "N/A: documentation-only fixture; no model inputs or temporal logic change.",
-        "N/A: odds conversion only; no model inputs or temporal logic change.",
+    docs_item = (
+        "- [ ] Documentation and `README.md` are updated for changed behavior, "
+        "schemas, or CLI flags (or N/A: reason)"
     )
-    body = body.replace(
-        "N/A: targeted fixture updates one existing document and changes no README behavior.",
-        "Docstring requires human review; no README behavior changes.",
-    )
-    body = body.replace(
-        "- [x] Tests are offline and deterministic",
-        "- [ ] Tests are offline and deterministic (human review required).",
-    )
+    replacements = {
+        "<!-- What changed and why. -->\n\nCloses #": (
+            f"Updates `{TARGETS[0]}` for opted-in source-free issue #{ISSUE_NUMBER}.\n\n"
+            f"**Plan:**\n{placeholder}\n\nCloses #{ISSUE_NUMBER}"
+        ),
+        f"{changes_comment}\n-": (
+            f"{changes_comment}\n- Core: add `{TARGETS[0]}`.\n- Tests: add `{TARGETS[1]}`."
+        ),
+        leakage_item: (
+            "- [ ] **Leakage:** N/A: odds conversion only; "
+            "no model inputs or temporal logic change."
+        ),
+        "- [ ] Tests are offline and deterministic": (
+            "- [ ] Tests are offline and deterministic (human review required)."
+        ),
+        docs_item: (
+            "- [ ] Documentation and `README.md`: Docstring requires human review; "
+            "no README behavior changes."
+        ),
+        "- [ ] No `data/`, `artifacts/`, model binaries, or secrets are staged": (
+            "- [x] No `data/`, `artifacts/`, model binaries, or secrets are staged"
+        ),
+    }
+    for old, new in replacements.items():
+        if old not in body:
+            raise FactoryStop("Repository PR template no longer matches the expected shape")
+        body = body.replace(old, new, 1)
+    if "## Verification" not in body or "## Checklist" not in body:
+        raise FactoryStop("Repository PR template no longer matches the expected shape")
     verification = body.index("## Verification")
     checklist = body.index("## Checklist", verification)
     body = (
@@ -271,7 +276,6 @@ def main() -> int:
     generate_parser = commands.add_parser("generate")
     generate_parser.add_argument("--base-sha", required=True)
     generate_parser.add_argument("--output", type=Path, required=True)
-    generate_parser.add_argument("--feedback")
     apply_parser = commands.add_parser("apply")
     apply_parser.add_argument("--base-sha", required=True)
     apply_parser.add_argument("--expected-sha", required=True)
@@ -294,9 +298,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "generate":
-            digest = generate(
-                args.base_sha, args.output, os.environ["GEMINI_API_KEY"], args.feedback
-            )
+            digest = generate(args.base_sha, args.output, os.environ["GEMINI_API_KEY"])
             print(f"proposal_sha={digest}")
         elif args.command == "apply":
             plan = materialize(
