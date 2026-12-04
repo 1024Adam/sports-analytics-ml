@@ -186,6 +186,18 @@ class MLBStatsAPIClient:
         write_cached_json(cache_path, payload)
         return payload
 
+    def fetch_schedule_live(self, start_date: date, end_date: date) -> dict[str, Any]:
+        """Fetch a date range's games and states without reading or writing the schedule cache."""
+        return self._get_json(
+            "schedule",
+            params={
+                "sportId": 1,
+                "startDate": start_date.isoformat(),
+                "endDate": end_date.isoformat(),
+                "hydrate": "team,venue",
+            },
+        )
+
     def fetch_season_schedule(
         self,
         season: int,

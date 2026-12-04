@@ -19,6 +19,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check git hygiene (no tracked data, artifacts, or binaries)
@@ -30,25 +31,40 @@ jobs:
             exit 1
           fi
 
+      - name: Select sports-ML quality gate
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: python .github/scripts/ci_path_selection.py
+
       - name: Install uv
+        if: steps.select.outputs.run_quality_gate == 'true'
         uses: astral-sh/setup-uv@v4
         with:
           enable-cache: ${{ !startsWith(github.head_ref, 'factory/issue-') }}
 
       - name: Set up Python 3.11
+        if: steps.select.outputs.run_quality_gate == 'true'
         run: uv python install 3.11
 
       - name: Install dependencies from lockfile
+        if: steps.select.outputs.run_quality_gate == 'true'
         run: uv sync --locked --dev
 
       - name: Run Ruff linter
+        if: steps.select.outputs.run_quality_gate == 'true'
         run: uv run ruff check . --extend-exclude factory
 
       - name: Run Ruff format check
+        if: steps.select.outputs.run_quality_gate == 'true'
         run: uv run ruff format --check . --extend-exclude factory
 
       - name: Run Mypy static type checker
+        if: steps.select.outputs.run_quality_gate == 'true'
         run: uv run mypy src tests
 
       - name: Run Pytest unit & anti-leakage suite
+        if: steps.select.outputs.run_quality_gate == 'true'
         run: uv run pytest --cov=sports_ml --cov-fail-under=90

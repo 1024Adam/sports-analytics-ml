@@ -92,18 +92,15 @@ def _opt_int(value: Any) -> int | None:
     return int(value) if value is not None else None
 
 
-def read_schedule(
-    path: Path,
+def events_from_frame(
+    df: pl.DataFrame,
     *,
     sport: str,
     league: str | None,
     id_col: str,
     date_col: str,
 ) -> list[ScheduledEvent]:
-    """Read a Silver schedule table into `ScheduledEvent`s (raises if the table is missing)."""
-    if not path.exists():
-        raise FileNotFoundError(f"Silver schedule table not found at '{path}'.")
-    df = pl.read_parquet(path)
+    """Silver-shaped games/matches rows as `ScheduledEvent`s."""
     events: list[ScheduledEvent] = []
     for r in df.iter_rows(named=True):
         events.append(
@@ -120,6 +117,22 @@ def read_schedule(
             )
         )
     return events
+
+
+def read_schedule(
+    path: Path,
+    *,
+    sport: str,
+    league: str | None,
+    id_col: str,
+    date_col: str,
+) -> list[ScheduledEvent]:
+    """Read a Silver schedule table into `ScheduledEvent`s (raises if the table is missing)."""
+    if not path.exists():
+        raise FileNotFoundError(f"Silver schedule table not found at '{path}'.")
+    return events_from_frame(
+        pl.read_parquet(path), sport=sport, league=league, id_col=id_col, date_col=date_col
+    )
 
 
 def read_ledger(path: Path) -> list[dict[str, Any]]:
@@ -218,6 +231,10 @@ def build_silver_adapter(
     parallel_safe: bool = True,
     fut_only: bool = False,
     sort_cols: Sequence[str] = ("game_date", "start_time_utc", "game_id"),
+    discover_slate: (
+        Callable[[Sequence[WatchedTeam], datetime, datetime], Sequence[ScheduledEvent] | None]
+        | None
+    ) = None,
 ) -> WatchlistSportAdapter:
     """Assemble a `WatchlistSportAdapter` over `silver/<sport>/<table>` + `<sport>_predictions`."""
     table_path = settings.paths.silver_dir / sport / table
@@ -245,4 +262,5 @@ def build_silver_adapter(
         has_upcoming=lambda entry, n: team_has_upcoming(
             table_path, entry.team, n, fut_only=fut_only, sort_cols=sort_cols
         ),
+        discover_slate=discover_slate,
     )

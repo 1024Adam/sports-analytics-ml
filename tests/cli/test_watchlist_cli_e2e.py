@@ -24,10 +24,14 @@ from typer.testing import CliRunner
 from sports_ml.cli import app
 from sports_ml.cli import context as cli_context
 from sports_ml.sports.baseball import service as baseball_service
+from sports_ml.sports.baseball import watchlist as baseball_watchlist
 from sports_ml.sports.football import service as football_service
+from sports_ml.sports.football import watchlist as football_watchlist
 from sports_ml.sports.hockey import service as hockey_service
+from sports_ml.sports.hockey import watchlist as hockey_watchlist
 from sports_ml.sports.hockey.models.predictor import HockeyMatchupPredictor, MatchupPrediction
 from sports_ml.sports.soccer import service as soccer_service
+from sports_ml.sports.soccer import watchlist as soccer_watchlist
 from tests.fixtures.baseball import seed_offline_baseball_raw_cache
 from tests.fixtures.football.synthetic import build_synthetic_silver, write_synthetic_silver
 from tests.fixtures.soccer import write_offline_soccer_fixtures
@@ -195,6 +199,13 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 def watchlist_file(world: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "watchlist.toml"
     monkeypatch.setenv("SPORTS_ML_WATCHLIST_FILE", str(path))
+
+    def no_live_feed(*_: Any, **__: Any) -> None:
+        raise ConnectionError("live schedule feeds are unavailable in offline tests")
+
+    # Online `--today` runs fall back to the (patched) full sync instead of reaching a provider.
+    for module in (hockey_watchlist, soccer_watchlist, baseball_watchlist, football_watchlist):
+        monkeypatch.setattr(module, "_live_slate", no_live_feed)
     return path
 
 

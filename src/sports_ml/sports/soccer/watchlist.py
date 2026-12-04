@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from typing import Any
 
 from sports_ml.config import Settings
@@ -16,10 +17,29 @@ from sports_ml.core.watchlist.watchlist import (
 )
 from sports_ml.core.watchlist.watchlist_silver import (
     build_silver_adapter,
+    events_from_frame,
     predict_matchup_event,
     predict_next_games,
 )
 from sports_ml.sports.soccer.constants import get_stadium_metadata, normalize_soccer_club
+
+
+def _live_slate(settings: Settings) -> list[ScheduledEvent]:
+    """The season's fixtures straight from the FPL feed (the same file a full sync refreshes)."""
+    from sports_ml.sports.soccer.ingestion.fpl_api import (
+        FPLAPIClient,
+        derive_active_epl_season,
+        parse_bootstrap_teams_map,
+        parse_fixtures_payload,
+    )
+
+    client = FPLAPIClient(cache_dir=settings.paths.raw_dir / "fpl_api")
+    teams_map = parse_bootstrap_teams_map(client.fetch_bootstrap_static())
+    fixtures = client.fetch_fixtures(ttl_seconds=0.0)
+    frame = parse_fixtures_payload(fixtures, teams_map, season=derive_active_epl_season())
+    return events_from_frame(
+        frame, sport="soccer", league="EPL", id_col="match_id", date_col="match_date"
+    )
 
 
 def build_watchlist_adapter(
@@ -38,6 +58,11 @@ def build_watchlist_adapter(
     def predict_event(p: SoccerMatchupPredictor, ev: ScheduledEvent) -> Any:
         return predict_matchup_event(p, ev, include_players=include_players, offline=offline)
 
+    def discover(
+        teams: Sequence[WatchedTeam], start: datetime, end: datetime
+    ) -> Sequence[ScheduledEvent] | None:
+        return _live_slate(settings)
+
     return build_silver_adapter(
         settings,
         sport="soccer",
@@ -51,6 +76,7 @@ def build_watchlist_adapter(
         predict=predict,
         predict_event=predict_event,
         persist=lambda p, pred: p._append_to_prediction_ledger(pred),
+        discover_slate=None if offline else discover,
     )
 
 

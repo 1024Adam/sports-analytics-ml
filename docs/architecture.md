@@ -287,6 +287,8 @@ sports-analytics-ml/
 │       │       ├── watchlist.py     # Watchlist store (TOML, atomic), TeamResolver registry, orchestrator
 │       │       ├── watchlist_silver.py # Sport-agnostic watchlist adapter builders (Silver schedule/ledger readers, locator, upcoming-game preflight)
 │       │       ├── watchlist_saved.py  # Latest verifiable pregame ledger row for started/finished games
+│       │       ├── watchlist_status.py # `EventStatus` + `classify_event` (kickoff/state classification)
+│       │       ├── watchlist_discovery.py # `--today`: skip a sport's full sync when live + cached schedules agree the slate is settled
 │       │       └── watchlist_today.py  # `--today` slate classification, concurrent per-sport/per-game runs over the same adapters
 │       └── sports/
 │           ├── plugin.py            # `SportPlugin` protocol + `IngestRequest` / `PredictRequest`
@@ -479,7 +481,7 @@ The watchlist is one feature split across three layers, each with a single respo
 
 | Layer | Location | Owns |
 | :--- | :--- | :--- |
-| Agnostic engine | `core/watchlist/watchlist.py`, `core/watchlist/watchlist_today.py`, `core/watchlist/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration, Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
+| Agnostic engine | `core/watchlist/watchlist.py`, `core/watchlist/watchlist_today.py`, `core/watchlist/watchlist_discovery.py`, `core/watchlist/watchlist_silver.py` | Config store, `TeamResolver` registry, next-N and `--today` orchestration (including the sync-skip decision from each adapter's optional `discover_slate` live schedule read), Silver schedule/ledger readers and the generic adapter builder. Never imports a sport. |
 | Sport hooks | `sports/<sport>/watchlist.py` | The sport's `TeamResolver` and `build_watchlist_adapter(...)` over its predictor (`predict_team_next_games`, `predict_matchup`). Exposed to the CLI only through `SportPlugin.team_resolver` / `SportPlugin.build_watchlist_adapter`. |
 | Composition and UI | `sports/watchlist.py`, `cli/commands/watchlist.py`, `cli/render/watchlist.py` | `sports/watchlist.py` composes every registered plugin's resolver/adapter; the CLI parses options, runs them, and renders. Live sync and per-sport rendering go through `SportPlugin.sync_current_season` / `render_predictions`. |
 
@@ -560,15 +562,16 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
 
 ### 8.3 GitHub Actions Continuous Integration
 1. **PR & Push Quality Gate (`.github/workflows/ci.yml`)**:
-   A fast, least-privilege CI workflow runs on every `push` and `pull_request` to `main`:
+   The workflow runs on every `push` and `pull_request` to `main`. It always checks tracked-file hygiene, then runs the sports-ML quality gate only when changed paths can affect application code or that gate. Documentation-only and Factory-only changes skip dependency setup and the application checks; mixed changes run the gate. If Git cannot determine the changed paths, it runs the full gate. The existing required job name remains unchanged:
    * **Permissions**: `contents: read` (least privilege).
    * **Environment**: Ubuntu runner, Python 3.11+ with `uv` / lockfile (`uv.lock`) dependency caching.
-   * **Verification Steps (< 60 seconds, 100% offline)**:
-     1. **Git Hygiene / Large-File Check**: Fails if any files under `data/`, `artifacts/`, or binary `.parquet`/`.pkl` files are tracked in git.
-     2. `ruff check . --extend-exclude factory` (linting)
-     3. `ruff format --check . --extend-exclude factory` (formatting check)
-     4. `mypy src tests` (static type checking)
-     5. `pytest --cov=sports_ml --cov-fail-under=<floor>` (unit, schema, anti-leakage, golden and architecture test suite; the coverage floor is ratcheted in `ci.yml`)
+   * **Always-run Hygiene Check**: Fails if any files under `data/`, `artifacts/`, or binary `.parquet`/`.pkl`/`.joblib` files are tracked in git.
+   * **Conditional Verification Steps (100% offline)**:
+     1. `ruff check . --extend-exclude factory` (linting)
+     2. `ruff format --check . --extend-exclude factory` (formatting check)
+     3. `mypy src tests` (static type checking)
+     4. `pytest --cov=sports_ml --cov-fail-under=<floor>` (unit, schema, anti-leakage, golden and architecture test suite; the coverage floor is ratcheted in `ci.yml`)
+   * **Selection**: Application and test paths, CI/dependency configuration, and hygiene-sensitive paths run the gate. Path selection is tested offline in `tests/architecture/test_ci_path_selection.py`; renames and deletions are considered, and unavailable diffs fail safe to the full gate.
 2. **Factory Offline Checks (`.github/workflows/factory-ci.yml`)**:
    Runs separately on PRs and pushes to `main`, linting and type-checking `factory/`
    and running its offline tests. It does not call Gemini or require factory credentials.
