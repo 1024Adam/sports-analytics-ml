@@ -14,7 +14,10 @@ from factory.provider import FactoryStop
 
 
 def format_candidate(root: Path, targets: tuple[str, ...]) -> None:
-    paths = [root / target for target in targets]
+    paths = [root / target for target in targets if target.endswith(".py")]
+    if not paths:
+        print("No Python targets; nothing to format.")
+        return
     try:
         for path in paths:
             ast.parse(path.read_text(encoding="utf-8"))

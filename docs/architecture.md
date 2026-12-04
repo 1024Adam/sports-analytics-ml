@@ -573,10 +573,11 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
    Runs separately on PRs and pushes to `main`, linting and type-checking `factory/`
    and running its offline tests. It does not call Gemini or require factory credentials.
    It is not a required PR check; the sports-ml gate excludes factory tests and linting.
-   The separate manual `.github/workflows/issue-code-automation.yml` selects the oldest
-   eligible open `factory-approved` issue (maintainer author, no existing
-   factory branch or PR, and a `## Factory targets` list of Python files under `src/` or
-   `tests/`) and exits successfully without a provider request when none exists. It must
+   The separate manual `.github/workflows/issue-code-automation.yml` implements the
+   issue named by its optional `issue_number` input, or the oldest eligible open
+   `factory-approved` issue when blank; either way the issue must be eligible (maintainer author, no existing
+   factory branch or PR, and a `## Factory targets` list of Python files under `src/` or `tests/`
+   and/or workflow files, with an optional read-only `## Factory context` list) and exits successfully without a provider request when none exists. It must
    remain disabled until maintainers confirm the spending controls documented in
    [`factory/README.md`](../factory/README.md). A code proposal and then a documentation proposal are each requested using
    up to three models in order, falling back only on HTTP 503 without a reported quota or authorization

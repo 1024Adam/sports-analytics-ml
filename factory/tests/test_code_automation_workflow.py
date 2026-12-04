@@ -86,7 +86,8 @@ def test_workflow_is_manual_without_issue_input_and_selects_oldest_issue() -> No
     workflow = WORKFLOW.read_text(encoding="utf-8")
     trigger = workflow.split("\npermissions:", 1)[0]
     assert "workflow_dispatch:" in trigger
-    assert "inputs:" not in trigger and "issue_number" not in trigger
+    assert trigger.count("type:") == 1 and trigger.count("required: false") == 1
+    assert "issue_number:" in trigger and "type: string" in trigger
     assert "push:" not in trigger and "pull_request" not in trigger and "schedule:" not in trigger
     authorize = _jobs()["authorize"]
     assert "python -m factory.issue_source select" in authorize
@@ -150,6 +151,7 @@ def test_workflow_separates_credentials_and_code_execution() -> None:
         ("", 0, "result=applied\n"),
         ("Ruff fixes applied; lint issues remain.", 0, "result=lint-remaining\n"),
         ("Skipping formatting because the proposal has invalid syntax.", 0, "result=skipped\n"),
+        ("No Python targets; nothing to format.", 0, "result=not-applicable\n"),
         ("untrusted ::error:: source", 0, ""),
         ("", 1, ""),
     ],
@@ -195,3 +197,66 @@ def test_pr_ci_uses_one_unconditional_path_without_secrets_or_checkout_credentia
         assert command in ci
     assert not (ROOT / "factory/run-code-gate.sh").exists()
     assert not (ROOT / "factory/Dockerfile.code-gate").exists()
+
+
+def test_workflows_permission_is_requested_only_for_workflow_targets() -> None:
+    privileged = _jobs()["create-pr"]
+    token = privileged.split("Create least-privileged factory App token", 1)[1].split(
+        "- uses: actions/checkout", 1
+    )[0]
+    assert "permission-contents: write" in token and "permission-pull-requests: write" in token
+    assert (
+        "permission-workflows: ${{ contains(needs.authorize.outputs.targets, "
+        "'.github/workflows/') && 'write' || '' }}"
+    ) in token
+    assert token.count("write") == 3
+    for other in ("authorize", "plan", "format-proposal"):
+        assert "permission-workflows" not in _jobs()[other]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="requires bash")
+@pytest.mark.parametrize(
+    ("requested", "expected_args", "success"),
+    [
+        ("", "select --repo r", True),
+        ("37", "select --repo r --issue 37", True),
+        ("123456789", "select --repo r --issue 123456789", True),
+        ("0", "", False),
+        ("007", "", False),
+        ("-5", "", False),
+        ("12a", "", False),
+        ("1234567890", "", False),
+        ("1; echo pwned", "", False),
+        ("$(echo 5)", "", False),
+    ],
+)
+def test_requested_issue_is_validated_and_passed_as_a_single_argument(
+    tmp_path: Path, requested: str, expected_args: str, success: bool
+) -> None:
+    step = _jobs()["authorize"].split("id: select\n", 1)[1].split("\n      - name:", 1)[0]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    assert "${{ inputs.issue_number }}" not in script
+    assert "REQUESTED_ISSUE: ${{ inputs.issue_number }}" in step
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text('python() { echo "found=true"; echo "args=$*" >&2; }\n')
+    output = tmp_path / "output"
+    output.touch()
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={
+            **os.environ,
+            "BASH_ENV": str(bash_env),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_REPOSITORY": "r",
+            "REQUESTED_ISSUE": requested,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is success
+    if success:
+        assert f"args=-m factory.issue_source {expected_args}" in result.stderr
+        assert output.read_text(encoding="utf-8") == "found=true\n"
+    else:
+        assert output.read_text(encoding="utf-8") == "" and "pwned" not in result.stdout

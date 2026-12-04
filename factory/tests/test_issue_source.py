@@ -76,7 +76,12 @@ class FakeApi:
         "## Factory targets\n- `src/../tests/a.py`\n",
         "## Factory targets\n- `src/.hidden/a.py`\n",
         "## Factory targets\n- `/src/a.py`\n",
-        "## Factory targets\n" + "".join(f"- `src/f{i}.py`\n" for i in range(7)),
+        "## Factory targets\n- `.github/workflows/issue-code-automation.yml`\n",
+        "## Factory targets\n- `.github/workflows/sub/ci.yml`\n",
+        "## Factory targets\n- `.github/workflows/.hidden.yml`\n",
+        "## Factory targets\n- `.github/workflows/ci.txt`\n",
+        "## Factory targets\n- `.github/dependabot.yml`\n",
+        "## Factory targets\n- `docs/guide.md`\n",
     ],
 )
 def test_invalid_target_sections_are_rejected(body: str) -> None:
@@ -181,3 +186,139 @@ def test_command_line_select_and_fetch(
     api.listing = []
     assert source.main(["select", "--repo", REPO, "--root", str(tmp_path)]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "found=false"
+
+
+def _body(targets: list[str], context: list[str] | None = None) -> str:
+    text = "Do it.\n\n## Factory targets\n" + "".join(f"- `{t}`\n" for t in targets)
+    if context is not None:
+        text += "\n## Factory context\n" + "".join(f"- `{c}`\n" for c in context)
+    return text
+
+
+def test_target_count_is_not_limited() -> None:
+    targets = [f"src/sports_ml/mod{i}.py" for i in range(60)]
+    assert source.parse_targets(_body(targets)) == tuple(targets)
+
+
+def test_workflow_files_can_be_targets_but_not_the_factory_workflow() -> None:
+    body = _body([".github/workflows/ci.yml", ".github/workflows/new-check.yaml", "src/a.py"])
+    assert source.parse_targets(body) == (
+        ".github/workflows/ci.yml",
+        ".github/workflows/new-check.yaml",
+        "src/a.py",
+    )
+    assert source.is_workflow(".github/workflows/ci.yml")
+    assert not source.is_workflow("src/a.py")
+    with pytest.raises(FactoryStop, match="factory workflow itself"):
+        source.parse_targets(_body([".github/workflows/issue-code-automation.yml"]))
+
+
+def test_context_is_optional_read_only_and_typed() -> None:
+    assert source.parse_context(_body(["src/a.py"]), ("src/a.py",)) == ()
+    body = _body(
+        ["src/a.py"],
+        ["src/b.py", "tests/c.py", ".github/workflows/ci.yml", "docs/guide.md", "docs/x/y.md"],
+    )
+    assert source.parse_context(body, ("src/a.py",)) == (
+        "src/b.py",
+        "tests/c.py",
+        ".github/workflows/ci.yml",
+        "docs/guide.md",
+        "docs/x/y.md",
+    )
+    assert source.parse_context(_body(["src/a.py"], []), ("src/a.py",)) == ()
+
+
+def test_context_files_must_exist_and_are_bound_by_the_digest(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/guide.md").write_text("# Guide\n", encoding="utf-8")
+    body = _body(["src/a.py"], ["docs/guide.md"])
+    api = FakeApi([_issue(1, body=body)])
+    issue = source.select_oldest_eligible(api, REPO, tmp_path)
+    assert issue is not None and issue.context == ("docs/guide.md",)
+    assert json.loads(issue.to_json())["context"] == ["docs/guide.md"]
+    assert issue.digest != source.issue_digest(issue.title, _body(["src/a.py"]))
+    (tmp_path / "docs/guide.md").unlink()
+    assert source.select_oldest_eligible(api, REPO, tmp_path) is None
+    (tmp_path / "docs/guide.md").symlink_to(tmp_path / "outside")
+    assert source.select_oldest_eligible(api, REPO, tmp_path) is None
+    (tmp_path / "docs/guide.md").unlink()
+    (tmp_path / "docs/guide.md").write_text("x" * (source.MAX_CONTEXT_BYTES + 1), encoding="utf-8")
+    assert source.select_oldest_eligible(api, REPO, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        ["src/a.py"],
+        ["README.md"],
+        ["data/x.py"],
+        ["src/../x.py"],
+        [".github/dependabot.yml"],
+        ["docs/x.txt"],
+        ["src/b.py", "src/b.py"],
+    ],
+)
+def test_invalid_context_is_rejected(context: list[str]) -> None:
+    with pytest.raises(FactoryStop):
+        source.parse_context(_body(["src/a.py"], context), ("src/a.py",))
+
+
+def test_duplicate_context_sections_are_rejected() -> None:
+    body = _body(["src/a.py"], ["src/b.py"]) + "\n## Factory context\n- `src/c.py`\n"
+    with pytest.raises(FactoryStop, match="exactly one"):
+        source.parse_context(body, ("src/a.py",))
+
+
+def test_explicit_issue_is_selected_even_when_it_is_not_the_oldest(tmp_path: Path) -> None:
+    api = FakeApi([_issue(3), _issue(9)])
+    chosen = source.select_specific(api, REPO, 9, tmp_path)
+    assert chosen.number == 9 and chosen.title == "Issue 9"
+    assert source.select_oldest_eligible(api, REPO, tmp_path) is not None
+    assert source.select_oldest_eligible(api, REPO, tmp_path).number == 3  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"state": "closed"}, "not open"),
+        ({"labels": []}, "factory-approved"),
+        ({"body": "no targets"}, "Factory targets"),
+        ({"user": {"login": "stranger"}}, "not a maintainer"),
+        ({"pull_request": {}}, "Pull requests"),
+    ],
+)
+def test_explicit_issue_must_still_be_eligible_and_fails_visibly(
+    tmp_path: Path, overrides: dict[str, Any], message: str
+) -> None:
+    api = FakeApi([_issue(5, **overrides)], roles={"stranger": "write"})
+    with pytest.raises(FactoryStop, match=message):
+        source.select_specific(api, REPO, 5, tmp_path)
+
+
+def test_explicit_issue_missing_or_already_claimed_fails(tmp_path: Path) -> None:
+    api = FakeApi([_issue(5)], refs=("factory/issue-5",))
+    with pytest.raises(FactoryStop, match="already exists"):
+        source.select_specific(api, REPO, 5, tmp_path)
+    with pytest.raises(FactoryStop, match="Issue is missing"):
+        source.select_specific(api, REPO, 6, tmp_path)
+    with pytest.raises(FactoryStop, match="positive"):
+        source.select_specific(api, REPO, 0, tmp_path)
+    claimed_pr = FakeApi([_issue(5)], pull_heads=("factory/issue-5",))
+    with pytest.raises(FactoryStop, match="already exists"):
+        source.select_specific(claimed_pr, REPO, 5, tmp_path)
+
+
+def test_command_line_explicit_issue_success_and_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    api = FakeApi([_issue(3), _issue(9)])
+    monkeypatch.setattr(source, "GitHubApi", lambda token: api)
+    assert source.main(["select", "--repo", REPO, "--root", str(tmp_path), "--issue", "9"]) == 0
+    assert capsys.readouterr().out.splitlines()[:2] == ["found=true", "issue_number=9"]
+    api.issues[9]["labels"] = []
+    assert source.main(["select", "--repo", REPO, "--root", str(tmp_path), "--issue", "9"]) == 1
+    captured = capsys.readouterr()
+    assert "found=" not in captured.out and "Factory stopped" in captured.err

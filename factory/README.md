@@ -8,10 +8,18 @@ pull request. It is an experiment, not a validated production agent.
 
 The manual `Factory: Implement Issue` workflow
 ([`issue-code-automation.yml`](../.github/workflows/issue-code-automation.yml))
-takes no inputs. Manually dispatching it from `main` as a maintainer is the
-authorization for up to six provider requests (three per pass); it then selects the **oldest open issue labeled `factory-approved`** that is
-eligible. If no issue is eligible, the run succeeds, makes no provider request, and
-says so in its summary.
+takes one optional input, `issue_number`. Manually dispatching it from `main` as a
+maintainer is the authorization for up to six provider requests (three per pass).
+
+- **Blank:** it selects the **oldest open issue labeled `factory-approved`** that is
+  eligible. If no issue is eligible, the run succeeds, makes no provider request, and
+  says so in its summary.
+- **An issue number:** it implements that issue and nothing else. The issue must meet
+  every eligibility rule below, including the `factory-approved` label, because an
+  explicit request does not waive approval. If it is not eligible, or already has a
+  `factory/issue-<number>` branch or pull request, the run fails with the reason and
+  makes no provider request. The input must be a positive integer of at most nine
+  digits.
 
 ### Eligibility
 
@@ -22,16 +30,28 @@ An issue is skipped, not failed, unless all of these hold:
   and body are sent to the provider.
 - Its title is a single line and its body is at most 20,000 bytes.
 - It has no existing `factory/issue-<number>` branch or pull request in any state.
-- Its body contains exactly one `## Factory targets` section: a bullet list of 1 to
-  6 backticked paths, and nothing else in the section. Each path must be a `.py`
-  file under `src/` or `tests/`, without `..` or hidden or `__pycache__` segments.
-  Each target is either a new file or an existing regular file of at most 50,000
-  bytes; symlinks are rejected.
+- Its body contains exactly one `## Factory targets` section: a bullet list of one
+  or more backticked paths, and nothing else in the section. There is no limit on the
+  number of targets (the 20,000-byte body limit, the prompt limit and the model's
+  output limit bound it in practice). A target is a `.py` file under `src/` or
+  `tests/`, or a workflow file `.github/workflows/<name>.yml` or `.yaml`, without
+  `..`, hidden or `__pycache__` segments. The factory's own workflow
+  (`issue-code-automation.yml`) can never be a target. Each target is a new file or an
+  existing regular file of at most 50,000 bytes; symlinks are rejected.
+- Optionally, one `## Factory context` section in the same list format names
+  **read-only** files that are sent to the model but never written: `.py` files under
+  `src/` or `tests/`, workflow files, and `.md` files under `docs/`. Each must exist,
+  be a regular file of at most 100,000 bytes, and not repeat a target. Use it to show
+  the model the interfaces and layouts it must follow. Context files count against the
+  300,000-byte prompt limit.
 
 ```markdown
 ## Factory targets
 - `src/sports_ml/core/market/fractional_odds.py`
 - `tests/core/market/test_fractional_odds.py`
+
+## Factory context
+- `src/sports_ml/core/market/odds_conversion.py`
 ```
 
 The workflow records a digest of the normalized title and body when it selects the
@@ -48,7 +68,7 @@ changed, lost eligibility, or gained a factory branch or PR.
    quota or authentication error, with delays of 12 and 24 seconds. HTTP 429,
    network failures, other provider errors, and malformed proposals stop the run.
    The prompt contains the issue text, the list of targets, the complete current
-   contents of existing target files, and repository guidance read from the base
+   contents of existing target files, any read-only context files, and repository guidance read from the base
    revision: `CONTRIBUTING.md` sections 1 (architecture and anti-leakage invariants)
    and 3 (testing and quality gates), steps 4 to 6 of the `implement-issue` skill, and
    the `leak-free-feature-audit` skill when a target path looks feature, rating,
@@ -76,7 +96,9 @@ changed, lost eligibility, or gained a factory branch or PR.
    the issue digest, writes the targets and documentation edits, and applies `ruff check --fix
    --no-unsafe-fixes` and `ruff format` to those files on the runner. The job has no
    credentials, and Ruff parses the files without executing them. If any file has
-   invalid syntax, formatting is skipped. Non-fixable
+   invalid syntax, formatting is skipped; workflow and other non-Python targets are
+   not formatted, and a run with no Python targets reports that Ruff was not run.
+   Non-fixable
    lint does not block the PR and is reported in the PR. The formatted files
    are bound to a new digest. No tests, type checks or other validation run here.
 4. **Create PR** (App token): re-verifies the issue, artifact and base without
@@ -111,8 +133,9 @@ remain and the issue is skipped until a maintainer investigates.
 
 The workflow requires a `GEMINI_API_KEY` secret, `FACTORY_APP_ID` variable,
 `FACTORY_APP_PRIVATE_KEY` secret, and the `FACTORY_LIVE_ENABLED=true` variable.
-The installed GitHub App must have only the repository contents-write and
-pull-requests-write permissions used by the final job. Before setting the live
+The installed GitHub App needs repository contents-write and pull-requests-write
+permissions, plus **workflows-write** so it can push workflow changes; the final job
+requests the workflows permission only when a target is a workflow file. Before setting the live
 flag, a maintainer must confirm the Gemini account remains on the intended free
 tier with billing disabled and Actions spending is blocked at the configured
 budget. A secret or setting name alone is not evidence that spending is bounded.
@@ -129,6 +152,26 @@ or a live test of this workflow. The [feasibility report](./docs/gemini-free-tie
 records prior provider evidence and its limitations; the earlier fixture proofs it
 describes were removed. Fallback availability and coding quality have not been
 verified live.
+
+### Workflow targets
+
+Workflow files can be targets, which raises the stakes: a pull request from a branch
+in this repository runs its own modified workflows automatically, before any human
+review, and same-repository pull requests can read repository secrets. The factory
+therefore rejects, in both the plan job and the credential-bearing PR job, any
+workflow proposal that contains more occurrences than the current file of `secrets`,
+`write` permissions, `pull_request_target`, `workflow_run`, `id-token`,
+`self-hosted` or `environment:` (a new workflow file may contain none), that contains
+tabs, or that lacks top-level `on:` and `jobs:`. These are text checks, not a
+sandbox: they do not detect every risky change (for example a new third-party action
+or weakened required checks), and the factory does not parse YAML. A modified
+required CI workflow runs on the pull request that modifies it, so reviewers must
+read the diff rather than trust a green check.
+
+Recommended hardening, not done by this repository's code: move `GEMINI_API_KEY`,
+`FACTORY_APP_ID` and `FACTORY_APP_PRIVATE_KEY` into a protected GitHub environment
+limited to `main` and reference it from the factory workflow, so a workflow on a
+factory branch cannot read them.
 
 ## Layout and checks
 

@@ -752,3 +752,187 @@ def test_real_repository_supports_the_documentation_pass() -> None:
     assert "Development Documentation Update Workflow" in prompt
     assert "disable-model-invocation" not in prompt
     assert len(prompt.encode()) < automation.MAX_PROMPT_BYTES
+
+
+CI = ".github/workflows/ci.yml"
+CI_TEXT = (
+    "name: CI\non:\n  push:\n    branches: [main]\njobs:\n  gate:\n    runs-on: ubuntu-latest\n"
+)
+
+
+def test_context_files_are_sent_read_only_and_never_written(tmp_path: Path) -> None:
+    issue = _issue()
+    issue = Issue(
+        issue.number,
+        issue.title,
+        issue.body,
+        issue.targets,
+        issue.digest,
+        ("docs/guide.md", "src/helper.py"),
+    )
+    root = _root(tmp_path, {OLD: "old = 1\n", "src/helper.py": "HELPER = 1\n"})
+    (root / "docs").mkdir(exist_ok=True)
+    (root / "docs/guide.md").write_text("# Guide text\n", encoding="utf-8")
+    prompt = automation._build_prompt(issue, root)
+    assert "--- docs/guide.md (read-only context; do not return it) ---\n# Guide text" in prompt
+    assert "--- src/helper.py (read-only context; do not return it) ---\nHELPER = 1" in prompt
+    assert prompt.index("Target files:") < prompt.index("read-only context")
+    assert "Workflow files must remain valid" not in prompt
+    code = _code_response()
+    assert "src/helper.py" not in code["files"]
+    with pytest.raises(FactoryStop, match="Proposal must contain exactly"):
+        automation._validate_code_response(
+            {**code, "files": {**code["files"], "src/helper.py": "x = 1\n"}}, issue.targets
+        )
+    (root / "src/helper.py").unlink()
+    with pytest.raises(FactoryStop, match="context file does not exist"):
+        automation._build_prompt(issue, root)
+
+
+def test_workflow_targets_add_privilege_rules_to_the_prompt(tmp_path: Path) -> None:
+    root = _root(tmp_path, {CI: CI_TEXT})
+    prompt = automation._build_prompt(_issue((CI,)), root)
+    assert "Workflow files must remain valid GitHub Actions workflows" in prompt
+    assert f"--- {CI} (current contents) ---\n{CI_TEXT}" in prompt
+
+
+@pytest.mark.parametrize(
+    "addition",
+    [
+        "      - run: echo ${{ secrets.GEMINI_API_KEY }}\n",
+        "      - run: echo ${{ toJSON(secrets) }}\n",
+        "    permissions:\n      contents: write\n",
+        "permissions: write-all\n",
+        "    permissions:\n      id-token: read\n",
+        "    environment: factory\n",
+        "    runs-on: self-hosted\n",
+    ],
+)
+def test_workflow_changes_may_not_add_privileges(addition: str) -> None:
+    automation.check_workflow_change(CI, CI_TEXT, CI_TEXT + "      - run: echo ok\n")
+    with pytest.raises(FactoryStop, match="adds privileges"):
+        automation.check_workflow_change(CI, CI_TEXT, CI_TEXT + addition)
+    with pytest.raises(FactoryStop, match="adds privileges"):
+        automation.check_workflow_change(CI, None, CI_TEXT + addition)
+
+
+@pytest.mark.parametrize("trigger", ["pull_request_target:\n", "workflow_run:\n"])
+def test_workflow_changes_may_not_add_privileged_triggers(trigger: str) -> None:
+    changed = CI_TEXT.replace("on:\n", f"on:\n  {trigger}", 1)
+    with pytest.raises(FactoryStop, match="adds privileges"):
+        automation.check_workflow_change(CI, CI_TEXT, changed)
+
+
+def test_existing_privileges_may_be_kept_but_not_increased() -> None:
+    old = CI_TEXT + "    permissions:\n      contents: write\n      packages: write\n"
+    automation.check_workflow_change(CI, old, old.replace("echo", "echo"))
+    reduced = CI_TEXT + "    permissions:\n      contents: read\n      packages: write\n"
+    automation.check_workflow_change(CI, old, reduced)
+    with pytest.raises(FactoryStop, match="adds privileges"):
+        automation.check_workflow_change(CI, reduced, old)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "just text\n", "name: x\njobs:\n  a: {}\n", "on: push\n", "on: push\njobs:\n\ta: 1\n"],
+)
+def test_workflow_proposals_must_look_like_workflows(text: str) -> None:
+    with pytest.raises(FactoryStop, match="recognizable workflow"):
+        automation.check_workflow_change(CI, CI_TEXT, text)
+
+
+def test_privileged_workflow_proposal_is_rejected_at_generation_and_materialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue = _issue((CI, NEW))
+    root = _root(tmp_path, {CI: CI_TEXT})
+    bad = {
+        "plan": "Change CI.",
+        "files": {CI: CI_TEXT + "      - run: echo ${{ secrets.X }}\n", NEW: "x = 1\n"},
+    }
+    monkeypatch.setattr(automation, "request_once", Provider(code=bad))
+    with pytest.raises(FactoryStop, match="adds privileges"):
+        automation.generate("base", issue, root, tmp_path / "out", "key")
+    assert not (tmp_path / "out").exists()
+    proposal = {**bad, "docs": {}, "docs_status": "none-needed"}
+    task = _task(issue)
+    path, manifest, digest = _artifacts(tmp_path, proposal, task)
+    with pytest.raises(FactoryStop, match="adds privileges"):
+        automation.materialize(
+            path, manifest, task, base_sha="base", expected_sha=digest, root=root
+        )
+    assert not (root / NEW).exists()
+
+
+def test_safe_workflow_change_is_materialized_and_reported_as_modified(tmp_path: Path) -> None:
+    issue = _issue((CI, NEW))
+    root = _root(tmp_path, {CI: CI_TEXT})
+    changed = CI_TEXT + "      - run: echo ok\n"
+    proposal = {
+        "plan": "Change CI.",
+        "files": {CI: changed, NEW: "x = 1\n"},
+        "docs": {},
+        "docs_status": "none-needed",
+    }
+    task = _task(issue)
+    path, manifest, digest = _artifacts(tmp_path, proposal, task)
+    _, changes, _ = automation.materialize(
+        path, manifest, task, base_sha="base", expected_sha=digest, root=root
+    )
+    assert changes == {CI: "modified", NEW: "added"}
+    assert (root / CI).read_text(encoding="utf-8") == changed
+
+
+def test_formatting_runs_ruff_only_on_python_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _root(tmp_path, {NEW: "x = 1\n", CI: "key: [unclosed\n"})
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    code_format.format_candidate(root, (NEW, CI))
+    assert [c for c in commands[0] if c.endswith((".py", ".yml"))] == [str(root / NEW)]
+    commands.clear()
+    code_format.format_candidate(root, (CI,))
+    assert commands == [] and "No Python targets" in capsys.readouterr().out
+
+
+def test_context_survives_the_issue_file_round_trip_and_tampering_is_rejected(
+    tmp_path: Path,
+) -> None:
+    body = "Do it.\n\n## Factory targets\n- `src/a.py`\n\n## Factory context\n- `docs/g.md`\n"
+    issue = Issue(3, "T", body, ("src/a.py",), issue_digest("T", body), ("docs/g.md",))
+    path = tmp_path / "issue.json"
+    path.write_text(issue.to_json(), encoding="utf-8")
+    assert automation._load_issue(path) == issue
+    data = json.loads(issue.to_json())
+    for tampered in ({**data, "context": []}, {**data, "context": ["docs/other.md"]}):
+        path.write_text(json.dumps(tampered), encoding="utf-8")
+        with pytest.raises(FactoryStop, match="integrity"):
+            automation._load_issue(path)
+    del data["context"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(FactoryStop, match="malformed"):
+        automation._load_issue(path)
+
+
+def test_pr_body_for_non_python_targets_says_ruff_was_not_run(tmp_path: Path) -> None:
+    plan, changes, output = tmp_path / "plan", tmp_path / "changes.json", tmp_path / "body"
+    plan.write_text("Plan.", encoding="utf-8")
+    changes.write_text(json.dumps({CI: "modified"}), encoding="utf-8")
+    issue = _issue((CI,))
+    automation.render_code_pr(
+        plan,
+        changes,
+        output,
+        issue=issue,
+        format_result="not-applicable",
+        docs_status="none-needed",
+    )
+    body = output.read_text(encoding="utf-8")
+    assert "No Python files were targeted, so Ruff was not run." in body
+    assert f"- Workflow: modify `{CI}`." in body

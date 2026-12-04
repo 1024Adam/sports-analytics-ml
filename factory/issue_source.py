@@ -19,9 +19,14 @@ from factory.provider import FactoryStop, sha256_bytes
 APPROVAL_LABEL = "factory-approved"
 BRANCH_PREFIX = "factory/issue-"
 TARGET_HEADING = "## Factory targets"
-TARGET_PATTERN = re.compile(r"^(?:src|tests)/[A-Za-z0-9_][A-Za-z0-9_./-]*\.py$")
-MAX_TARGETS = 6
+CONTEXT_HEADING = "## Factory context"
+PYTHON_PATTERN = re.compile(r"^(?:src|tests)/[A-Za-z0-9_][A-Za-z0-9_./-]*\.py$")
+WORKFLOW_PATTERN = re.compile(r"^\.github/workflows/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml$")
+DOC_PATTERN = re.compile(r"^docs/[A-Za-z0-9_][A-Za-z0-9_./-]*\.md$")
+# The workflow that holds the factory's own credentials must never be a target.
+PROTECTED_TARGETS = frozenset({".github/workflows/issue-code-automation.yml"})
 MAX_TARGET_BYTES = 50_000
+MAX_CONTEXT_BYTES = 100_000
 MAX_ISSUE_BYTES = 20_000
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 
@@ -35,6 +40,7 @@ class Issue:
     body: str
     targets: tuple[str, ...]
     digest: str
+    context: tuple[str, ...] = ()
 
     def to_json(self) -> str:
         return json.dumps(
@@ -43,6 +49,7 @@ class Issue:
                 "title": self.title,
                 "body": self.body,
                 "targets": list(self.targets),
+                "context": list(self.context),
                 "digest": self.digest,
             }
         )
@@ -57,37 +64,72 @@ def issue_digest(title: str, body: str) -> str:
     return sha256_bytes(payload.encode("utf-8"))
 
 
+def is_workflow(path: str) -> bool:
+    return WORKFLOW_PATTERN.fullmatch(path) is not None
+
+
+def _validate_paths(
+    value: object, patterns: tuple[re.Pattern[str], ...], label: str, *, required: bool
+) -> tuple[str, ...]:
+    if not isinstance(value, list | tuple) or (required and not value):
+        raise FactoryStop(f"Factory {label} must list at least one file")
+    paths: list[str] = []
+    for path in value:
+        if not isinstance(path, str) or not any(p.fullmatch(path) for p in patterns):
+            raise FactoryStop(f"Factory {label} path is not an allowed file type or location")
+        parts = path.split("/")
+        hidden = parts[1:] if is_workflow(path) else parts
+        if any(not part or part.startswith(".") or part == "__pycache__" for part in hidden):
+            raise FactoryStop(f"Factory {label} path is not allowed")
+        if path in paths:
+            raise FactoryStop(f"Factory {label} must be unique")
+        paths.append(path)
+    return tuple(paths)
+
+
 def validate_targets(value: object) -> tuple[str, ...]:
-    if not isinstance(value, list | tuple) or not 1 <= len(value) <= MAX_TARGETS:
-        raise FactoryStop(f"Factory targets must list 1 to {MAX_TARGETS} files")
-    targets: list[str] = []
-    for target in value:
-        if not isinstance(target, str) or not TARGET_PATTERN.fullmatch(target):
-            raise FactoryStop("Factory target must be a Python file under src/ or tests/")
-        parts = target.split("/")
-        if any(not part or part.startswith(".") or part == "__pycache__" for part in parts):
-            raise FactoryStop("Factory target path is not allowed")
-        if target in targets:
-            raise FactoryStop("Factory targets must be unique")
-        targets.append(target)
-    return tuple(targets)
+    targets = _validate_paths(value, (PYTHON_PATTERN, WORKFLOW_PATTERN), "targets", required=True)
+    if PROTECTED_TARGETS & set(targets):
+        raise FactoryStop("The factory workflow itself cannot be a target")
+    return targets
 
 
-def parse_targets(body: str) -> tuple[str, ...]:
+def validate_context(value: object, targets: tuple[str, ...]) -> tuple[str, ...]:
+    context = _validate_paths(
+        value, (PYTHON_PATTERN, WORKFLOW_PATTERN, DOC_PATTERN), "context", required=False
+    )
+    if set(context) & set(targets):
+        raise FactoryStop("Factory context must not repeat a target")
+    return context
+
+
+def _section(body: str, heading: str, *, required: bool) -> list[str] | None:
     lines = _normalize(body).split("\n")
-    if lines.count(TARGET_HEADING) != 1:
-        raise FactoryStop("Issue must contain exactly one Factory targets section")
-    targets: list[str] = []
-    for line in lines[lines.index(TARGET_HEADING) + 1 :]:
+    count = lines.count(heading)
+    if count > 1 or (required and count != 1):
+        raise FactoryStop(f"Issue must contain exactly one {heading[3:]} section")
+    if count == 0:
+        return None
+    paths: list[str] = []
+    for line in lines[lines.index(heading) + 1 :]:
         if line.startswith("#"):
             break
         if not line.strip():
             continue
         match = re.fullmatch(r"- `([^`]+)`", line.rstrip())
         if match is None:
-            raise FactoryStop("Factory targets must be a list of backticked paths")
-        targets.append(match.group(1))
-    return validate_targets(targets)
+            raise FactoryStop(f"{heading[3:]} must be a list of backticked paths")
+        paths.append(match.group(1))
+    return paths
+
+
+def parse_targets(body: str) -> tuple[str, ...]:
+    return validate_targets(_section(body, TARGET_HEADING, required=True))
+
+
+def parse_context(body: str, targets: tuple[str, ...]) -> tuple[str, ...]:
+    paths = _section(body, CONTEXT_HEADING, required=False)
+    return validate_context(paths or [], targets) if paths is not None else ()
 
 
 def check_targets_in_checkout(
@@ -186,8 +228,13 @@ def check_issue(api: Api, repo: str, data: Any, root: Path) -> Issue:
     if not isinstance(permission, dict) or permission.get("role_name") not in MAINTAINER_ROLES:
         raise FactoryStop("Issue author is not a maintainer")
     targets = parse_targets(body)
+    context = parse_context(body, targets)
     check_targets_in_checkout(root, targets)
-    return Issue(data["number"], title, body, targets, issue_digest(title, body))
+    check_targets_in_checkout(root, context, MAX_CONTEXT_BYTES)
+    for path in context:
+        if not (root / path).is_file():
+            raise FactoryStop("Factory context file does not exist")
+    return Issue(data["number"], title, body, targets, issue_digest(title, body), context)
 
 
 def select_oldest_eligible(
@@ -211,6 +258,18 @@ def select_oldest_eligible(
     return None
 
 
+def select_specific(api: Api, repo: str, number: int, root: Path) -> Issue:
+    """Select an explicitly requested issue; unlike the oldest-first scan, ineligibility fails."""
+    if number <= 0:
+        raise FactoryStop("Issue number must be positive")
+    issue = check_issue(api, repo, api(f"/repos/{repo}/issues/{number}"), root)
+    if issue.number != number:
+        raise FactoryStop("Issue number mismatch")
+    if f"{BRANCH_PREFIX}{number}" in claimed_heads(api, repo):
+        raise FactoryStop("Factory branch or pull request already exists")
+    return issue
+
+
 def verify_issue(
     api: Api, repo: str, number: int, expected_digest: str, root: Path, *, unclaimed: bool = True
 ) -> Issue:
@@ -226,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Select or verify a factory issue")
     commands = parser.add_subparsers(dest="command", required=True)
     select = commands.add_parser("select")
+    select.add_argument("--issue", type=int, default=None)
     fetch = commands.add_parser("fetch")
     for command in (select, fetch):
         command.add_argument("--repo", required=True)
@@ -237,9 +297,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         api = GitHubApi(os.environ.get("GH_TOKEN", ""))
         if args.command == "select":
-            issue = select_oldest_eligible(
-                api, args.repo, args.root, lambda message: print(message, file=sys.stderr)
-            )
+            if args.issue is not None:
+                issue: Issue | None = select_specific(api, args.repo, args.issue, args.root)
+            else:
+                issue = select_oldest_eligible(
+                    api, args.repo, args.root, lambda message: print(message, file=sys.stderr)
+                )
             if issue is None:
                 print("found=false")
             else:
