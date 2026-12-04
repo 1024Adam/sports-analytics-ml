@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sports_ml.core.data.locks import file_lock
 from sports_ml.core.data.tables import write_text_atomic
 from sports_ml.core.errors import UserInputError
+from sports_ml.core.formatting import format_game_start
 from sports_ml.core.watchlist.watchlist_today import EventStatus, WatchlistTodayResult
 
 
@@ -39,6 +40,7 @@ class EmailSettings:
 @dataclass(frozen=True)
 class EmailRow:
     date: str
+    time: str
     sport: str
     league: str
     matchup: str
@@ -120,7 +122,7 @@ def email_rows(result: WatchlistTodayResult, tz: tzinfo | None) -> list[EmailRow
     for game in result.games:
         event = game.event
         kickoff = game.kickoff_utc
-        date_text = kickoff.astimezone(tz).strftime("%Y-%m-%d") if kickoff else "?"
+        date_text, time_text = format_game_start(kickoff)
         matchup = f"{event.away_team} @ {event.home_team}"
         if event.event_seq > 1:
             matchup += f" (G{event.event_seq})"
@@ -165,6 +167,7 @@ def email_rows(result: WatchlistTodayResult, tz: tzinfo | None) -> list[EmailRow
         rows.append(
             EmailRow(
                 date_text,
+                time_text,
                 event.sport,
                 event.league.upper(),
                 matchup,
@@ -193,6 +196,7 @@ def _warnings(result: WatchlistTodayResult) -> list[str]:
 def _row_cells(row: EmailRow, has_draw: bool) -> list[str]:
     values = [
         row.date,
+        row.time,
         row.sport,
         row.league,
         row.matchup,
@@ -219,9 +223,9 @@ def _html_table(rows: list[EmailRow], headers: list[str], has_draw: bool) -> str
         cells: list[str] = []
         for column, value in enumerate(_row_cells(row, has_draw)):
             style = "padding:12px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top;"
-            if column >= 5:
+            if column >= 6:
                 style += "text-align:right;white-space:nowrap;"
-            if column in (3, 4):
+            if column in (4, 5):
                 style += "font-weight:600;"
             cells.append(f'<td style="{style}">{html.escape(value)}</td>')
         color = "#ffffff" if index % 2 == 0 else "#f8fafc"
@@ -295,7 +299,7 @@ def _html_report(
         "SPORTS ANALYTICS ML</p>"
         '<h1 style="margin:0 0 8px;font-size:26px;">Your watched games</h1>'
         f'<p style="margin:0;color:#cbd5e1;font-size:14px;">{day_label} &middot; {count_label}'
-        " &middot; Local time</p></td></tr>"
+        " &middot; Game times in the sender's local timezone</p></td></tr>"
         '<tr><td style="padding:20px 16px;">' + content + "</td></tr>"
         '<tr><td style="padding:16px 24px;border-top:1px solid #e2e8f0;'
         'color:#64748b;font-size:12px;line-height:1.6;">'
@@ -323,7 +327,15 @@ def compose_email(
     message["Date"] = format_datetime(clock)
 
     has_draw = any(row.draw is not None for row in rows)
-    headers = ["Date", "Sport", "League", "Matchup", "Prediction", "P(Away)"]
+    headers = [
+        "Date (local)",
+        "Time (local)",
+        "Sport",
+        "League",
+        "Matchup",
+        "Prediction",
+        "P(Away)",
+    ]
     if has_draw:
         headers.append("P(Draw)")
     headers.append("P(Home)")
@@ -359,6 +371,7 @@ def _slate_fingerprint(
         "rows": [
             {
                 "date": row.date,
+                "time": row.time,
                 "sport": row.sport,
                 "league": row.league,
                 "matchup": row.matchup,

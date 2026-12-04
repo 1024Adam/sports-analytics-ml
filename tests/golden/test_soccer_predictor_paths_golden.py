@@ -54,7 +54,7 @@ def _error(root: Path, call: Callable[[], Any]) -> tuple[str, str]:
 
 
 def _preds(preds: list[Any]) -> list[Any]:
-    return [p.model_dump() for p in preds]
+    return [p.model_dump(exclude={"start_time_utc"}) for p in preds]
 
 
 def _case_slate(root: Path) -> Any:

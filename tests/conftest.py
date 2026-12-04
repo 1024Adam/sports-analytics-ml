@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from functools import partial
@@ -24,6 +25,20 @@ def isolated_workspace_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
     )
     with patch.dict(os.environ):
         yield
+
+
+@pytest.fixture
+def machine_timezone(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Set the process-local timezone and restore it after the test."""
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", request.param)
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
 
 
 @pytest.fixture

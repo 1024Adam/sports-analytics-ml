@@ -18,6 +18,7 @@ from sports_ml.core.modeling.predictor import (
     ScheduleSpec,
     append_ledger_row,
     coalesce_right_columns,
+    scheduled_start_time,
     select_next_team_games,
     split_away_home,
     split_matchup_filter,
@@ -121,6 +122,89 @@ def test_base_predictor_keeps_models_and_settings(tmp_path: Path) -> None:
         settings=settings,
     )
     assert base.stage1_model is s1 and base.stage2_model is s2 and base.settings is settings
+
+
+def test_kickoff_matches_exact_league_and_doubleheader_game() -> None:
+    day = date(2026, 7, 14)
+    early = datetime(2026, 7, 14, 17, tzinfo=UTC)
+    late = datetime(2026, 7, 15, 0, 30, tzinfo=UTC)
+    games = pl.DataFrame(
+        {
+            "game_date": [day, day, day],
+            "home_team": ["AAA"] * 3,
+            "away_team": ["BBB"] * 3,
+            "league": ["MLB", "MLB", "NPB"],
+            "event_seq": [1, 2, 2],
+            "start_time_utc": [early, late, early],
+        }
+    )
+    assert (
+        scheduled_start_time(
+            games,
+            home_team="AAA",
+            away_team="BBB",
+            day=day,
+            date_col="game_date",
+            league="mlb",
+            event_seq=2,
+        )
+        == late
+    )
+    assert (
+        scheduled_start_time(
+            games,
+            home_team="AAA",
+            away_team="BBB",
+            day=day,
+            date_col="game_date",
+        )
+        is None
+    )
+    assert (
+        scheduled_start_time(
+            games,
+            home_team="AAA",
+            away_team="BBB",
+            day=date(2026, 7, 16),
+            date_col="game_date",
+            league="mlb",
+            event_seq=2,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("kickoff", [None, datetime(2026, 1, 15, 12)])
+def test_missing_or_naive_schedule_kickoff_is_not_inferred(kickoff: datetime | None) -> None:
+    games = pl.DataFrame(
+        {
+            "game_date": [date(2026, 1, 15)],
+            "home_team": ["AAA"],
+            "away_team": ["BBB"],
+            "start_time_utc": [kickoff],
+        }
+    )
+    assert (
+        scheduled_start_time(
+            games,
+            home_team="AAA",
+            away_team="BBB",
+            day=date(2026, 1, 15),
+            date_col="game_date",
+        )
+        is None
+    )
+
+
+def test_schedule_predictor_reads_matched_silver_kickoff(
+    predictor: tuple[_FakePredictor, date],
+) -> None:
+    fake, today = predictor
+    day = today + timedelta(days=1)
+    assert fake._scheduled_start_time("AAA", "CCC", day) == datetime.combine(
+        day, datetime.min.time(), tzinfo=UTC
+    ) + timedelta(hours=23)
+    assert fake._scheduled_start_time("AAA", "BBB", day) is None
 
 
 def test_matchup_parsers() -> None:

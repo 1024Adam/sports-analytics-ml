@@ -181,7 +181,11 @@ invalidation, and locking details.
 
 ### 3.4 Interpreting output
 
-1. **Stage 1 table:** `Date`, `Matchup`, `P(Away)`, `P(Home)` (and `P(Draw)` for soccer).
+1. **Stage 1 table:** `Date (local)`, `Time (local)`, `Matchup`, `P(Away)`, `P(Home)` (and `P(Draw)` for soccer).
+   Game dates and kickoff times use the timezone of the machine running the command, including
+   daylight-saving changes and a timezone abbreviation (for example `7:30 PM EST`, `8:30 PM EDT`,
+   or `12:30 AM UTC`). An absent, ambiguous, or timezone-naive kickoff is shown as `Unknown`;
+   no kickoff is inferred from a date or a synthesized feature row.
 2. **Confidence & lineup warnings:**
    - *Starting goalie status:* `CONFIRMED` (`CONFIRMED_NHL_OFFICIAL` / `CONFIRMED_MORNING_SKATE`) or `PROJECTED_HEURISTIC`.
    - *Data freshness:* MoneyPuck xG current, or NHL API boxscore fallback (`has_moneypuck_xg = False`).
@@ -235,6 +239,9 @@ uv run sports-ml predict --watched --today --email
   A missing file is fine; an unreadable file fails with a usage error.
 - `--email` requires `--watched --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
 - The message contains plain-text and HTML versions of the console slate, live/data-source warnings, and status notes for started, final, postponed, cancelled, or skipped games.
+- Both email alternatives show the same `Date (local)` and `Time (local)` columns as the console,
+  using the sender machine's timezone, not the recipient's. `SPORTS_ML_TIMEZONE`/`--timezone`
+  still controls which calendar day `--today` selects; it does not override displayed game times.
 - The HTML report uses inline email-friendly styling: a dated header, a striped probability
   table, historical game notes, and a highlighted warnings panel. On narrow screens, the
   table can scroll horizontally while the rest of the report stays within the viewport.

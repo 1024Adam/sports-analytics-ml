@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from sports_ml.config import Settings
 from sports_ml.core.data.cache import resolve_cache_read_path
@@ -65,6 +65,7 @@ class SoccerMatchupPrediction(BaseModel):
 
     match_id: int | None = None
     match_date: date
+    start_time_utc: AwareDatetime | None = None
     home_team: str
     away_team: str
     home_win_prob: float
@@ -309,6 +310,7 @@ class SoccerMatchupPredictor(
         pred_obj = SoccerMatchupPrediction(
             match_id=match_id_val,
             match_date=match_date,
+            start_time_utc=self._scheduled_start_time(home_code, away_code, match_date),
             home_team=home_code,
             away_team=away_code,
             home_win_prob=home_prob,

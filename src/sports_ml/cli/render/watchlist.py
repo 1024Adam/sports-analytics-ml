@@ -21,7 +21,7 @@ from rich.table import Table
 
 from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import ExecutionBudget
-from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.formatting import format_game_start, format_outcome_probabilities
 from sports_ml.core.watchlist.email import (
     EmailDeliveryError,
     EmailSettings,
@@ -142,7 +142,8 @@ def render_watchlist_table(
     """Single chronological table: date, sport, league, matchup, prediction and probabilities."""
     has_draw = any(r.draw for r in rows)
     table = Table(title=title)
-    table.add_column("Date", style="white", no_wrap=True)
+    table.add_column("Date (local)", style="white", no_wrap=True)
+    table.add_column("Time (local)", no_wrap=True)
     table.add_column("Sport", no_wrap=True)
     table.add_column("League", no_wrap=True)
     table.add_column("Matchup", style="cyan", no_wrap=True)
@@ -162,7 +163,7 @@ def render_watchlist_table(
             if has_draw and not r.draw:
                 cells[1] = "—"
         values = [
-            r.when.astimezone().strftime("%Y-%m-%d") if r.when else "?",
+            *format_game_start(r.when),
             r.sport,
             r.league.upper(),
             r.matchup,

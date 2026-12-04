@@ -162,5 +162,9 @@ To eliminate early-season variance (Matchweeks 1–8) and handle promoted clubs 
 
 ## CLI Prediction Output
 
-Run `sports-ml predict --sport soccer` for the default table (`Date`, `Matchup`, `Prediction`, `P(Away)`, `P(Draw)`, `P(Home)`). Add `--verbose` to include expected goals (away-home) and lineup status (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
+Run `sports-ml predict --sport soccer` for the default table (`Date (local)`, `Time (local)`, `Matchup`, `Prediction`, `P(Away)`, `P(Draw)`, `P(Home)`). Add `--verbose` to include expected goals (away-home) and lineup status (away-home). Prediction warnings are hidden by default; add `--show-warnings` to print them.
+
+Prediction results expose an optional timezone-aware `start_time_utc` from the uniquely matched
+Silver schedule row. Missing or ambiguous kickoffs are not inferred from synthesized features.
+Dates and times are displayed in the command machine's local timezone (also in watched-game email).
 

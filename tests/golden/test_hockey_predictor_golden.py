@@ -31,7 +31,7 @@ def _prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
 
 
 def _dump(pred: MatchupPrediction) -> str:
-    return digest(pred.model_dump())
+    return digest(pred.model_dump(exclude={"start_time_utc"}))
 
 
 def _predictor_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:

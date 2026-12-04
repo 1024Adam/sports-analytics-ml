@@ -180,6 +180,41 @@ def read_silver_schedule(spec: ScheduleSpec, settings: Settings) -> pl.DataFrame
     return pl.read_parquet(path)
 
 
+def scheduled_start_time(
+    games: pl.DataFrame,
+    *,
+    home_team: str,
+    away_team: str,
+    day: date,
+    date_col: str,
+    league: str | None = None,
+    event_seq: int | None = None,
+) -> datetime | None:
+    """Read kickoff only from a uniquely matched schedule row, never a synthesized feature."""
+    if not {date_col, "home_team", "away_team", "start_time_utc"}.issubset(games.columns):
+        return None
+    match = (
+        (pl.col(date_col) == day)
+        & (pl.col("home_team") == home_team)
+        & (pl.col("away_team") == away_team)
+    )
+    if league is not None:
+        if "league" not in games.columns:
+            return None
+        match &= pl.col("league").str.to_uppercase() == league.upper()
+    if event_seq is not None:
+        if "event_seq" not in games.columns:
+            return None
+        match &= pl.col("event_seq") == event_seq
+    rows = games.filter(match)
+    if rows.height != 1:
+        return None
+    value = rows["start_time_utc"][0]
+    if isinstance(value, datetime) and value.utcoffset() is not None:
+        return value.astimezone(UTC)
+    return None
+
+
 def select_next_team_games(
     team_games: pl.DataFrame,
     *,
@@ -224,6 +259,18 @@ class ScheduleMatchupPredictor(BaseMatchupPredictor[S1, S2], Generic[S1, S2, P])
     """
 
     schedule: ClassVar[ScheduleSpec]
+
+    def _scheduled_start_time(self, home_team: str, away_team: str, day: date) -> datetime | None:
+        path = self.settings.paths.silver_dir / self.schedule.sport / self.schedule.table
+        if not path.exists():
+            return None
+        return scheduled_start_time(
+            pl.read_parquet(path),
+            home_team=home_team,
+            away_team=away_team,
+            day=day,
+            date_col=self.schedule.date_col,
+        )
 
     def _normalize_team(self, team: str) -> str:
         raise NotImplementedError

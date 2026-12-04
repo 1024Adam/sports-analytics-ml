@@ -22,6 +22,7 @@ from sports_ml.core.modeling.ledger import run_matchups
 from sports_ml.core.modeling.predictor import (
     BaseMatchupPredictor,
     append_ledger_row,
+    scheduled_start_time,
     split_away_home,
 )
 from sports_ml.core.modeling.registry import ModelRegistry
@@ -231,6 +232,15 @@ class BaseballMatchupPredictor(
             event_seq=event_seq,
             resolved_lg=resolved_lg,
             game_date=game_date,
+            start_time_utc=scheduled_start_time(
+                games_df,
+                home_team=home_code,
+                away_team=away_code,
+                day=game_date,
+                date_col="game_date",
+                league=resolved_lg,
+                event_seq=event_seq,
+            ),
             home_code=home_code,
             away_code=away_code,
             home_resolved=home_resolved,

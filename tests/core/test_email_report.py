@@ -93,7 +93,8 @@ class FakeSMTP:
         self.quitted = True
 
 
-def test_compose_multipart_matches_console_columns_and_has_headers() -> None:
+@pytest.mark.parametrize("machine_timezone", ["America/New_York"], indirect=True)
+def test_compose_multipart_matches_console_columns_and_has_headers(machine_timezone: None) -> None:
     message = compose_email(
         _settings(),
         _result(),
@@ -111,12 +112,13 @@ def test_compose_multipart_matches_console_columns_and_has_headers() -> None:
     html = next(part for part in parts if part.get_content_type() == "text/html")
     plain = text.get_content()
     html_text = html.get_content()
-    assert "Date | Sport | League | Matchup | Prediction | P(Away) | P(Home)" in plain
+    assert "Date (local) | Time (local) | Sport | League | Matchup | Prediction | P(Away)" in plain
     assert "2026-03-14" in plain
     assert "VGK" in plain
     assert "live sync failed" in plain
     assert re.findall(r"<th\b[^>]*>([^<]*)</th>", html_text) == [
-        "Date",
+        "Date (local)",
+        "Time (local)",
         "Sport",
         "League",
         "Matchup",
@@ -128,6 +130,7 @@ def test_compose_multipart_matches_console_columns_and_has_headers() -> None:
     assert "P(Draw)" not in html_text
     assert "app-secret" not in plain
     assert "app-secret" not in html_text
+    assert "11:30 PM EDT" in plain and "11:30 PM EDT" in html_text
 
 
 @pytest.mark.parametrize("draw", [None, 0.15])
@@ -167,7 +170,7 @@ def test_html_preserves_rows_and_escapes_historical_notes_and_warnings(
     plain = plain_part.get_content()
     markup = html_part.get_content()
     assert len(re.findall(r"<td\b", markup.split('<table id="games"')[1].split("</table>")[0])) == (
-        2 * (8 if draw is not None else 7)
+        2 * (9 if draw is not None else 8)
     )
     assert ("P(Draw)" in markup) == (draw is not None)
     for text in ("VGK @ COL (G2)", "COL (saved)", "FINAL", "historical"):

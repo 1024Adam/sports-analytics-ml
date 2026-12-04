@@ -8,7 +8,7 @@ import polars as pl
 from rich.console import Console
 from rich.table import Table
 
-from sports_ml.core.formatting import format_outcome_probabilities
+from sports_ml.core.formatting import format_game_start, format_outcome_probabilities
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport
 from sports_ml.core.reporting import render_market_disagreement_table
 from sports_ml.sports.hockey.models.predictor import MatchupPrediction, PlayerMatchupProjections
@@ -16,7 +16,8 @@ from sports_ml.sports.hockey.models.predictor import MatchupPrediction, PlayerMa
 
 def _game_table(predictions: Sequence[MatchupPrediction], *, verbose: bool) -> Table:
     game_table = Table(title="Stage 1 — Calibrated Game Win Probabilities")
-    game_table.add_column("Date", style="white", no_wrap=True)
+    game_table.add_column("Date (local)", style="white", no_wrap=True)
+    game_table.add_column("Time (local)", no_wrap=True)
     game_table.add_column("Matchup", style="cyan", no_wrap=True)
     game_table.add_column("Prediction", justify="center")
     game_table.add_column("P(Away)", justify="right")
@@ -33,7 +34,7 @@ def _game_table(predictions: Sequence[MatchupPrediction], *, verbose: bool) -> T
             pred.away_team if pred.away_win_prob >= pred.home_win_prob else pred.home_team
         )
         row = [
-            pred.game_date.isoformat(),
+            *format_game_start(pred.start_time_utc, pred.game_date),
             f"{pred.away_team} @ {pred.home_team}",
             predicted_team,
             away_probability,
