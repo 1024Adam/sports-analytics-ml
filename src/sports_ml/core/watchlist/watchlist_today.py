@@ -4,6 +4,8 @@ Sport-agnostic orchestration over `WatchlistSportAdapter` hooks. The invariants:
 
 * the schedule is enumerated *before* any predictor runs, so nothing unrelated is predicted or
   written to a ledger;
+* a sport's full sync runs before its slate is built, unless a live schedule read and the cached
+  schedule both confirm no watched game is still open (see `watchlist_discovery.py`);
 * "today" is the machine's local calendar day, applied to the actual UTC kickoff;
 * a game whose kickoff has passed (or that is final, postponed, cancelled or ambiguous) is never
   predicted; its latest *verifiable* pregame ledger row is shown instead, or an explicit
@@ -21,7 +23,6 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from datetime import time as dtime
-from enum import StrEnum
 from typing import Any
 
 from sports_ml.core.data.concurrency import ExecutionBudget, map_ordered, use_budget
@@ -33,26 +34,12 @@ from sports_ml.core.watchlist.watchlist import (
     WatchedTeam,
     WatchlistSportAdapter,
 )
+from sports_ml.core.watchlist.watchlist_discovery import confirm_slate_without_sync
 from sports_ml.core.watchlist.watchlist_saved import SavedPick as SavedPick
 from sports_ml.core.watchlist.watchlist_saved import as_utc as as_utc
 from sports_ml.core.watchlist.watchlist_saved import select_pregame_row as select_pregame_row
-
-
-class EventStatus(StrEnum):
-    UPCOMING = "UPCOMING"
-    STARTED = "STARTED"
-    FINAL = "FINAL"
-    POSTPONED = "POSTPONED"
-    CANCELLED = "CANCELLED"
-    UNKNOWN = "UNKNOWN"
-    UNRELIABLE_KICKOFF = "UNRELIABLE_KICKOFF"
-
-
-_FINAL_STATES = frozenset({"FINAL", "OFF", "F", "FT", "COMPLETED", "COMPLETE"})
-_POSTPONED_STATES = frozenset({"POSTPONED", "PPD", "POSTPONE", "DELAYED_POSTPONED"})
-_CANCELLED_STATES = frozenset({"CANCELLED", "CANCELED", "CANC", "ABANDONED"})
-_LIVE_STATES = frozenset({"LIVE", "IN_PROGRESS", "INPROGRESS", "CRIT", "PROGRESS"})
-_FUTURE_STATES = frozenset({"FUT", "PRE", "SCHEDULED", "NS", "PREVIEW", "PREGAME"})
+from sports_ml.core.watchlist.watchlist_status import EventStatus as EventStatus
+from sports_ml.core.watchlist.watchlist_status import classify_event as classify_event
 
 # Skip reasons that count as failures for the exit code (a missing kickoff is only reported).
 FAILURE_REASONS = frozenset(
@@ -75,25 +62,6 @@ def local_day_bounds(now: datetime, tz: tzinfo | None = None) -> tuple[date, dat
         return aware.astimezone(UTC)
 
     return day, midnight(day), midnight(day + timedelta(days=1))
-
-
-def classify_event(event: ScheduledEvent, now: datetime) -> EventStatus:
-    """Status from the actual kickoff and the source state; never from `game_date` alone."""
-    state = event.state.strip().upper()
-    if state in _POSTPONED_STATES:
-        return EventStatus.POSTPONED
-    if state in _CANCELLED_STATES:
-        return EventStatus.CANCELLED
-    if state in _FINAL_STATES:
-        return EventStatus.FINAL
-    if event.kickoff_utc is None:
-        return EventStatus.UNRELIABLE_KICKOFF
-    started = as_utc(event.kickoff_utc) <= as_utc(now)
-    if state in _LIVE_STATES:
-        return EventStatus.STARTED if started else EventStatus.UNKNOWN
-    if state in _FUTURE_STATES:
-        return EventStatus.STARTED if started else EventStatus.UPCOMING
-    return EventStatus.UNKNOWN
 
 
 @dataclass
@@ -228,6 +196,29 @@ def _sync_sport(
         say(f"{sport}: sync done in {time.perf_counter() - started:.0f}s")
 
 
+def _sync_unless_settled(
+    adapter: WatchlistSportAdapter,
+    sport: str,
+    teams: Sequence[WatchedTeam],
+    result: WatchlistTodayResult,
+    window: tuple[date, datetime, datetime],
+    now: datetime,
+    say: Callable[[str], None],
+) -> None:
+    """Run the full sync unless a live schedule read confirms nothing is left to predict."""
+    if adapter.discover_slate is None:
+        _sync_sport(adapter, sport, result, say)
+        return
+    started = time.perf_counter()
+    decision = confirm_slate_without_sync(adapter, teams, window, now)
+    elapsed = time.perf_counter() - started
+    if decision.sync_required:
+        say(f"{sport}: schedule check took {elapsed:.1f}s; full sync needed ({decision.reason})")
+        _sync_sport(adapter, sport, result, say)
+    else:
+        say(f"{sport}: slate confirmed in {elapsed:.1f}s; skipping full sync ({decision.reason})")
+
+
 def _slate_for_today(
     sport: str,
     teams: Sequence[WatchedTeam],
@@ -349,7 +340,7 @@ def _run_sport_today(
             )
         return
 
-    _sync_sport(adapter, sport, result, say)
+    _sync_unless_settled(adapter, sport, teams, result, window, now, say)
 
     try:
         events = list(adapter.list_events())

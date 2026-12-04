@@ -218,12 +218,32 @@ uv run sports-ml predict --watched --today                   # every watched-tea
 ```
 
 - `--today` (only with `--watched`; rejects `--games`) shows all of today's watched-team games, including started/finished ones. Games not yet started get a normal pregame prediction (recorded once); started/final/postponed/cancelled games show status plus the latest *verified* pregame ledger row (labelled historical), else `no verified pregame prediction`. It never generates a prediction for a started game, treats a missing kickoff as `UNRELIABLE_KICKOFF`, and warns visibly when a live sync failed (cached schedules may be incomplete). No watched-team games today is a successful empty result.
+- `--today` skips a sport's full live sync when a cheap live schedule read that bypasses cache freshness and the cached Silver schedule both show no still-open watched game in the local-day window (empty or status-only slate); any doubt (failed/unsupported read, e.g. a watched NPB club, an upcoming/unknown/kickoff-less game, a game the cache has not seen or lists differently) runs the full sync as before. `--debug` prints the per-sport decision and timing. Request counts and timings for the no-game and one-upcoming-game cases can be replayed with the `watched_today_*` scenarios of `benchmarks/baseline.py` (see [Benchmark](#benchmark-watched-today)).
 - Entries are keyed by `(sport, league, team)` and stored in `config/watchlist.toml` (git-ignored; `SPORTS_ML_WATCHLIST_FILE` overrides the path). An empty list prints a hint and exits 0.
 - `--watched` cannot be combined with `--sport`, `--team`, `--matchup`, or `--date`; `--games N` (default 1), `--include-players`, and `--offline` apply to every sport.
 - Output: one chronological table across all sports (Date (local), Sport, League, Matchup, Prediction, P(Away), P(Home); a P(Draw) column appears only when a soccer/NPB row has draws; `--verbose` adds expected score). Per-sport extras (`--include-players` Stage 2 tables, `--show-warnings`, football QB cards) print after it. Predictions come from the same `predict_team_next_games` calls and ledger appends as `predict --sport X --team Y --games N`.
 - Relay `SKIPPED` rows to the user: `NO_UPCOMING_GAME`, `NO_TRAINED_ARTIFACTS` (train that sport, [section 2](#2-build-features--train-models)), or `SOURCE_UNAVAILABLE` (re-run ingestion, [section 1](#1-ingest-data)). The exit code is non-zero only when every watched team failed.
 
 See the [README](../README.md) for full watchlist and concurrency-control details.
+
+<a id="benchmark-watched-today"></a>
+**Benchmark (`--today` sync avoidance).** Per sport, the old path always ran the full current-season sync (hockey: schedule week + 15 days of schedules + reconciliation; soccer: FPL/Football-Data/Understat feeds + reconciliation; baseball: MLB season + NPB calendar + reconciliation; football: nflverse assets, odds, weather, forecasts). The new path costs one fresh schedule request per sport (cache freshness bypassed) (hockey 1 request, soccer 2 FPL requests with the 1-hour bootstrap cache, baseball 1 MLB request, football 1 `games.csv` download) and then either skips the sync (empty/status-only slate: no predictor load, no Silver/Gold writes, so ~1 request instead of a full sync) or runs the unchanged full sync (one-upcoming-game sport: the same work plus the one schedule request). The offline regression tests (`tests/core/watchlist/test_watchlist_discovery.py`) assert exactly that: an inactive sport records 0 sync calls and 0 predictor loads, an active sport records 1 sync, and outputs/ledger writes match the no-discovery baseline. Wall-clock numbers depend on cache state, data size, providers and parallelism, so measure them on your lakehouse with the isolated-copy harness (each run starts from a fresh copy, with provider replay):
+
+```bash
+uv run python benchmarks/baseline.py --scenarios watched_today_hockey_soccer_replay watched_today_hockey_soccer_replay_seq --runs 5 --output /tmp/after.json
+uv run python benchmarks/baseline.py --code-root <worktree of origin/main> --scenarios watched_today_hockey_soccer_replay_seq --runs 5 --output /tmp/before.json
+```
+
+Compare `median_elapsed_s` and the per-host request counts for a day with no watched games and a day with one.
+
+Measured result (2026-12-04, hockey + soccer ARS, lakehouse from `ingest --from-year 2000` and trained with `refresh`, 150 ms replayed latency, 3 runs each, fresh lakehouse copy per run). Output hash, Silver fingerprint and (for the active case) the hockey prediction ledger fingerprint are identical before and after:
+
+| Scenario | `origin/main` | This change |
+| --- | --- | --- |
+| No watched game today (hockey COL + soccer ARS) | 44.5 s, 5 requests | 2.5 s, 2 requests |
+| Hockey NYI plays later today + idle soccer ARS (full prediction, ledger write) | 61.7 s, 7 requests | 58.9 s, 6 requests |
+
+In the active case the hockey sync, feature build and prediction still run unchanged (about 55 s of the total, dominated by hockey); only the idle soccer sync (Understat requests, reconciliation) disappears, and one extra schedule request is made per sport, so the gain is modest because soccer runs concurrently with hockey. (`origin/main` also requested 3 unreplayable Understat URLs.) Baseball and football are not covered by the replay scenarios; an on-demand run with a real watchlist (hockey COL/TOR, football BUF/DEN, MLB TOR, no games today, live providers) took 4.1 s on this change, with every sport reporting `slate confirmed ... skipping full sync`. Live providers (no replay), real watchlist (hockey COL/TOR/SJS, football BUF/DEN, MLB TOR) with SJS @ NYI later the same day, one run each on identical fresh lakehouse copies, `--debug`: `origin/main` 65.6 s (hockey sync 51 s, baseball 44 s, football 11 s, concurrent), this change 43.2 s (hockey schedule check 0.2 s then the unchanged 31 s hockey sync; football and baseball `slate confirmed ... skipping full sync` in about 1 s). The printed table and the ledger row (apart from its timestamp) are identical; peak memory 2.1 GB to 1.4 GB. Single runs with live provider variance, so treat the seconds as indicative. Target derived from the baseline: an idle or status-only sport costs at most one schedule request and a few seconds (met: 0.6-1.4 s per sport), and an active sport costs its previous full sync plus that one request (met). Replay latency is simulated, so absolute times will differ on live providers.
 
 ---
 

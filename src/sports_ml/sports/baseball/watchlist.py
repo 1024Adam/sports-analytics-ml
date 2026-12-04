@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from typing import Any
 
 from sports_ml.config import Settings
@@ -16,6 +17,7 @@ from sports_ml.core.watchlist.watchlist import (
 )
 from sports_ml.core.watchlist.watchlist_silver import (
     build_silver_adapter,
+    events_from_frame,
     predict_matchup_event,
     predict_next_games,
 )
@@ -23,6 +25,30 @@ from sports_ml.sports.baseball.constants import (
     get_baseball_club_metadata,
     normalize_baseball_team,
 )
+
+
+def _live_slate(
+    settings: Settings, teams: Sequence[WatchedTeam], start: datetime, end: datetime
+) -> list[ScheduledEvent] | None:
+    """MLB days straight from StatsAPI; `None` when a watched club is outside MLB.
+
+    NPB publishes only a scraped season calendar (no cheap per-day feed), so a watched NPB club
+    always takes the full sync.
+    """
+    from sports_ml.sports.baseball.ingestion.mlb.api import MLBStatsAPIClient
+    from sports_ml.sports.baseball.ingestion.mlb.schedule import parse_mlb_schedule_payload
+
+    if any(t.league.lower() != "mlb" for t in teams):
+        return None
+    client = MLBStatsAPIClient(cache_dir=settings.paths.raw_dir / "baseball" / "mlb_api")
+    payload = client.fetch_schedule_live((start - timedelta(days=1)).date(), end.date())
+    return events_from_frame(
+        parse_mlb_schedule_payload(payload),
+        sport="baseball",
+        league="MLB",
+        id_col="game_id",
+        date_col="game_date",
+    )
 
 
 def build_watchlist_adapter(
@@ -48,6 +74,11 @@ def build_watchlist_adapter(
             event_seq=ev.event_seq,
         )
 
+    def discover(
+        teams: Sequence[WatchedTeam], start: datetime, end: datetime
+    ) -> Sequence[ScheduledEvent] | None:
+        return _live_slate(settings, teams, start, end)
+
     return build_silver_adapter(
         settings,
         sport="baseball",
@@ -68,6 +99,7 @@ def build_watchlist_adapter(
         predict=predict,
         predict_event=predict_event,
         persist=lambda p, pred: p._append_to_prediction_ledger(pred),
+        discover_slate=None if offline else discover,
     )
 
 
