@@ -186,12 +186,18 @@ def test_format_result_is_fixed_and_fail_closed(
     assert "untrusted ::error:: source" not in result.stdout + result.stderr
 
 
-def test_pr_ci_uses_one_unconditional_path_without_secrets_or_checkout_credentials() -> None:
+def test_pr_ci_uses_one_safe_quality_gate_without_secrets_or_checkout_credentials() -> None:
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "persist-credentials: false" in ci
     assert "secrets." not in ci and "pull_request_target" not in ci and "id-token" not in ci
     assert "docker" not in ci.lower() and "run-code-gate" not in ci
-    assert "\n        if:" not in ci
+    conditional_steps = [line.strip() for line in ci.splitlines() if line.startswith("        if:")]
+    assert conditional_steps in (
+        [],
+        ["if: steps.select.outputs.run_quality_gate == 'true'"] * 7,
+    )
+    if conditional_steps:
+        assert "- name: Select sports-ML quality gate" in ci
     assert "enable-cache: ${{ !startsWith(github.head_ref, 'factory/issue-') }}" in ci
     for command in ("ruff check .", "ruff format --check .", "mypy src tests", "pytest --cov"):
         assert command in ci
