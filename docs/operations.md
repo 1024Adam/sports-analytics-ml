@@ -235,6 +235,10 @@ uv run sports-ml predict --watched --today --email
   A missing file is fine; an unreadable file fails with a usage error.
 - `--email` requires `--watched --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
 - The message contains plain-text and HTML versions of the console slate, live/data-source warnings, and status notes for started, final, postponed, cancelled, or skipped games.
+- The HTML report uses inline email-friendly styling: a dated header, a striped probability
+  table, historical game notes, and a highlighted warnings panel. On narrow screens, the
+  table can scroll horizontally while the rest of the report stays within the viewport.
+  The plain-text alternative remains available for clients that do not display HTML.
 - An empty slate is emailed by default. `--no-email-on-empty` skips it successfully. `--force-email` sends again when the dated recipient/slate fingerprint is already marked sent.
 - Sent markers are stored under `data/predictions/email_sent/`. A failed SMTP send does not create a marker.
 - Gmail uses a 16-character app password (not the normal account password), and SMTP must use port `587` with STARTTLS or `465` with SSL.

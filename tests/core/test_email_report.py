@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import smtplib
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -21,6 +23,7 @@ from sports_ml.core.watchlist.email import (
     validate_timezone,
 )
 from sports_ml.core.watchlist.watchlist import ScheduledEvent
+from sports_ml.core.watchlist.watchlist_saved import SavedPick
 from sports_ml.core.watchlist.watchlist_today import (
     EventStatus,
     WatchedGame,
@@ -112,11 +115,69 @@ def test_compose_multipart_matches_console_columns_and_has_headers() -> None:
     assert "2026-03-14" in plain
     assert "VGK" in plain
     assert "live sync failed" in plain
-    assert "<th>Date</th>" in html_text
+    assert re.findall(r"<th\b[^>]*>([^<]*)</th>", html_text) == [
+        "Date",
+        "Sport",
+        "League",
+        "Matchup",
+        "Prediction",
+        "P(Away)",
+        "P(Home)",
+    ]
     assert "P(Away)" in html_text
     assert "P(Draw)" not in html_text
     assert "app-secret" not in plain
     assert "app-secret" not in html_text
+
+
+@pytest.mark.parametrize("draw", [None, 0.15])
+def test_html_preserves_rows_and_escapes_historical_notes_and_warnings(
+    draw: float | None,
+) -> None:
+    result = _result()
+    event = replace(
+        result.games[0].event,
+        sport="baseball",
+        league="npb",
+        event_id=43,
+        event_seq=2,
+        state="FINAL",
+    )
+    result.games.append(
+        WatchedGame(
+            event,
+            (),
+            EventStatus.FINAL,
+            saved=SavedPick(
+                {
+                    "away_win_prob": 0.4,
+                    "home_win_prob": 0.6 if draw is None else 0.45,
+                    "draw_prob": draw,
+                    "predicted_at_utc": datetime(2026, 3, 14, 12, tzinfo=UTC),
+                }
+            ),
+        )
+    )
+    result.games[0].note = 'Lineup <pending> & "unconfirmed"'
+    result.warnings = ["Source <script>alert(1)</script> & cached"]
+    message = compose_email(_settings(), result, tz=ZoneInfo("America/New_York"))
+    plain_part = message.get_body(preferencelist=("plain",))
+    html_part = message.get_body(preferencelist=("html",))
+    assert plain_part is not None and html_part is not None
+    plain = plain_part.get_content()
+    markup = html_part.get_content()
+    assert len(re.findall(r"<td\b", markup.split('<table id="games"')[1].split("</table>")[0])) == (
+        2 * (8 if draw is not None else 7)
+    )
+    assert ("P(Draw)" in markup) == (draw is not None)
+    for text in ("VGK @ COL (G2)", "COL (saved)", "FINAL", "historical"):
+        assert text in markup and text in plain
+    assert "Game notes" in markup
+    assert "FINAL — FINAL" not in markup
+    assert "Lineup &lt;pending&gt; &amp; &quot;unconfirmed&quot;" in markup
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; cached" in markup
+    assert "<script>" not in markup
+    assert "Lineup <pending>" in plain
 
 
 def test_duplicate_marker_and_force(tmp_path: Path) -> None:
@@ -187,6 +248,10 @@ def test_empty_slate_and_no_email_on_empty(tmp_path: Path) -> None:
     body = message.get_body(preferencelist=("plain",))
     assert body is not None
     assert "No watched games today" in body.get_content()
+    html_part = message.get_body(preferencelist=("html",))
+    assert html_part is not None
+    assert "No watched games today" in html_part.get_content()
+    assert '<table id="games"' not in html_part.get_content()
 
 
 def test_environment_validation_and_timezone() -> None:

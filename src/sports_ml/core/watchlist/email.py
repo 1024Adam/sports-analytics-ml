@@ -190,6 +190,120 @@ def _warnings(result: WatchlistTodayResult) -> list[str]:
     return warnings
 
 
+def _row_cells(row: EmailRow, has_draw: bool) -> list[str]:
+    values = [
+        row.date,
+        row.sport,
+        row.league,
+        row.matchup,
+        row.prediction,
+        _probability(row.away),
+    ]
+    if has_draw:
+        values.append(_probability(row.draw))
+    values.append(_probability(row.home))
+    return values
+
+
+def _html_table(rows: list[EmailRow], headers: list[str], has_draw: bool) -> str:
+    heading = "".join(
+        '<th scope="col" style="padding:12px 10px;text-align:'
+        + ("right" if header.startswith("P(") else "left")
+        + ';border-bottom:2px solid #cbd5e1;color:#334155;font-size:12px;">'
+        + html.escape(header)
+        + "</th>"
+        for header in headers
+    )
+    body: list[str] = []
+    for index, row in enumerate(rows):
+        cells: list[str] = []
+        for column, value in enumerate(_row_cells(row, has_draw)):
+            style = "padding:12px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top;"
+            if column >= 5:
+                style += "text-align:right;white-space:nowrap;"
+            if column in (3, 4):
+                style += "font-weight:600;"
+            cells.append(f'<td style="{style}">{html.escape(value)}</td>')
+        color = "#ffffff" if index % 2 == 0 else "#f8fafc"
+        body.append(f'<tr style="background-color:{color};">' + "".join(cells) + "</tr>")
+    return (
+        '<table id="games" width="100%" cellpadding="0" cellspacing="0" '
+        'style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.5;">'
+        '<thead><tr style="background-color:#f1f5f9;">'
+        + heading
+        + "</tr></thead><tbody>"
+        + "".join(body)
+        + "</tbody></table>"
+    )
+
+
+def _html_report(
+    local_day: date, rows: list[EmailRow], headers: list[str], warnings: list[str], has_draw: bool
+) -> str:
+    if rows:
+        content = (
+            '<div style="width:100%;overflow-x:auto;">'
+            + _html_table(rows, headers, has_draw)
+            + "</div>"
+        )
+        notes: list[str] = []
+        for row in rows:
+            if row.note:
+                note = row.note
+                if not note.startswith(f"{row.status} — "):
+                    note = f"{row.status} — {note}"
+                notes.append(
+                    f"<li><strong>{html.escape(row.matchup)}</strong>: {html.escape(note)}</li>"
+                )
+        if notes:
+            content += (
+                '<h2 style="margin:24px 0 8px;font-size:16px;color:#334155;">Game notes</h2>'
+                '<ul style="margin:0;padding-left:20px;color:#475569;'
+                'font-size:13px;line-height:1.7;">' + "".join(notes) + "</ul>"
+            )
+    else:
+        content = (
+            '<p style="margin:0;padding:24px;background-color:#f8fafc;'
+            'color:#475569;line-height:1.6;">No watched games today '
+            f"({local_day.isoformat()}, local time).</p>"
+        )
+    if warnings:
+        content += (
+            '<div style="margin-top:24px;padding:16px;background-color:#fffbeb;'
+            'border-left:4px solid #d97706;color:#92400e;">'
+            '<h2 style="margin:0 0 8px;font-size:16px;">Warnings</h2>'
+            '<ul style="margin:0;padding-left:20px;font-size:13px;line-height:1.7;">'
+            + "".join(f"<li>{html.escape(warning)}</li>" for warning in warnings)
+            + "</ul></div>"
+        )
+    day_label = local_day.strftime("%A, %B %d, %Y")
+    count_label = f"{len(rows)} watched {'game' if len(rows) == 1 else 'games'}"
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />'
+        '<meta name="viewport" content="width=device-width, initial-scale=1" />'
+        "<title>Watched games</title></head>"
+        '<body style="margin:0;padding:16px;background-color:#f1f5f9;'
+        'font-family:Arial,Helvetica,sans-serif;color:#0f172a;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="width:100%;table-layout:fixed;">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="width:100%;max-width:900px;table-layout:fixed;background-color:#ffffff;'
+        'border:1px solid #e2e8f0;border-radius:8px;">'
+        '<tr><td style="padding:24px;background-color:#0f172a;color:#ffffff;">'
+        '<p style="margin:0 0 8px;color:#cbd5e1;font-size:12px;letter-spacing:1px;">'
+        "SPORTS ANALYTICS ML</p>"
+        '<h1 style="margin:0 0 8px;font-size:26px;">Your watched games</h1>'
+        f'<p style="margin:0;color:#cbd5e1;font-size:14px;">{day_label} &middot; {count_label}'
+        " &middot; Local time</p></td></tr>"
+        '<tr><td style="padding:20px 16px;">' + content + "</td></tr>"
+        '<tr><td style="padding:16px 24px;border-top:1px solid #e2e8f0;'
+        'color:#64748b;font-size:12px;line-height:1.6;">'
+        "Saved predictions are historical, not freshly generated."
+        "</td></tr></table></td></tr></table></body></html>"
+    )
+
+
 def compose_email(
     settings: EmailSettings,
     result: WatchlistTodayResult,
@@ -209,71 +323,27 @@ def compose_email(
     message["Date"] = format_datetime(clock)
 
     has_draw = any(row.draw is not None for row in rows)
+    headers = ["Date", "Sport", "League", "Matchup", "Prediction", "P(Away)"]
+    if has_draw:
+        headers.append("P(Draw)")
+    headers.append("P(Home)")
     if not rows:
         plain = f"No watched games today ({local_day.isoformat()}, local time).\n"
-        html_body = (
-            "<html><body><p>No watched games today "
-            f"({html.escape(local_day.isoformat())}, local time).</p>"
-        )
     else:
-        headers = ["Date", "Sport", "League", "Matchup", "Prediction", "P(Away)"]
-        if has_draw:
-            headers.append("P(Draw)")
-        headers.append("P(Home)")
         plain_lines = [" | ".join(headers)]
         for row in rows:
-            values = [
-                row.date,
-                row.sport,
-                row.league,
-                row.matchup,
-                row.prediction,
-                _probability(row.away),
-            ]
-            if has_draw:
-                values.append(_probability(row.draw))
-            values.append(_probability(row.home))
-            plain_lines.append(" | ".join(values))
+            plain_lines.append(" | ".join(_row_cells(row, has_draw)))
             if row.note:
                 plain_lines.append(f"  {row.matchup}: {row.status} — {row.note}")
         plain = "\n".join(plain_lines) + "\n"
 
-        html_headers = "".join(f"<th>{html.escape(header)}</th>" for header in headers)
-        html_rows: list[str] = []
-        for row in rows:
-            values = [
-                row.date,
-                row.sport,
-                row.league,
-                row.matchup,
-                row.prediction,
-                _probability(row.away),
-            ]
-            if has_draw:
-                values.append(_probability(row.draw))
-            values.append(_probability(row.home))
-            html_rows.append(
-                "<tr>" + "".join(f"<td>{html.escape(value)}</td>" for value in values) + "</tr>"
-            )
-        html_body = (
-            "<html><body><table><thead><tr>"
-            + html_headers
-            + "</tr></thead><tbody>"
-            + "".join(html_rows)
-            + "</tbody></table>"
-        )
-
     warnings = _warnings(result)
     if warnings:
         plain += "\nWarnings:\n" + "\n".join(f"- {warning}" for warning in warnings)
-        html_body += (
-            "<h2>Warnings</h2><ul>"
-            + "".join(f"<li>{html.escape(warning)}</li>" for warning in warnings)
-            + "</ul>"
-        )
-    html_body += "</body></html>"
     message.set_content(plain)
-    message.add_alternative(html_body, subtype="html")
+    message.add_alternative(
+        _html_report(local_day, rows, headers, warnings, has_draw), subtype="html"
+    )
     return message
 
 
