@@ -560,15 +560,16 @@ All unit tests in `tests/` run **100% offline** in seconds using deterministic s
 
 ### 8.3 GitHub Actions Continuous Integration
 1. **PR & Push Quality Gate (`.github/workflows/ci.yml`)**:
-   A fast, least-privilege CI workflow runs on every `push` and `pull_request` to `main`:
+   The workflow runs on every `push` and `pull_request` to `main`. It always checks tracked-file hygiene, then runs the sports-ML quality gate only when changed paths can affect application code or that gate. Documentation-only and Factory-only changes skip dependency setup and the application checks; mixed changes run the gate. If Git cannot determine the changed paths, it runs the full gate. The existing required job name remains unchanged:
    * **Permissions**: `contents: read` (least privilege).
    * **Environment**: Ubuntu runner, Python 3.11+ with `uv` / lockfile (`uv.lock`) dependency caching.
-   * **Verification Steps (< 60 seconds, 100% offline)**:
-     1. **Git Hygiene / Large-File Check**: Fails if any files under `data/`, `artifacts/`, or binary `.parquet`/`.pkl` files are tracked in git.
-     2. `ruff check . --extend-exclude factory` (linting)
-     3. `ruff format --check . --extend-exclude factory` (formatting check)
-     4. `mypy src tests` (static type checking)
-     5. `pytest --cov=sports_ml --cov-fail-under=<floor>` (unit, schema, anti-leakage, golden and architecture test suite; the coverage floor is ratcheted in `ci.yml`)
+   * **Always-run Hygiene Check**: Fails if any files under `data/`, `artifacts/`, or binary `.parquet`/`.pkl`/`.joblib` files are tracked in git.
+   * **Conditional Verification Steps (100% offline)**:
+     1. `ruff check . --extend-exclude factory` (linting)
+     2. `ruff format --check . --extend-exclude factory` (formatting check)
+     3. `mypy src tests` (static type checking)
+     4. `pytest --cov=sports_ml --cov-fail-under=<floor>` (unit, schema, anti-leakage, golden and architecture test suite; the coverage floor is ratcheted in `ci.yml`)
+   * **Selection**: Application and test paths, CI/dependency configuration, and hygiene-sensitive paths run the gate. Path selection is tested offline in `tests/architecture/test_ci_path_selection.py`; renames and deletions are considered, and unavailable diffs fail safe to the full gate.
 2. **Factory Offline Checks (`.github/workflows/factory-ci.yml`)**:
    Runs separately on PRs and pushes to `main`, linting and type-checking `factory/`
    and running its offline tests. It does not call Gemini or require factory credentials.
