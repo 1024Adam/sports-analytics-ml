@@ -37,7 +37,8 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,19 @@ def _busiest_day(silver: Path, sport: str, table: str, date_col: str) -> str:
     pool = upcoming if not upcoming.is_empty() else games
     counts = pool.group_by(date_col).len().sort(["len", date_col], descending=[True, True])
     return str(counts[date_col][0])
+
+
+def _hockey_team_playing_today(silver: Path) -> str | None:
+    """Home team of the first NHL game kicking off later in the machine's local day, if any."""
+    now = datetime.now(tz=UTC)
+    start = datetime.combine(now.astimezone().date(), dtime.min).astimezone(UTC)
+    games = pl.read_parquet(silver / "hockey" / "games.parquet")
+    today = games.filter(
+        (pl.col("start_time_utc") > now)
+        & (pl.col("start_time_utc") < start + timedelta(days=1))
+        & (pl.col("game_state") != "FINAL")
+    ).sort("start_time_utc")
+    return None if today.is_empty() else str(today["home_team"][0])
 
 
 NHL_ALL = tuple(
@@ -191,6 +205,15 @@ def _matchup_scenarios(silver: Path) -> list[Scenario]:
     return scenarios
 
 
+def _upcoming_today_scenarios(silver: Path, today: tuple[str, ...]) -> list[Scenario]:
+    """Hockey (plays later today) plus idle soccer: the active sport must still fully sync."""
+    team = _hockey_team_playing_today(silver)
+    if team is None:
+        return []
+    watch = (("hockey", team), ("soccer", "ARS"))
+    return [Scenario("watched_today_upcoming_replay", today, watch, replay=True)]
+
+
 def build_scenarios(silver: Path) -> list[Scenario]:
     day, away, home = _next_hockey_game(silver)
     nhl = ("predict", "--offline", "--sport", "hockey", "--date", day)
@@ -225,6 +248,7 @@ def build_scenarios(silver: Path) -> list[Scenario]:
             TODAY_WATCH,
             replay=True,
         ),
+        *_upcoming_today_scenarios(silver, today),
         Scenario("ingest_hockey_offline", ("ingest", "--sport", "hockey", "--offline")),
         Scenario("ingest_soccer_offline", ("ingest", "--sport", "soccer", "--offline")),
         *replayed,

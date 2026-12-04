@@ -319,9 +319,10 @@ class WatchlistSportAdapter:
     # sequentially, even under an opt-in matchup budget.
     parallel_safe: bool = True
     # Cheap live schedule read for `--today` (`teams`, window start/end UTC): the sport's events
-    # for the window straight from its schedule feed, bypassing every cache and writing nothing to
-    # Silver. `None` (the hook or its result) means the feed cannot cover every watched league
-    # reliably; it raises on a feed failure. Never set offline.
+    # for the window straight from its schedule feed. It bypasses cache freshness (it may refresh
+    # a raw cache file) and writes nothing to Silver. `None` (the hook or its result) means the
+    # feed cannot cover every watched league reliably; it raises on a feed failure. Never set
+    # offline.
     discover_slate: (
         Callable[[Sequence[WatchedTeam], datetime, datetime], Sequence[ScheduledEvent] | None]
         | None
