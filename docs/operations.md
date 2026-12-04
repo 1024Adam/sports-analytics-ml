@@ -217,20 +217,17 @@ uv run sports-ml predict --watched --debug                   # stream sync/timin
 uv run sports-ml predict --watched --today                   # every watched-team game on the local calendar day
 ```
 
-To email the same watched-team report after it is printed to the console:
+To email the same watched-team report after it is printed to the console, copy the example
+environment file and replace the placeholder values locally:
 
 ```bash
-export SPORTS_ML_SMTP_HOST=smtp.gmail.com
-export SPORTS_ML_SMTP_PORT=587
-export SPORTS_ML_SMTP_USER=you@gmail.com
-export SPORTS_ML_SMTP_PASSWORD='your-gmail-app-password'
-export SPORTS_ML_EMAIL_FROM=you@gmail.com
-export SPORTS_ML_EMAIL_TO='you@gmail.com,other@example.com'
-export SPORTS_ML_TIMEZONE=America/New_York
+cp .env.example .env
+# Edit .env with your SMTP account, app password, recipients, and timezone.
 
-uv run sports-ml predict --watched --today --email
+uv run --env-file .env sports-ml predict --watched --today --email
 ```
 
+- `.env.example` is a safe template; `.env` is ignored by Git. Use `uv run --env-file .env ...` to load it for a command.
 - `--email` requires `--watched --today`. Use `--timezone America/New_York` to override `SPORTS_ML_TIMEZONE` for one run.
 - The message contains plain-text and HTML versions of the console slate, live/data-source warnings, and status notes for started, final, postponed, cancelled, or skipped games.
 - An empty slate is emailed by default. `--no-email-on-empty` skips it successfully. `--force-email` sends again when the dated recipient/slate fingerprint is already marked sent.

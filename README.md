@@ -132,7 +132,8 @@ uv run sports-ml predict --watched --include-players --max-concurrent-matchups 1
 uv run sports-ml predict --watched --max-concurrent-sports 1                       # sports sync/predict up to 4 at once by default; 1 forces sequential
 uv run sports-ml predict --watched --today          # alias: predict watched --today
 uv run sports-ml predict --watched --today --include-players --offline
-uv run sports-ml predict --watched --today --email
+cp .env.example .env  # edit .env with your SMTP settings and app password
+uv run --env-file .env sports-ml predict --watched --today --email
 ```
 `predict --watched` (with or without `--today`) prints a single chronological table across sports with Date (local), Sport, League, Matchup, Prediction, P(Away) and P(Home); a P(Draw) column is added only when a soccer or NPB row has draw probabilities, and `--verbose` adds an expected-score column. `--include-players` Stage 2 tables and `--show-warnings` output follow it. Prediction tables are compact by default. `--verbose` adds sport-specific context columns, while `--show-warnings` opts into prediction and watchlist-run warnings.
 
