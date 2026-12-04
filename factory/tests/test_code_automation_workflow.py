@@ -86,7 +86,7 @@ def test_workflow_is_manual_without_issue_input_and_selects_oldest_issue() -> No
     workflow = WORKFLOW.read_text(encoding="utf-8")
     trigger = workflow.split("\npermissions:", 1)[0]
     assert "workflow_dispatch:" in trigger
-    assert trigger.count("type:") == 1 and trigger.count("required: false") == 1
+    assert trigger.count("type:") == 2 and trigger.count("required: false") == 1
     assert "issue_number:" in trigger and "type: string" in trigger
     assert "push:" not in trigger and "pull_request" not in trigger and "schedule:" not in trigger
     authorize = _jobs()["authorize"]
@@ -260,3 +260,25 @@ def test_requested_issue_is_validated_and_passed_as_a_single_argument(
         assert output.read_text(encoding="utf-8") == "found=true\n"
     else:
         assert output.read_text(encoding="utf-8") == "" and "pwned" not in result.stdout
+
+
+def test_model_dropdown_matches_the_supported_models_and_defaults_to_auto() -> None:
+    from factory.code_automation import MODELS
+
+    trigger = WORKFLOW.read_text(encoding="utf-8").split("\npermissions:", 1)[0]
+    block = trigger.split("      model:\n", 1)[1]
+    assert "type: choice" in block and "default: auto" in block and "required: true" in block
+    options = [
+        line.strip()[2:] for line in block.split("options:\n", 1)[1].splitlines() if line.strip()
+    ]
+    assert options == ["auto", *MODELS]
+
+
+def test_model_choice_reaches_only_the_plan_job_through_the_environment() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    plan = _jobs()["plan"]
+    assert "MODEL_CHOICE: ${{ inputs.model }}" in plan
+    assert '--model "$MODEL_CHOICE"' in plan
+    assert workflow.count("inputs.model") == 1
+    run = plan.split("code_automation generate", 1)[0].rsplit("run: |", 1)[1]
+    assert "${{" not in run

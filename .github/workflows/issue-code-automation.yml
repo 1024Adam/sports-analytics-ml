@@ -7,6 +7,16 @@ on:
         description: Issue number to implement (leave blank for the oldest eligible factory-approved issue)
         required: false
         type: string
+      model:
+        description: Model for the code and documentation passes (auto tries each in order on HTTP 503)
+        required: true
+        type: choice
+        default: auto
+        options:
+          - auto
+          - gemini-4-hydrogen
+          - gemini-3.8-flash
+          - gemini-3.5-flash-lite
 
 permissions: {}
 
@@ -110,9 +120,10 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          MODEL_CHOICE: ${{ inputs.model }}
         run: |
           set -euo pipefail
-          python -m factory.code_automation generate --base-sha "$BASE_SHA" \
+          python -m factory.code_automation generate --base-sha "$BASE_SHA" --model "$MODEL_CHOICE" \
             --issue-file "$RUNNER_TEMP/issue.json" --output proposal >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
         with:

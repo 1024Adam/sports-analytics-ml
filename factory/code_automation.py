@@ -262,18 +262,29 @@ def _build_prompt(issue: Issue, root: Path) -> str:
     return prompt
 
 
-def _request_json(prompt: str, api_key: str, max_tokens: int) -> Any:
+def _models_for(model: str | None) -> tuple[str, ...]:
+    """Fallback chain for `auto` (None), or only the chosen model with no fallback."""
+    if model is None:
+        return MODELS
+    if model not in MODELS:
+        raise FactoryStop("Unsupported model")
+    return (model,)
+
+
+def _request_json(
+    prompt: str, api_key: str, max_tokens: int, models: tuple[str, ...] = MODELS
+) -> Any:
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"maxOutputTokens": max_tokens, "responseMimeType": "application/json"},
     }
-    for index, model in enumerate(MODELS):
+    for index, model in enumerate(models):
         try:
             result = request_once(MODEL_URL.format(model), api_key, payload)
             print(f"Provider proposal received from {model}.", file=sys.stderr)
             break
         except ProviderUnavailable:
-            if index == len(MODELS) - 1:
+            if index == len(models) - 1:
                 raise
             print(f"{model} returned HTTP 503; trying the next model.", file=sys.stderr)
             time.sleep(12 * (2**index))
@@ -390,12 +401,12 @@ def _apply_doc_edits(value: object, docs: dict[str, str]) -> tuple[str, dict[str
 
 
 def _documentation_pass(
-    issue: Issue, root: Path, files: dict[str, str], api_key: str
+    issue: Issue, root: Path, files: dict[str, str], api_key: str, models: tuple[str, ...]
 ) -> tuple[str, dict[str, str], str]:
     try:
         docs = _candidate_docs(root, issue.targets)
         prompt = _build_doc_prompt(issue, root, files, docs)
-        summary, changed = _apply_doc_edits(_request_json(prompt, api_key, 8192), docs)
+        summary, changed = _apply_doc_edits(_request_json(prompt, api_key, 8192, models), docs)
     except FactoryStop as error:
         print(f"Documentation pass failed: {error}", file=sys.stderr)
         return (
@@ -409,14 +420,23 @@ def _documentation_pass(
     return f"Documentation: no documentation change was needed. {summary}", {}, "none-needed"
 
 
-def generate(base_sha: str, issue: Issue, root: Path, output_dir: Path, api_key: str) -> str:
+def generate(
+    base_sha: str,
+    issue: Issue,
+    root: Path,
+    output_dir: Path,
+    api_key: str,
+    model: str | None = None,
+) -> str:
     if not base_sha:
         raise FactoryStop("Proposal base revision is missing")
+    models = _models_for(model)
     code = _validate_code_response(
-        _request_json(_build_prompt(issue, root), api_key, MAX_OUTPUT_TOKENS), issue.targets
+        _request_json(_build_prompt(issue, root), api_key, MAX_OUTPUT_TOKENS, models),
+        issue.targets,
     )
     _check_workflows(root, code["files"])
-    note, docs, status = _documentation_pass(issue, root, code["files"], api_key)
+    note, docs, status = _documentation_pass(issue, root, code["files"], api_key, models)
     proposal = {
         "plan": f"{code['plan'].strip()}\n\n{note}",
         "files": code["files"],
@@ -686,6 +706,7 @@ def main() -> int:
     generate_parser.add_argument("--base-sha", required=True)
     generate_parser.add_argument("--issue-file", type=Path, required=True)
     generate_parser.add_argument("--output", type=Path, required=True)
+    generate_parser.add_argument("--model", choices=("auto", *MODELS), default="auto")
     apply_parser = with_task(commands.add_parser("apply"))
     apply_parser.add_argument("--expected-sha", required=True)
     apply_parser.add_argument("--proposal", type=Path, required=True)
@@ -720,6 +741,7 @@ def main() -> int:
                 Path.cwd(),
                 args.output,
                 os.environ["GEMINI_API_KEY"],
+                None if args.model == "auto" else args.model,
             )
             print(f"proposal_sha={digest}")
         elif args.command == "apply":

@@ -936,3 +936,79 @@ def test_pr_body_for_non_python_targets_says_ruff_was_not_run(tmp_path: Path) ->
     body = output.read_text(encoding="utf-8")
     assert "No Python files were targeted, so Ruff was not run." in body
     assert f"- Workflow: modify `{CI}`." in body
+
+
+@pytest.mark.parametrize("chosen", automation.MODELS)
+def test_a_chosen_model_is_used_alone_for_both_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chosen: str
+) -> None:
+    provider = Provider()
+    monkeypatch.setattr(automation, "request_once", provider)
+    out = tmp_path / "out"
+    automation.generate("base", _issue(), _root(tmp_path), out, "key", chosen)
+    assert [url for url, _ in provider.calls] == [automation.MODEL_URL.format(chosen)] * 2
+    assert json.loads((out / "proposal.json").read_text())["docs_status"] == "none-needed"
+
+
+def test_a_chosen_model_never_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    provider = Provider(code=ProviderUnavailable("HTTP 503"))
+    monkeypatch.setattr(automation, "request_once", provider)
+    with pytest.raises(ProviderUnavailable):
+        automation.generate(
+            "base", _issue(), _root(tmp_path), tmp_path / "out", "key", automation.MODELS[1]
+        )
+    assert [url for url, _ in provider.calls] == [automation.MODEL_URL.format(automation.MODELS[1])]
+    assert sleeps == [] and not (tmp_path / "out").exists()
+
+
+def test_a_503_in_the_documentation_pass_with_a_chosen_model_only_fails_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda delay: None)
+    provider = Provider(docs=ProviderUnavailable("HTTP 503"))
+    monkeypatch.setattr(automation, "request_once", provider)
+    out = tmp_path / "out"
+    automation.generate("base", _issue(), _root(tmp_path), out, "key", automation.MODELS[0])
+    assert json.loads((out / "proposal.json").read_text())["docs_status"] == "failed"
+    assert len(provider.calls) == 2
+
+
+def test_unknown_models_are_rejected_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = Provider()
+    monkeypatch.setattr(automation, "request_once", provider)
+    for bad in ("gemini-2.0-flash", "auto", "", "gemini-4-hydrogen; echo"):
+        with pytest.raises(FactoryStop, match="Unsupported model"):
+            automation.generate("base", _issue(), _root(tmp_path), tmp_path / "o", "key", bad)
+    assert provider.calls == []
+    assert automation._models_for(None) == automation.MODELS
+
+
+def test_command_line_model_choice_is_validated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str | None] = []
+
+    def fake_generate(*args: Any) -> str:
+        seen.append(args[5])
+        return "digest"
+
+    monkeypatch.setattr(automation, "generate", fake_generate)
+    monkeypatch.setenv("GEMINI_API_KEY", "key")
+    monkeypatch.chdir(tmp_path)
+    body = "T\n\n## Factory targets\n- `src/a.py`\n"
+    (tmp_path / "issue.json").write_text(
+        Issue(1, "T", body, ("src/a.py",), issue_digest("T", body)).to_json(), encoding="utf-8"
+    )
+    base = ["prog", "generate", "--base-sha", "b", "--issue-file", "issue.json", "--output", "o"]
+    for extra, expected in (([], None), (["--model", "auto"], None)):
+        monkeypatch.setattr("sys.argv", [*base, *extra])
+        assert automation.main() == 0 and seen[-1] == expected
+    monkeypatch.setattr("sys.argv", [*base, "--model", automation.MODELS[2]])
+    assert automation.main() == 0 and seen[-1] == automation.MODELS[2]
+    monkeypatch.setattr("sys.argv", [*base, "--model", "gemini-2.0-flash"])
+    with pytest.raises(SystemExit):
+        automation.main()
