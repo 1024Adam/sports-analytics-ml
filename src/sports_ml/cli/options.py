@@ -21,6 +21,7 @@ SportOption = Annotated[
     str | None,
     typer.Option(
         "--sport",
+        "-s",
         help="Sport slug: 'hockey' (default), 'soccer', 'baseball', or 'football'.",
     ),
 ]
@@ -30,12 +31,14 @@ LeagueOption = Annotated[
 ]
 DateOption = Annotated[
     str | None,
-    typer.Option("--date", help="Target prediction date (YYYY-MM-DD)."),
+    typer.Option("--date", "-d", help="Target prediction date (YYYY-MM-DD)."),
 ]
 MatchupOption = Annotated[
     str | None,
     typer.Option(
-        "--matchup", help="Optional matchup filter (e.g., TOR@BOS, MCI@ARS, SDP@LAD, YOM@HAN)."
+        "--matchup",
+        "-m",
+        help="Optional matchup filter (e.g., TOR@BOS, MCI@ARS, SDP@LAD, YOM@HAN).",
     ),
 ]
 GameSeqOption = Annotated[
@@ -55,6 +58,7 @@ GamesOption = Annotated[
     typer.Option(
         "--games",
         "-n",
+        "-g",
         min=1,
         help="Number of upcoming games to predict for --team (defaults to 1).",
     ),
@@ -114,6 +118,7 @@ WatchedOption = Annotated[
     typer.Option(
         "--watchlist",
         "--watched",
+        "-w",
         help="Predict the next game(s) of every team on your watchlist across sports "
         "(see `sports-ml watchlist`). Exclusive with --sport/--team/--matchup/--date.",
     ),
@@ -159,7 +164,7 @@ DebugOption = Annotated[
     bool,
     typer.Option(
         "--debug",
-        "-d",
+        "-D",
         help="Show progress and timing output (sync, feature rebuild, per-team steps).",
     ),
 ]

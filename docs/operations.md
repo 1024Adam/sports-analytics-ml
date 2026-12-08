@@ -138,13 +138,15 @@ uv run sports-ml train --sport football --include-stage2 --version v1
 
 ### 3.1 Options
 
-1. **Sport (`--sport`)**: defaults to `hockey`.
-2. **Team schedule mode (`--team` / `-t`, `--games` / `-n`)**: `--team <TEAM>` (for example `COL`, `BOS`, `ARS`, `MCI`) predicts that team's next scheduled game; `--games <N>` predicts the next N in chronological order (default `1`). With `--date YYYY-MM-DD` the date is the starting reference (`from_date`).
-3. **Date (`--date YYYY-MM-DD`)**: defaults to today's slate when `--team` is omitted.
-4. **Matchup filter (`--matchup AWAY@HOME`)**: for example `TOR@BOS` or `BOS vs TOR`, when not using `--team`. If omitted, all scheduled games on the date are predicted.
+1. **Sport (`--sport` / `-s`)**: defaults to `hockey`.
+2. **Team schedule mode (`--team` / `-t`, `--games` / `-g` / `-n`)**: `--team <TEAM>` (for example `COL`, `BOS`, `ARS`, `MCI`) predicts that team's next scheduled game; `--games <N>` predicts the next N in chronological order (default `1`). `-n` remains supported for backward compatibility. With `--date YYYY-MM-DD` the date is the starting reference (`from_date`).
+3. **Date (`--date YYYY-MM-DD` / `-d YYYY-MM-DD`)**: defaults to today's slate when `--team` is omitted.
+4. **Matchup filter (`--matchup AWAY@HOME` / `-m AWAY@HOME`)**: for example `TOR@BOS` or `BOS vs TOR`, when not using `--team`. If omitted, all scheduled games on the date are predicted.
 5. **Stage 2 (`--include-players` / `--no-include-players`)**: omit for Stage 1 only. `--include-players` adds skater (`E[TOI]`, `E[G]`, `E[A]`, `E[PTS]`, `E[SOG]`, `P(1+ PT)`) and goalie (`E[SA]`, `E[SV]`, `E[GA]`, `E[SV%]`) projections.
 6. **Network mode (`--offline`)**: by default `predict` syncs current-season completed games and schedules live first. `--offline` predicts strictly from cached local Silver tables.
 7. **Concurrent matchups (`--max-concurrent-matchups N`, default 4 capped at the CPU count)**: predicts up to `N` (1-4) matchups at once for slates, `--team --games N` and `--watchlist` (including `--today`); `1` forces sequential. Predictions, output order and ledger rows are identical to a sequential run (ledger writes are replayed in order); with `--today` every game is still re-checked against the live clock right before its own ledger write. Football always runs sequentially. Live lookups still obey a one-request-per-provider limit. Values outside 1-4 are rejected before any work starts.
+
+Every command and subcommand accepts `-h` or `--help`. The root and sport-bearing commands also accept `-s` / `--sport` where applicable. Predict mode accepts `--watchlist` / `--watched` / `-w`, and debug output uses `--debug` / `-D`. The lowercase `-d` flag is reserved for `--date`; there is no `predict -d` debug behavior.
 
 ### 3.2 Prerequisite
 
@@ -218,7 +220,7 @@ uv run sports-ml watchlist add --sport hockey --team COL        # also: soccer A
 uv run sports-ml watchlist list
 uv run sports-ml predict --watchlist                           # alias: predict watchlist
 uv run sports-ml predict --watchlist --games 3 --include-players --offline
-uv run sports-ml predict --watchlist --debug                   # stream sync/timing progress (-d on any predict)
+uv run sports-ml predict --watchlist --debug                   # stream sync/timing progress (-D)
 uv run sports-ml predict --watchlist --today                   # every watchlist-team game on the local calendar day
 ```
 
