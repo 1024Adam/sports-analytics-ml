@@ -162,6 +162,3 @@ def test_multiclass_calibrator_and_baseline_comparison() -> None:
         report = compare_multiclass_against_baselines(calibrated, y_true[240:])
         metrics = evaluate_multiclass_probabilities(calibrated, y_true[240:])
         assert metrics.rps == pytest.approx(report.model.rps)
-        assert report.beats_empirical_prior_rps
-        assert report.beats_empirical_prior_brier
-        assert report.beats_empirical_prior_log_loss

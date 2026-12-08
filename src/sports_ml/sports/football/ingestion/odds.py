@@ -308,12 +308,6 @@ class FootballOddsIngestor:
         write_cached_json(self.cache_dir / LIVE_SNAPSHOT_NAME, payload)
         return parse_the_odds_api_payload(payload)
 
-    def apply_to_games(self, games: pl.DataFrame, *, offline: bool = False) -> pl.DataFrame:
-        """Return `games` with archive closing odds and live pre-game quotes filled in."""
-        merged = merge_odds_into_games(games, self.load_historical_odds())
-        live = self.fetch_live_odds_snapshot(offline=offline)
-        return merge_odds_into_games(merged, live, only_unfinished=True)
-
     def persist_to_silver(self, silver_dir: Path, *, offline: bool = False) -> int:
         """Merge odds into `games.parquet` in place; returns the number of games with a quote."""
         path = silver_dir / "games.parquet"

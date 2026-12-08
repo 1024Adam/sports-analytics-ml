@@ -113,10 +113,6 @@ class ExecutionBudget:
     def matchup_workers(self) -> int:
         return self.limits.matchup_workers
 
-    @classmethod
-    def sequential(cls) -> ExecutionBudget:
-        return cls(ConcurrencyLimits())
-
     @contextmanager
     def sport_slot(self) -> Iterator[None]:
         with self._slot("sport"):

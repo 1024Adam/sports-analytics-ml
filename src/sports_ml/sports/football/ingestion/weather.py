@@ -298,10 +298,6 @@ class OpenMeteoForecastClient:
             finally:
                 tmp.unlink(missing_ok=True)
 
-    def load_cached(self) -> pl.DataFrame:
-        """Return every cached hourly forecast row (empty frame if none)."""
-        return load_cached_forecasts(self.cache_dir)
-
 
 def load_cached_forecasts(cache_dir: Path) -> pl.DataFrame:
     """Read all cached forecast parquet files under `cache_dir` (no network, no mkdir)."""

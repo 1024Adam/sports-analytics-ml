@@ -161,7 +161,6 @@ def test_forecast_client_parses_caches_retries_and_serves_offline(tmp_path: Path
     assert cached and len(hits) == 2 and again.height == 24
 
     offline = OpenMeteoForecastClient(tmp_path / "wx", offline=True)
-    assert offline.load_cached().height == 24
     with pytest.raises(ForecastUnavailableError):
         offline.fetch_historical(
             "KC_ARROWHEAD", 39.0, -94.4, 2023, date(2023, 11, 5), date(2023, 11, 5)

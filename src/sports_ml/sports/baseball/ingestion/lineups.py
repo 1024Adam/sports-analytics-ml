@@ -52,17 +52,6 @@ class ResolvedBaseballTeamLineup(BaseModel):
     bench_batter_ids: list[int]
     excluded_unavailable_ids: list[int]
 
-    @property
-    def active_batter_ids(self) -> list[int]:
-        """All available batters (1-9 starters + bench) eligible for Stage 2 projections."""
-        seen: set[int] = set()
-        ordered: list[int] = []
-        for pid in [*self.starting_batter_ids, *self.bench_batter_ids]:
-            if pid not in seen:
-                seen.add(pid)
-                ordered.append(pid)
-        return ordered
-
 
 class BaseballPreGameLineupResolver:
     """2-Tier waterfall resolver for MLB & NPB starting pitchers and 1-9 batting orders."""

@@ -25,10 +25,6 @@ class SavedPick:
     row: dict[str, Any] | None
     reason: str = ""
 
-    @property
-    def verified(self) -> bool:
-        return self.row is not None
-
 
 def _is_real_id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0

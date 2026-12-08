@@ -307,13 +307,6 @@ class MarketEdgeReport(BaseModel):
     market_rps: float | None = None
     disagreement_slices: tuple[MarketDisagreementSlice, ...] = ()
 
-    def get_slice(self, threshold: float = 0.05) -> MarketDisagreementSlice | None:
-        """Return the disagreement slice matching `threshold` (within `1e-4`), if present."""
-        for sl in self.disagreement_slices:
-            if abs(sl.threshold - threshold) < 1e-4:
-                return sl
-        return None
-
 
 def _ensure_2d_probs(probs: NDArray[np.float64]) -> NDArray[np.float64]:
     arr = np.asarray(probs, dtype=np.float64)

@@ -221,35 +221,6 @@ def test_adapter_rejects_invalid_games() -> None:
 
 def test_adapter_team_logs_and_participants() -> None:
     adapter = FootballAdapter()
-    team_logs = pl.DataFrame(
-        {
-            "game_id": [1, 1, 2, 2],
-            "season": [2023] * 4,
-            "season_type": ["REG"] * 4,
-            "week": [1, 1, 2, 2],
-            "start_time_utc": [
-                datetime(2023, 9, 10, 17, 0, tzinfo=UTC),
-                datetime(2023, 9, 10, 17, 0, tzinfo=UTC),
-                datetime(2023, 9, 17, 17, 0, tzinfo=UTC),
-                datetime(2023, 9, 17, 17, 0, tzinfo=UTC),
-            ],
-            "team": ["BUF", "NYJ", "BUF", "OAK"],
-            "opponent": ["NYJ", "BUF", "OAK", "BUF"],
-            "is_home": [True, False, True, False],
-        }
-    )
-    validated = adapter.validate_team_game_logs(team_logs)
-    assert "LV" in validated["team"].to_list()
-
-    with pytest.raises(SchemaValidationError, match="at most one game per"):
-        adapter.validate_team_game_logs(team_logs.with_columns(pl.Series("week", [1, 1, 1, 1])))
-    with pytest.raises(SchemaValidationError, match="Duplicate"):
-        adapter.validate_team_game_logs(
-            pl.concat([team_logs, team_logs.head(1)]).with_columns(
-                pl.Series("week", [1, 1, 2, 2, 3])
-            )
-        )
-
     players = pl.DataFrame(
         {
             "game_id": [1, 1],

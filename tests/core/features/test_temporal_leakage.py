@@ -19,7 +19,6 @@ from sports_ml.core.contracts import (
 )
 from sports_ml.core.features.shrinkage import (
     bayesian_shrinkage,
-    compute_regressed_prior,
     shrink_scalar,
 )
 from sports_ml.core.features.temporal import (
@@ -176,29 +175,25 @@ def test_same_day_doubleheader_and_multi_round_leakage_invariance() -> None:
 
 def test_cold_start_and_bayesian_shrinkage() -> None:
     """Verify Game 1 (n=0) and rookie debut evaluate cleanly to prior with zero NaNs."""
-    df = (
-        pl.DataFrame(
-            {
-                "player_id": [1, 1, 2],
-                "prev_season_rate": [1.20, 1.20, None],  # Player 2 is a rookie with no prior season
-                "league_mean": [1.00, 1.00, 1.00],
-                "curr_rate": [None, 2.00, None],
-                "n_games": [0, 8, 0],
-            }
-        )
-        .with_columns(
-            compute_regressed_prior(
-                "prev_season_rate", "league_mean", prev_season_weight=0.65
-            ).alias("regressed_prior")
-        )
-        .with_columns(
-            bayesian_shrinkage(
-                current_rate_col="curr_rate",
-                sample_size_col="n_games",
-                prior_col="regressed_prior",
-                pseudo_count_k=8.0,
-            ).alias("shrunk_rate")
-        )
+    df = pl.DataFrame(
+        {
+            "player_id": [1, 1, 2],
+            "prev_season_rate": [1.20, 1.20, None],  # Player 2 is a rookie with no prior season
+            "league_mean": [1.00, 1.00, 1.00],
+            "curr_rate": [None, 2.00, None],
+            "n_games": [0, 8, 0],
+        }
+    ).with_columns(
+        bayesian_shrinkage(
+            current_rate_col="curr_rate",
+            sample_size_col="n_games",
+            prior_col=pl.when(
+                pl.col("prev_season_rate").is_not_null() & pl.col("prev_season_rate").is_finite()
+            )
+            .then(0.65 * pl.col("prev_season_rate") + 0.35 * pl.col("league_mean"))
+            .otherwise(pl.col("league_mean")),
+            pseudo_count_k=8.0,
+        ).alias("shrunk_rate")
     )
 
     assert df["shrunk_rate"].null_count() == 0

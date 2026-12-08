@@ -77,9 +77,3 @@ class PredictionContext(Generic[T]):
             raise RuntimeError(
                 "Prediction inputs changed repeatedly while feature inputs were built"
             )
-
-    def invalidate(self) -> None:
-        """Drop the cached value so the next `get` rebuilds it."""
-        with self._lock:
-            self._value = None
-            self._signature = None

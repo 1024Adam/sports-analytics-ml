@@ -46,14 +46,6 @@ class BenchmarkComparisonReport(BaseModel):
     market_closing_baseline: EvaluationMetrics | None = None
     market_edge_report: MarketEdgeReport | None = None
 
-    @property
-    def beats_home_baseline_brier(self) -> bool:
-        return self.model.brier_score < self.home_win_rate_baseline.brier_score
-
-    @property
-    def beats_home_baseline_log_loss(self) -> bool:
-        return self.model.log_loss < self.home_win_rate_baseline.log_loss
-
 
 def expected_calibration_error(
     probs: NDArray[np.float64],
@@ -198,18 +190,6 @@ class MulticlassBenchmarkReport(BaseModel):
     elo_baseline: MulticlassEvaluationMetrics | None = None
     market_closing_baseline: MulticlassEvaluationMetrics | None = None
     market_edge_report: MarketEdgeReport | None = None
-
-    @property
-    def beats_empirical_prior_rps(self) -> bool:
-        return self.model.rps < self.empirical_prior_baseline.rps
-
-    @property
-    def beats_empirical_prior_brier(self) -> bool:
-        return self.model.brier_score < self.empirical_prior_baseline.brier_score
-
-    @property
-    def beats_empirical_prior_log_loss(self) -> bool:
-        return self.model.log_loss < self.empirical_prior_baseline.log_loss
 
 
 def ranked_probability_score(

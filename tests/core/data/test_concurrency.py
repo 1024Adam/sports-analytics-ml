@@ -23,7 +23,6 @@ from sports_ml.core.errors import UserInputError
 def test_defaults_are_sequential() -> None:
     limits = ConcurrencyLimits()
     assert limits.is_sequential
-    assert ExecutionBudget.sequential().limits == limits
 
 
 def test_caps_are_accepted_and_not_sequential() -> None:
@@ -84,7 +83,7 @@ def test_provider_caps_are_independent() -> None:
 
 
 def test_sequential_budget_never_overlaps() -> None:
-    budget = ExecutionBudget.sequential()
+    budget = ExecutionBudget(ConcurrencyLimits())
     _run_threads(budget, "nhl", 5)
     assert budget.snapshot().peak_in_flight["provider:nhl"] == 1
 

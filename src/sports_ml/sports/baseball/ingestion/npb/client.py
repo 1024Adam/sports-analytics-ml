@@ -152,19 +152,3 @@ class NPBClient:
         payload = self._get_json(f"games/boxscore/{ns_id}.json")
         write_cached_json(cache_path, payload)
         return payload
-
-    def fetch_active_rosters(
-        self,
-        season: int,
-        *,
-        ttl_seconds: float | None = 3600.0,
-    ) -> dict[str, Any]:
-        """Fetch NPB active `ichi-gun` (first-team) registrations."""
-        cache_path = self.cache_dir / "rosters" / f"npb_rosters_{int(season)}.json.gz"
-        cached = read_cached_json(cache_path, ttl_seconds=ttl_seconds)
-        if isinstance(cached, dict):
-            return cached
-
-        payload = self._get_json(f"{int(season)}/rosters/active.json")
-        write_cached_json(cache_path, payload)
-        return payload

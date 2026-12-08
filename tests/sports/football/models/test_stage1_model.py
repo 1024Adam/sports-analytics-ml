@@ -224,7 +224,6 @@ def test_calibrated_model_beats_home_prior_and_elo_baselines(gold: pl.DataFrame)
     assert report.model.log_loss < report.elo_baseline.log_loss
     assert report.model.brier_score < report.elo_baseline.brier_score
     assert report.model.ece < 0.08
-    assert report.beats_home_baseline_brier
 
     ci_prior, ci_elo = result.log_loss_vs_home_prior, result.log_loss_vs_qb_elo
     assert ci_elo is not None

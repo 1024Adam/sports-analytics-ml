@@ -60,13 +60,6 @@ class LineBettingReport(BaseModel):
     n_whole_point_lines: int
     buckets: tuple[LineBucket, ...]
 
-    def get_bucket(self, threshold: float) -> LineBucket | None:
-        """Return the bucket with the given threshold (within `1e-9`), if present."""
-        for b in self.buckets:
-            if abs(b.threshold - threshold) < 1e-9:
-                return b
-        return None
-
 
 def ats_break_even(decimal_odds: float = STANDARD_JUICE_DECIMAL) -> float:
     """Break-even win rate (ignoring pushes) for a bet paying `decimal_odds`: `1 / decimal`."""

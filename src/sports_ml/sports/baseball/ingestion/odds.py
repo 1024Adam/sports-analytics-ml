@@ -14,13 +14,11 @@ from __future__ import annotations
 
 import csv
 import io
-from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
 import polars as pl
 
-from sports_ml.core.data.cache import read_cached_bytes, resolve_cache_read_path
 from sports_ml.core.market.market import american_to_decimal, devig_probabilities
 from sports_ml.sports.baseball.constants import (
     normalize_baseball_team,
@@ -119,31 +117,3 @@ def parse_baseball_historical_odds_csv(csv_text_or_bytes: str | bytes) -> pl.Dat
         return pl.DataFrame(schema=BASEBALL_ODDS_SCHEMA)
     df = pl.DataFrame(rows)
     return df.select([pl.col(c).cast(dt) for c, dt in BASEBALL_ODDS_SCHEMA.items()])
-
-
-class BaseballOddsIngestor:
-    """Loader for evaluation-only MLB and NPB closing odds (`data/raw/baseball/odds/`)."""
-
-    def __init__(self, cache_dir: Path) -> None:
-        self.cache_dir = cache_dir
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-
-    def load_cached_odds(self) -> pl.DataFrame:
-        """Load and de-vig any cached MLB/NPB historical odds CSVs (`*.csv` / `*.csv.gz`)."""
-        frames: list[pl.DataFrame] = []
-        for stem in (
-            "baseball_historical_odds.csv.gz",
-            "mlb_historical_odds.csv.gz",
-            "npb_historical_odds.csv.gz",
-        ):
-            cand = resolve_cache_read_path(self.cache_dir / stem)
-            if cand is not None:
-                raw_bytes = read_cached_bytes(self.cache_dir / stem)
-                parsed = parse_baseball_historical_odds_csv(raw_bytes)
-                if not parsed.is_empty():
-                    frames.append(parsed)
-        if not frames:
-            return pl.DataFrame(schema=BASEBALL_ODDS_SCHEMA)
-        return pl.concat(frames, how="vertical").unique(
-            subset=["game_date", "home_team", "away_team", "event_seq"], keep="last"
-        )

@@ -240,35 +240,3 @@ class StatcastClient:
             ttl_seconds=ttl_seconds,
         )
         return parse_statcast_team_metrics_csv(path)
-
-    def fetch_season_pitcher_metrics(
-        self,
-        season: int,
-        *,
-        is_active_season: bool = False,
-        ttl_seconds: float = 21600.0,
-    ) -> pl.DataFrame:
-        """Fetch and parse pitcher-game Statcast metrics for `season`."""
-        path = self._fetch_cached_csv_path(
-            "pitchers",
-            season,
-            is_active_season=is_active_season,
-            ttl_seconds=ttl_seconds,
-        )
-        return parse_statcast_pitcher_metrics_csv(path)
-
-    def fetch_season_batter_metrics(
-        self,
-        season: int,
-        *,
-        is_active_season: bool = False,
-        ttl_seconds: float = 21600.0,
-    ) -> pl.DataFrame:
-        """Fetch and parse batter-game Statcast metrics for `season`."""
-        path = self._fetch_cached_csv_path(
-            "batters",
-            season,
-            is_active_season=is_active_season,
-            ttl_seconds=ttl_seconds,
-        )
-        return parse_statcast_batter_metrics_csv(path)

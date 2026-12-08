@@ -410,27 +410,6 @@ class NHLWebAPIClient:
             write_cached_json(cache_path, payload)
         return payload
 
-    def fetch_game_landing(
-        self,
-        game_id: int,
-        *,
-        force_refresh: bool = False,
-    ) -> dict[str, Any]:
-        """Fetch `/v1/gamecenter/{GAME_ID}/landing`."""
-        cache_path = self.cache_dir / "landings" / f"{game_id}.json.gz"
-        if not force_refresh:
-            cached = read_cached_json(cache_path)
-            if (
-                isinstance(cached, dict)
-                and str(cached.get("gameState", "")).upper() in FINAL_GAME_STATES
-            ):
-                return cached
-
-        payload = self._get_json(f"/gamecenter/{game_id}/landing")
-        if str(payload.get("gameState", "")).upper() in FINAL_GAME_STATES:
-            write_cached_json(cache_path, payload)
-        return payload
-
     def fetch_team_roster(
         self,
         team_tricode: str,

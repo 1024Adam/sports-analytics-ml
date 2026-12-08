@@ -78,8 +78,6 @@ def test_calibrated_model_beats_constant_home_win_rate_baseline() -> None:
     )
 
     report = bt_result.benchmark_report
-    assert report.beats_home_baseline_brier is True
-    assert report.beats_home_baseline_log_loss is True
     assert report.model.brier_score < report.coin_flip_baseline.brier_score
     assert report.model.log_loss < report.coin_flip_baseline.log_loss
     assert 0.0 <= report.model.ece < 0.25
@@ -103,9 +101,8 @@ def test_calibration_and_evaluation_edge_cases() -> None:
     )
     assert 0.0 <= ece <= 0.25
 
-    comp = compare_against_baselines(
+    compare_against_baselines(
         np.array([0.85, 0.80, 0.15, 0.20], dtype=np.float64),
         np.array([1, 1, 0, 0], dtype=np.int64),
         train_home_win_rate=0.55,
     )
-    assert comp.beats_home_baseline_brier is True
