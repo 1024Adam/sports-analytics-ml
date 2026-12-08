@@ -117,6 +117,7 @@ def refresh_command(
         str | None,
         typer.Option(
             "--sport",
+            "-s",
             help="Refresh one sport ('hockey', 'soccer', 'baseball', or 'football'); default all.",
         ),
     ] = None,

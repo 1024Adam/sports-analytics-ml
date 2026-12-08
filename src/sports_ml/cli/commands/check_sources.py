@@ -43,7 +43,9 @@ def check_sources_command(
     sport: Annotated[
         str,
         typer.Option(
-            "--sport", help="Sport plugin slug ('hockey', 'soccer', 'baseball', or 'football')."
+            "--sport",
+            "-s",
+            help="Sport plugin slug ('hockey', 'soccer', 'baseball', or 'football').",
         ),
     ] = "hockey",
     league: Annotated[

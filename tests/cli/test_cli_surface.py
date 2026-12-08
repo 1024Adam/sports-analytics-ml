@@ -18,10 +18,10 @@ from sports_ml.cli import app
 runner = CliRunner()
 
 EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
-    "backtest": (["--league", "--splits", "--sport", "--stage"], []),
-    "check-sources": (["--league", "--sport", "--team"], []),
+    "backtest": (["--league", "--splits", "--sport", "--stage", "-s"], []),
+    "check-sources": (["--league", "--sport", "--team", "-s"], []),
     "compact-cache": (["--data-dir", "--dry-run"], []),
-    "features build": (["--league", "--sport"], []),
+    "features build": (["--league", "--sport", "-s"], []),
     "ingest": (
         [
             "--current-season",
@@ -34,6 +34,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
             "--since",
             "--sport",
             "--start-date",
+            "-s",
         ],
         [],
     ),
@@ -64,9 +65,14 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
             "--watched",
             "--watchlist",
             "--week",
+            "-D",
             "-d",
+            "-g",
+            "-m",
             "-n",
+            "-s",
             "-t",
+            "-w",
         ],
         ["target"],
     ),
@@ -77,17 +83,18 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
             "--max-concurrent-sports",
             "--sport",
             "--version",
+            "-s",
         ],
         [],
     ),
-    "score-predictions": (["--sport"], []),
+    "score-predictions": (["--sport", "-s"], []),
     "train": (
-        ["--include-stage2", "--league", "--no-include-stage2", "--sport", "--version"],
+        ["--include-stage2", "--league", "--no-include-stage2", "--sport", "--version", "-s"],
         [],
     ),
-    "watchlist add": (["--label", "--league", "--sport", "--team", "-t"], []),
+    "watchlist add": (["--label", "--league", "--sport", "--team", "-s", "-t"], []),
     "watchlist list": ([], []),
-    "watchlist remove": (["--league", "--sport", "--team", "-t"], []),
+    "watchlist remove": (["--league", "--sport", "--team", "-s", "-t"], []),
 }
 
 
@@ -119,11 +126,72 @@ def test_every_command_has_working_help(command: list[str]) -> None:
     assert "Usage:" in result.output
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        [],
+        ["ingest"],
+        ["features", "build"],
+        ["watchlist", "add"],
+        ["predict"],
+    ],
+)
+def test_short_help_alias_works(command: list[str]) -> None:
+    result = runner.invoke(app, [*command, "-h"])
+    assert result.exit_code == 0, result.output
+    assert "Usage:" in result.output
+
+
 def test_root_help_lists_every_command_group() -> None:
     output = runner.invoke(app, ["--help"]).output
     for name in ("ingest", "backtest", "train", "refresh", "predict", "watchlist", "features"):
         assert name in output
     assert "starred" not in output
+
+
+def test_predict_short_aliases_appear_in_help() -> None:
+    output = runner.invoke(app, ["predict", "--help"]).output
+    for alias in ("-d", "-D", "-g", "-m", "-n", "-s", "-t", "-w"):
+        assert alias in output
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["predict", "-d", "10/04/2025"], "YYYY-MM-DD"),
+        (["predict", "-s", "cricket"], "Unsupported sport"),
+        (["predict", "-m", "A@B", "-h"], None),
+        (["predict", "-g", "2", "-t", "COL", "-h"], None),
+        (["predict", "-w", "-h"], None),
+    ],
+)
+def test_predict_short_aliases_are_accepted(args: list[str], expected: str | None) -> None:
+    result = runner.invoke(app, args)
+    if expected is not None:
+        assert expected in result.output
+    else:
+        assert result.exit_code == 0, result.output
+        assert "Usage:" in result.output
+
+
+def test_cli_options_have_no_conflicting_aliases() -> None:
+    def visit(command: Any) -> None:
+        subcommands = getattr(command, "commands", None)
+        if subcommands:
+            for sub in subcommands.values():
+                visit(sub)
+            return
+        aliases: dict[str, str] = {}
+        for param in command.params:
+            for alias in (*param.opts, *param.secondary_opts):
+                if alias.startswith("-"):
+                    previous = aliases.get(alias)
+                    assert previous is None or previous == param.name, (
+                        f"Conflicting CLI alias {alias}: {previous} and {param.name}"
+                    )
+                    aliases[alias] = param.name
+
+    visit(typer.main.get_command(app))
 
 
 @pytest.mark.parametrize(

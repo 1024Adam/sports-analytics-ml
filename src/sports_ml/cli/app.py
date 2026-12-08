@@ -21,11 +21,13 @@ app = typer.Typer(
     name="sports-ml",
     help="Leak-free multi-sport analytics and two-stage machine learning CLI.",
     no_args_is_help=True,
+    context_settings={"help_option_names": ["-h", "--help"]},
 )
 features_app = typer.Typer(
     name="features",
     help="Build and inspect pre-game Gold feature matrices.",
     no_args_is_help=True,
+    context_settings={"help_option_names": ["-h", "--help"]},
 )
 
 

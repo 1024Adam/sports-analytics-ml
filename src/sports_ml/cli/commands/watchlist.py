@@ -24,6 +24,7 @@ watchlist_app = typer.Typer(
     name="watchlist",
     help="Manage your watchlist teams (used by `sports-ml predict --watchlist`).",
     no_args_is_help=True,
+    context_settings={"help_option_names": ["-h", "--help"]},
 )
 
 
@@ -41,7 +42,8 @@ def _load_watchlist() -> tuple[Path, WatchlistConfig]:
 @watchlist_app.command("add")
 def watchlist_add_command(
     sport: Annotated[
-        str, typer.Option("--sport", help="'hockey', 'soccer', 'baseball', or 'football'.")
+        str,
+        typer.Option("--sport", "-s", help="'hockey', 'soccer', 'baseball', or 'football'."),
     ],
     team: Annotated[str, typer.Option("--team", "-t", help="Team code or name (e.g. COL, ARS).")],
     league: Annotated[
@@ -67,7 +69,10 @@ def watchlist_add_command(
 
 @watchlist_app.command("remove")
 def watchlist_remove_command(
-    sport: Annotated[str, typer.Option("--sport", help="Sport slug.")],
+    sport: Annotated[
+        str,
+        typer.Option("--sport", "-s", help="Sport slug."),
+    ],
     team: Annotated[str, typer.Option("--team", "-t", help="Team code or name.")],
     league: Annotated[str | None, typer.Option("--league", help="League filter.")] = None,
 ) -> None:
