@@ -47,6 +47,14 @@ uv sync --dev
 uv tool install --editable .
 ```
 
+### CLI Shorthand Aliases
+
+- Use `-h` for help at the root or on any command/subcommand.
+- Supported sport-bearing commands accept `-s` for `--sport`.
+- Prediction supports `-d` for `--date`, `-g` for `--games`, `-m` for `--matchup`, `-w` for `--watchlist`, and `-t` for `--team`. `-n` remains a backward-compatible alias for `--games`.
+- `-D` enables predict debug output with `--debug`. Lowercase `-d` is reserved for the date option.
+- `--watchlist` retains `--watched` as a long alias.
+
 ### 2. Streamlined Daily & Setup CLI Workflow (`sports-ml`)
 ```bash
 # 1. Backfill all seasons from a starting year through the current season to date
@@ -127,7 +135,7 @@ uv run sports-ml watchlist remove --sport hockey --team COL
 uv run sports-ml predict --watchlist                  # alias: uv run sports-ml predict watchlist
 uv run sports-ml predict --watchlist --games 3 --include-players --offline
 uv run sports-ml predict --watchlist --verbose --show-warnings
-uv run sports-ml predict --watchlist --debug          # also stream sync/timing progress (-d works on any predict)
+uv run sports-ml predict --watchlist --debug          # also stream sync/timing progress (-D works on any predict)
 uv run sports-ml predict --watchlist --include-players --max-concurrent-matchups 1   # matchups run up to 4 at once by default; 1 forces sequential
 uv run sports-ml predict --watchlist --max-concurrent-sports 1                       # sports sync/predict up to 4 at once by default; 1 forces sequential
 uv run sports-ml predict --watchlist --today          # alias: predict watchlist --today
