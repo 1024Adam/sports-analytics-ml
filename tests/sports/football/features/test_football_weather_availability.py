@@ -38,6 +38,7 @@ from sports_ml.sports.football.ingestion.weather import (
     ForecastUnavailableError,
     OpenMeteoForecastClient,
     build_game_weather,
+    load_cached_forecasts,
     sync_football_forecasts,
     venue_for_game,
 )
@@ -161,6 +162,7 @@ def test_forecast_client_parses_caches_retries_and_serves_offline(tmp_path: Path
     assert cached and len(hits) == 2 and again.height == 24
 
     offline = OpenMeteoForecastClient(tmp_path / "wx", offline=True)
+    assert load_cached_forecasts(tmp_path / "wx").height == 24
     with pytest.raises(ForecastUnavailableError):
         offline.fetch_historical(
             "KC_ARROWHEAD", 39.0, -94.4, 2023, date(2023, 11, 5), date(2023, 11, 5)

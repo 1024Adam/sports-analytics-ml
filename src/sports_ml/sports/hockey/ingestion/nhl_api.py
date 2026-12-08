@@ -1,7 +1,7 @@
 """Official NHL Web API (`https://api-web.nhle.com/v1/`) client (`ingestion/nhl_api.py`).
 
 Provides deterministic disk caching (`data/raw/nhl_api/`) and `tenacity` retry/backoff
-for schedules, boxscores, landing pages, and team rosters.
+for schedules, boxscores, and team rosters.
 Supports permanent caching for `FINAL`/`OFF` games and incremental delta fetching
 (`--current-season` / `--start-date` / `--end-date`).
 """

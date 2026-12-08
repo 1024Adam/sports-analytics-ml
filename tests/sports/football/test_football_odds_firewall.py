@@ -427,6 +427,19 @@ def test_live_snapshot_parses_events_fills_only_unfinished_and_failures_are_sile
     assert len(hits) == 1 and "markets=h2h%2Cspreads%2Ctotals" in hits[0]
     assert ing.fetch_live_odds_snapshot(offline=True).is_empty() and len(hits) == 1
     assert snap.height == 1
+    games = s.games.with_columns(
+        *[
+            pl.lit(None, dtype=pl.Float64).alias(c)
+            for c in s.games.columns
+            if c.startswith("market_")
+        ]
+    )
+    merged = merge_odds_into_games(games, snap, only_unfinished=True)
+    final = merged.filter(pl.col("game_state") == "FINAL")
+    assert final["market_prob_home"].null_count() == final.height
+    got = merged.filter(pl.col("game_id") == fut["game_id"]).row(0, named=True)
+    assert got["market_spread_home"] == -3.5 and got["market_total_points"] == 44.5
+    assert got["market_prob_home"] + got["market_prob_away"] == pytest.approx(1.0, abs=1e-9)
 
     broken = FootballOddsIngestor(
         tmp_path / "odds2",

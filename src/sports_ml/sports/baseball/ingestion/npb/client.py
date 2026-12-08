@@ -1,6 +1,6 @@
 """Cached HTTP client for Nippon Professional Baseball (`npb/client.py`).
 
-Fetches NPB schedules, boxscores, and active `ichi-gun` (first-team) rosters into `.json.gz`
+Fetches NPB schedules and boxscores into `.json.gz`
 caches. Schedule/venue helpers live in `schedule.py` and boxscore/roster parsers in
 `boxscore.py`; their public names are re-exported here.
 """

@@ -40,6 +40,7 @@ from sports_ml.sports.baseball.ingestion.npb import (
 )
 from sports_ml.sports.baseball.ingestion.odds import (
     BASEBALL_ODDS_SCHEMA,
+    BaseballOddsIngestor,
     parse_baseball_historical_odds_csv,
 )
 from sports_ml.sports.baseball.ingestion.reconciler import BaseballSilverReconciler
@@ -61,6 +62,7 @@ from sports_ml.sports.baseball.ingestion.statcast_micro import (
 __all__ = [
     "BASEBALL_ODDS_SCHEMA",
     "BaseballLineupStatus",
+    "BaseballOddsIngestor",
     "BaseballPreGameLineupResolver",
     "BaseballSilverReconciler",
     "BaseballStarterStatus",

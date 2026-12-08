@@ -15,6 +15,7 @@ from sports_ml.sports.football.constants import (
     IMPLEMENTED_FOOTBALL_LEAGUES,
     MODEL_SEASON_TYPES,
     RESERVED_FOOTBALL_LEAGUES,
+    TEAM_LOGS_REQUIRED_COLUMNS,
     normalize_football_team,
 )
 from sports_ml.sports.football.ids import gsis_id_to_int
@@ -128,6 +129,22 @@ class FootballAdapter:
         _validate_event_seq_is_one(validated)
         _validate_one_game_per_team_week(validated, ("home_team", "away_team"))
         return validated
+
+    def validate_team_game_logs(self, df: pl.DataFrame) -> pl.DataFrame:
+        """Validate and normalize a Silver `team_game_logs.parquet` frame (one row per team)."""
+        working = df
+        if "event_seq" not in working.columns:
+            working = working.with_columns(pl.lit(1, dtype=pl.Int32).alias("event_seq"))
+        _require_columns(working, TEAM_LOGS_REQUIRED_COLUMNS, "team log")
+        working = _normalize_team_columns(working, ("team", "opponent"))
+        working = _validate_season_types(working)
+        if "league" in working.columns:
+            _validate_league(working)
+        _validate_event_seq_is_one(working)
+        if working.select("game_id", "team").n_unique() != working.height:
+            raise SchemaValidationError("Duplicate (game_id, team) rows detected in team logs.")
+        _validate_one_game_per_team_week(working, ("team",))
+        return working.sort("start_time_utc", "event_seq", "game_id", "team")
 
     def validate_participant_schema(self, df: pl.DataFrame) -> pl.DataFrame:
         """Validate and normalize a `player_game_logs.parquet` frame."""

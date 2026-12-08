@@ -96,7 +96,7 @@ See `SILVER_FOOTBALL_TEAM_LOGS_SCHEMA`, `SILVER_FOOTBALL_PLAYER_LOGS_SCHEMA`, `S
 
 * **Micro logs** (`team_pbp_micro_logs.parquet`, `player_pbp_micro_logs.parquet`, Milestone 28): offense-side additive numerators/denominators per `(game_id, team)` and per `(game_id, team, player_id)` built from play-by-play and Next Gen Stats; see section 12.
 
-Uniqueness: `(game_id, team)`, `(game_id, player_id)`, `(game_id, team, player_id)` for snap and player micro logs, `(game_id, team, qb_id)` (`FootballAdapter.validate_participant_schema`).
+Uniqueness: `(game_id, team)`, `(game_id, player_id)`, `(game_id, team, player_id)` for snap and player micro logs, `(game_id, team, qb_id)` (`FootballAdapter.validate_team_game_logs` / `validate_participant_schema`).
 
 ### 3.3 `team_week_availability.parquet` (as-of snapshots)
 One row per `(game_id, team, player_id, source, as_of_time_utc)` with `source` $\in \{\text{injury\_report}, \text{depth\_chart}, \text{inactives}\}`, `report_status`, `practice_status`, `depth_rank`, and `is_inactive`. Stamps are conservative (a later stamp can only hide information):
