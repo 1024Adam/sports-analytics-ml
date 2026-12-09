@@ -17,31 +17,6 @@ def _to_float_expr(val: str | int | float | pl.Expr) -> pl.Expr:
     return val.cast(pl.Float64)
 
 
-def compute_regressed_prior(
-    prev_season_col: str | float | pl.Expr,
-    league_mean_col: str | float | pl.Expr,
-    prev_season_weight: float = 0.65,
-) -> pl.Expr:
-    """Blend prior-season entity rate with causal league-average baseline.
-
-    Formula: `w * prev_season + (1 - w) * league_mean`.
-    When `prev_season` is null (e.g., rookie debut or expansion team), falls back
-    cleanly to `league_mean`.
-    """
-    if not (0.0 <= prev_season_weight <= 1.0):
-        raise ValueError(f"prev_season_weight must be in [0.0, 1.0], got {prev_season_weight}.")
-
-    prev_expr = _to_float_expr(prev_season_col)
-    league_expr = _to_float_expr(league_mean_col)
-    league_weight = 1.0 - prev_season_weight
-
-    return (
-        pl.when(prev_expr.is_not_null() & prev_expr.is_finite())
-        .then(prev_season_weight * prev_expr + league_weight * league_expr)
-        .otherwise(league_expr)
-    )
-
-
 def bayesian_shrinkage(
     current_rate_col: str | float | pl.Expr,
     sample_size_col: str | int | float | pl.Expr,

@@ -83,9 +83,9 @@ def test_calibrated_soccer_stage1_beats_epl_baselines() -> None:
     )
 
     report = bt_result.benchmark_report
-    assert report.beats_empirical_prior_rps is True
-    assert report.beats_empirical_prior_brier is True
-    assert report.beats_empirical_prior_log_loss is True
+    assert report.model.rps < report.empirical_prior_baseline.rps
+    assert report.model.brier_score < report.empirical_prior_baseline.brier_score
+    assert report.model.log_loss < report.empirical_prior_baseline.log_loss
     assert report.model.rps < report.uniform_baseline.rps
     assert report.model.brier_score < report.uniform_baseline.brier_score
     assert report.model.log_loss < report.uniform_baseline.log_loss

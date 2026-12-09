@@ -1,7 +1,7 @@
 """Official NHL Web API (`https://api-web.nhle.com/v1/`) client (`ingestion/nhl_api.py`).
 
 Provides deterministic disk caching (`data/raw/nhl_api/`) and `tenacity` retry/backoff
-for schedules, boxscores, landing pages, and team rosters.
+for schedules, boxscores, and team rosters.
 Supports permanent caching for `FINAL`/`OFF` games and incremental delta fetching
 (`--current-season` / `--start-date` / `--end-date`).
 """
@@ -406,27 +406,6 @@ class NHLWebAPIClient:
                 return cached
 
         payload = self._get_json(f"/gamecenter/{game_id}/boxscore")
-        if str(payload.get("gameState", "")).upper() in FINAL_GAME_STATES:
-            write_cached_json(cache_path, payload)
-        return payload
-
-    def fetch_game_landing(
-        self,
-        game_id: int,
-        *,
-        force_refresh: bool = False,
-    ) -> dict[str, Any]:
-        """Fetch `/v1/gamecenter/{GAME_ID}/landing`."""
-        cache_path = self.cache_dir / "landings" / f"{game_id}.json.gz"
-        if not force_refresh:
-            cached = read_cached_json(cache_path)
-            if (
-                isinstance(cached, dict)
-                and str(cached.get("gameState", "")).upper() in FINAL_GAME_STATES
-            ):
-                return cached
-
-        payload = self._get_json(f"/gamecenter/{game_id}/landing")
         if str(payload.get("gameState", "")).upper() in FINAL_GAME_STATES:
             write_cached_json(cache_path, payload)
         return payload

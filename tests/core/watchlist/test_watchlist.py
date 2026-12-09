@@ -649,7 +649,6 @@ def test_today_dedupes_when_both_sides_are_watched_and_keeps_doubleheaders() -> 
     )
     assert [(g.event.event_id, g.event.event_seq) for g in result.games] == [(10, 1), (11, 2)]
     assert all({e.team for e in g.entries} == {"LAD", "SDP"} for g in result.games)
-    assert result.games[0].labels == "LAD / SDP"
     assert fake.log.count("sync") == 1 and fake.log.count("load") == 1
 
 

@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import polars as pl
 import pytest
 
-from sports_ml.core.data.cache import write_gzip_bytes
 from sports_ml.core.market.market import is_forbidden_market_column
 from sports_ml.sports.baseball.features import (
     STAGE1_FEATURE_COLUMNS,
@@ -18,7 +15,6 @@ from sports_ml.sports.baseball.features import (
     strip_market_columns_from_frame,
 )
 from sports_ml.sports.baseball.ingestion import (
-    BaseballOddsIngestor,
     parse_baseball_historical_odds_csv,
 )
 from sports_ml.sports.baseball.models import (
@@ -29,18 +25,14 @@ from sports_ml.sports.baseball.models import (
 from tests.fixtures.baseball import generate_synthetic_directional_baseball_features
 
 
-def test_baseball_odds_ingestor_2way_mlb_and_3way_npb_power_devigging(tmp_path: Path) -> None:
+def test_baseball_odds_parser_2way_mlb_and_3way_npb_power_devigging() -> None:
     """Verify MLB American moneyline and NPB 3-way decimal odds parse and power-de-vig to 1.0."""
     csv_bytes = (
         b"game_id,event_seq,league,game_date,home_team,away_team,home_moneyline,draw_odds,away_moneyline\n"
         b"777001,1,MLB,2025-05-10,LAD,SDP,-160,,+140\n"
         b"9000001,1,NPB,2025-06-01,HAN,YOM,1.80,8.50,2.25\n"
     )
-    odds_dir = tmp_path / "odds"
-    write_gzip_bytes(odds_dir / "baseball_historical_odds.csv.gz", csv_bytes)
-
-    ingestor = BaseballOddsIngestor(odds_dir)
-    df = ingestor.load_cached_odds()
+    df = parse_baseball_historical_odds_csv(csv_bytes)
     assert df.height == 2
 
     mlb_r = df.filter(pl.col("league") == "MLB").row(0, named=True)

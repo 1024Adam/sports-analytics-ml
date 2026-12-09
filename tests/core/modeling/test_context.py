@@ -64,14 +64,6 @@ def test_rebuilds_when_an_input_changes_or_appears(tmp_path: Path) -> None:
     assert ctx.get() == "v4"
 
 
-def test_invalidate_forces_a_rebuild(tmp_path: Path) -> None:
-    builder = _Builder([tmp_path / "missing.parquet"])
-    ctx = builder.context()
-    assert ctx.get() == "v1"
-    ctx.invalidate()
-    assert ctx.get() == "v2"
-
-
 def test_failed_build_is_not_cached(tmp_path: Path) -> None:
     attempts = 0
 

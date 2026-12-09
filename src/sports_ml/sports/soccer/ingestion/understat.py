@@ -341,20 +341,3 @@ class UnderstatClient:
             payload = raw.get("teams", raw)
             write_cached_json(cache_path, payload)
         return parse_understat_team_matches_payload(payload, season=season)
-
-    def fetch_season_player_matches(
-        self,
-        season: int,
-        *,
-        ttl_seconds: float | None = 21600.0,
-    ) -> pl.DataFrame:
-        """Fetch or load cached Understat player match logs (`epl_players_{yr}.json.gz`)."""
-        start_yr = int(str(season)[:4])
-        cache_path = self.cache_dir / f"epl_players_{start_yr}.json.gz"
-        payload = read_cached_json(cache_path, ttl_seconds=ttl_seconds)
-        if payload is None:
-            raw = self._fetch_league_json(start_yr)
-            payload = raw.get("players", raw if isinstance(raw, list) else [])
-            write_cached_json(cache_path, payload)
-        records = payload if isinstance(payload, list) else []
-        return parse_understat_player_matches_payload(records, season=season)

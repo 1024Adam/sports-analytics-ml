@@ -427,18 +427,16 @@ def test_live_snapshot_parses_events_fills_only_unfinished_and_failures_are_sile
     assert len(hits) == 1 and "markets=h2h%2Cspreads%2Ctotals" in hits[0]
     assert ing.fetch_live_odds_snapshot(offline=True).is_empty() and len(hits) == 1
     assert snap.height == 1
-    merged = ing.apply_to_games(
-        s.games.with_columns(
-            *[
-                pl.lit(None, dtype=pl.Float64).alias(c)
-                for c in s.games.columns
-                if c.startswith("market_")
-            ]
-        )
+    games = s.games.with_columns(
+        *[
+            pl.lit(None, dtype=pl.Float64).alias(c)
+            for c in s.games.columns
+            if c.startswith("market_")
+        ]
     )
-    assert merged.filter(pl.col("game_state") == "FINAL")["market_prob_home"].null_count() == (
-        merged.filter(pl.col("game_state") == "FINAL").height
-    )
+    merged = merge_odds_into_games(games, snap, only_unfinished=True)
+    final = merged.filter(pl.col("game_state") == "FINAL")
+    assert final["market_prob_home"].null_count() == final.height
     got = merged.filter(pl.col("game_id") == fut["game_id"]).row(0, named=True)
     assert got["market_spread_home"] == -3.5 and got["market_total_points"] == 44.5
     assert got["market_prob_home"] + got["market_prob_away"] == pytest.approx(1.0, abs=1e-9)
@@ -476,7 +474,9 @@ def test_predictor_ledger_records_market_context_and_score_reports_ats_and_clv(
     moved.write_parquet(settings.paths.silver_dir / "football" / "games.parquet")
     score = score_football_prediction_ledger(settings)
     assert score.market is not None and score.market.lines.spread is not None
-    bucket = score.market.lines.spread.get_bucket(1.0)
+    bucket = next(
+        bucket for bucket in score.market.lines.spread.buckets if abs(bucket.threshold - 1.0) < 1e-9
+    )
     assert bucket is not None and bucket.mean_clv is not None and bucket.n_bets > 0
     assert score.market.moneyline is not None and score.market.n_with_moneyline == score.n_games
 

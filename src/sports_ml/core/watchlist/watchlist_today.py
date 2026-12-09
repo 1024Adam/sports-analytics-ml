@@ -80,10 +80,6 @@ class WatchedGame:
     def kickoff_utc(self) -> datetime | None:
         return None if self.event.kickoff_utc is None else as_utc(self.event.kickoff_utc)
 
-    @property
-    def labels(self) -> str:
-        return " / ".join(dict.fromkeys(e.label or e.team for e in self.entries))
-
 
 @dataclass(frozen=True)
 class WatchedIssue:

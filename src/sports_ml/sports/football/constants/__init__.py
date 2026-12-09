@@ -74,7 +74,6 @@ from sports_ml.sports.football.constants.schemas import (
     SILVER_FOOTBALL_QB_LOGS_SCHEMA,
     SILVER_FOOTBALL_SNAP_LOGS_SCHEMA,
     SILVER_FOOTBALL_TEAM_LOGS_SCHEMA,
-    TEAM_LOGS_REQUIRED_COLUMNS,
 )
 from sports_ml.sports.football.constants.stadiums import (
     _CHI,
@@ -152,7 +151,6 @@ __all__ = [
     "SILVER_FOOTBALL_TEAM_MICRO_SCHEMA",
     "STAGE2_SHRINK_K",
     "SURFACE_TYPES",
-    "TEAM_LOGS_REQUIRED_COLUMNS",
     "TEAM_MICRO_KEY_SCHEMA",
     "TEAM_MICRO_NGS_COLUMNS",
     "TEAM_MICRO_PBP_COLUMNS",
