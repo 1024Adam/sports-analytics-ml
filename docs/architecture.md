@@ -407,23 +407,6 @@ sports-analytics-ml/
 
 ## 6. CLI & Python API Ergonomics
 
-### Python API compatibility
-
-The dead-code cleanup removes the following previously importable or publicly accessible
-helpers. Callers outside this repository must update before upgrading; an absence of internal
-references does not establish that external callers do not use them.
-
-* Core: `compute_regressed_prior`, `decimal_to_american`, `MarketEdgeReport.get_slice`,
-  `LineBettingReport.get_bucket`, `PredictionContext.invalidate`, the
-  `BenchmarkComparisonReport.beats_home_baseline_*` and
-  `MulticlassBenchmarkReport.beats_empirical_prior_*` properties, `SavedPick.verified`,
-  `WatchedGame.labels`, and `ExecutionBudget.sequential`.
-* Baseball: `NPBClient.fetch_active_rosters`, `ResolvedBaseballTeamLineup.active_batter_ids`, and
-  `StatcastClient.fetch_season_pitcher_metrics` / `fetch_season_batter_metrics`.
-* Hockey: `NHLWebAPIClient.fetch_game_landing`.
-* Soccer: `UnderstatClient.fetch_season_player_matches`.
-* Football: `FootballOddsIngestor.apply_to_games` and `OpenMeteoForecastClient.load_cached`.
-
 ### Command-Line Interface (`sports-ml`)
 Built with `typer` and `rich`. The CLI is designed around two workflows: a **streamlined daily workflow** (where intermediate steps run automatically under the hood) and **granular developer commands** for data backfills, feature experimentation, and walk-forward accuracy testing.
 

@@ -200,13 +200,3 @@ GAMES_REQUIRED_COLUMNS: Final[tuple[str, ...]] = (
     "home_team",
     "away_team",
 )
-TEAM_LOGS_REQUIRED_COLUMNS: Final[tuple[str, ...]] = (
-    "game_id",
-    "season",
-    "season_type",
-    "week",
-    "start_time_utc",
-    "team",
-    "opponent",
-    "is_home",
-)
