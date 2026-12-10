@@ -49,6 +49,7 @@ from sports_ml.sports.baseball.models import (
     Stage1BaseballGameModel,
     Stage2BaseballPlayerModel,
     build_and_persist_baseball_gold_features,
+    load_baseball_scored_games,
     run_baseball_stage1_walk_forward_backtest,
     score_baseball_prediction_ledger,
 )
@@ -418,9 +419,65 @@ def predict_baseball(settings: Settings, request: PredictRequest, console: Conso
     )
 
 
-def score_baseball(settings: Settings, console: Console) -> None:
+def score_baseball(
+    settings: Settings,
+    console: Console,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> None:
     """Score the live baseball prediction ledger and render the MLB and NPB tables."""
-    mlb_rep, npb_rep = score_baseball_prediction_ledger(settings)
+    mlb_rep, npb_rep = score_baseball_prediction_ledger(settings, team=team, last_games=last_games)
+    if team is not None and mlb_rep is None and npb_rep is None:
+        console.print(f"[yellow]No eligible scored games found for {team} (BASEBALL).[/yellow]")
+        return
+    rows = (
+        load_baseball_scored_games(settings, team=team, last_games=last_games)
+        if team is not None
+        else None
+    )
+    if rows is not None and not rows.is_empty():
+        from sports_ml.core.reporting import render_scored_games_table
+
+        if "league" in rows.columns:
+            mlb_rows = rows.filter(pl.col("league") == "MLB")
+            npb_rows = rows.filter(pl.col("league") == "NPB")
+        else:
+            mlb_rows = rows
+            npb_rows = pl.DataFrame()
+        if not mlb_rows.is_empty():
+            assert team is not None
+            render_scored_games_table(
+                console,
+                mlb_rows,
+                sport="baseball",
+                team=team,
+                date_col="game_date",
+                home_col="home_team",
+                away_col="away_team",
+                home_prob_col="home_win_prob",
+                away_prob_col="away_win_prob",
+                actual_col="home_win",
+                actual_labels={0: "Away", 1: "Home"},
+                event_seq_col="event_seq",
+            )
+        if not npb_rows.is_empty():
+            assert team is not None
+            render_scored_games_table(
+                console,
+                npb_rows,
+                sport="baseball",
+                team=team,
+                date_col="game_date",
+                home_col="home_team",
+                away_col="away_team",
+                home_prob_col="home_win_prob",
+                away_prob_col="away_win_prob",
+                draw_prob_col="draw_prob",
+                actual_col="outcome_1x2",
+                actual_labels={0: "Home", 1: "Draw", 2: "Away"},
+                event_seq_col="event_seq",
+            )
     if mlb_rep is not None:
         render_mlb_score(console, mlb_rep)
     if npb_rep is not None:

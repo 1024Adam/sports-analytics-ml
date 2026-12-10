@@ -5,6 +5,7 @@ from sports_ml.sports.hockey.models.predictor import (
     MatchupPrediction,
     PlayerMatchupProjections,
     build_and_persist_gold_features,
+    load_hockey_scored_games,
     score_prediction_ledger,
 )
 from sports_ml.sports.hockey.models.stage1_game import (
@@ -25,6 +26,7 @@ __all__ = [
     "Stage1GameOutcomeModel",
     "Stage2PlayerProjectionModel",
     "build_and_persist_gold_features",
+    "load_hockey_scored_games",
     "reconcile_skater_team_goals",
     "run_stage1_walk_forward_backtest",
     "score_prediction_ledger",

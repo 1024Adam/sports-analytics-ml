@@ -16,6 +16,7 @@ from sports_ml.sports.baseball.models.predictor.predictor import (
     BaseballMatchupPredictor,
     BaseballPlayerMatchupProjections,
     build_and_persist_baseball_gold_features,
+    load_baseball_scored_games,
     score_baseball_prediction_ledger,
 )
 
@@ -26,6 +27,7 @@ __all__ = [
     "assemble_prediction",
     "build_and_persist_baseball_gold_features",
     "build_player_projections",
+    "load_baseball_scored_games",
     "prediction_warnings",
     "resolve_pregame_lineups",
     "score_baseball_prediction_ledger",

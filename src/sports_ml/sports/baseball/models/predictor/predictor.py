@@ -34,7 +34,10 @@ from sports_ml.sports.baseball.constants import (
 from sports_ml.sports.baseball.models.gold_features import (
     build_and_persist_baseball_gold_features,
 )
-from sports_ml.sports.baseball.models.ledger_scoring import score_baseball_prediction_ledger
+from sports_ml.sports.baseball.models.ledger_scoring import (
+    load_baseball_scored_games,
+    score_baseball_prediction_ledger,
+)
 from sports_ml.sports.baseball.models.matchup_row import synthesize_matchup_row_if_missing
 from sports_ml.sports.baseball.models.prediction_types import (
     BaseballMatchupPrediction,
@@ -54,6 +57,7 @@ __all__ = [
     "BaseballMatchupPredictor",
     "BaseballPlayerMatchupProjections",
     "build_and_persist_baseball_gold_features",
+    "load_baseball_scored_games",
     "score_baseball_prediction_ledger",
 ]
 

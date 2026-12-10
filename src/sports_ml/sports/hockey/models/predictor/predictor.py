@@ -35,6 +35,7 @@ from sports_ml.sports.hockey.models.predictor.cache import cached_prediction_bun
 from sports_ml.sports.hockey.models.predictor.inputs import (
     append_to_prediction_ledger,
     collect_confidence_warnings,
+    load_hockey_scored_games,
     resolve_matchup_goalie_statuses,
     resolve_matchup_market_odds,
     score_prediction_ledger,
@@ -49,6 +50,7 @@ __all__ = [
     "MatchupPrediction",
     "PlayerMatchupProjections",
     "build_and_persist_gold_features",
+    "load_hockey_scored_games",
     "score_prediction_ledger",
 ]
 

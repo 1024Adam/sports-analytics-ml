@@ -12,50 +12,73 @@ from sports_ml.core.modeling.evaluation import (
     compare_against_baselines,
     compare_multiclass_against_baselines,
 )
+from sports_ml.core.modeling.ledger import select_team_games
 
 
-def score_baseball_prediction_ledger(
+def load_baseball_scored_games(
     settings: Settings,
-) -> tuple[BenchmarkComparisonReport | None, MulticlassBenchmarkReport | None]:
-    """Score `data/predictions/baseball_predictions.parquet` against completed Silver games."""
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> pl.DataFrame:
+    """Join eligible baseball rows and apply optional team/recent-game selection."""
     ledger_path = settings.paths.predictions_dir / "baseball_predictions.parquet"
     silver_games_path = settings.paths.silver_dir / "baseball" / "games.parquet"
-
     if not ledger_path.exists():
         raise FileNotFoundError(f"Prediction ledger not found at '{ledger_path}'.")
     if not silver_games_path.exists():
         raise FileNotFoundError(f"Silver games not found at '{silver_games_path}'.")
-
     ledger_df = pl.read_parquet(ledger_path).unique(
         subset=["game_date", "home_team", "away_team", "event_seq"], keep="last"
     )
     completed_df = pl.read_parquet(silver_games_path).filter(
         (pl.col("game_state") == "FINAL") & (pl.col("home_runs").is_not_null())
     )
-
+    completed_cols = [
+        "game_date",
+        "home_team",
+        "away_team",
+        "event_seq",
+        "home_runs",
+        "away_runs",
+        "outcome_1x2",
+        "home_win",
+        "market_prob_home",
+        "market_prob_draw",
+        "market_prob_away",
+        "market_home_decimal_odds",
+        "market_draw_decimal_odds",
+        "market_away_decimal_odds",
+    ]
+    if "start_time_utc" in completed_df.columns and "start_time_utc" not in ledger_df.columns:
+        completed_cols.append("start_time_utc")
     joined = ledger_df.join(
-        completed_df.select(
-            [
-                "game_date",
-                "home_team",
-                "away_team",
-                "event_seq",
-                "home_runs",
-                "away_runs",
-                "outcome_1x2",
-                "home_win",
-                "market_prob_home",
-                "market_prob_draw",
-                "market_prob_away",
-                "market_home_decimal_odds",
-                "market_draw_decimal_odds",
-                "market_away_decimal_odds",
-            ]
-        ),
+        completed_df.select(completed_cols),
         on=["game_date", "home_team", "away_team", "event_seq"],
         how="inner",
     )
+    return select_team_games(
+        joined,
+        team=team,
+        last_games=last_games,
+        date_col="game_date",
+        home_col="home_team",
+        away_col="away_team",
+        sort_cols=("event_seq", "game_id") if "game_id" in joined.columns else ("event_seq",),
+    )
+
+
+def score_baseball_prediction_ledger(
+    settings: Settings,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> tuple[BenchmarkComparisonReport | None, MulticlassBenchmarkReport | None]:
+    """Score `data/predictions/baseball_predictions.parquet` against completed Silver games."""
+    joined = load_baseball_scored_games(settings, team=team, last_games=last_games)
     if joined.is_empty():
+        if team is not None:
+            return None, None
         raise ValueError("No completed games matched entries in baseball_predictions.parquet.")
 
     mlb_part = joined.filter(pl.col("league") == "MLB")

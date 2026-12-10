@@ -413,12 +413,47 @@ def _football_predictions(predictor: Any, request: PredictRequest) -> list[Any]:
     )
 
 
-def score_football(settings: Settings, console: Console) -> None:
+def score_football(
+    settings: Settings,
+    console: Console,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> None:
     """Score the football prediction ledger and render the report."""
-    from sports_ml.sports.football.models import score_football_prediction_ledger
+    from sports_ml.sports.football.models import (
+        load_football_scored_games,
+        score_football_prediction_ledger,
+    )
 
     try:
-        score = score_football_prediction_ledger(settings)
+        if team is not None:
+            rows = load_football_scored_games(settings, team=team, last_games=last_games)
+            if rows.is_empty():
+                console.print(
+                    f"[yellow]No eligible scored games found for {team} (FOOTBALL).[/yellow]"
+                )
+                return
+            score = score_football_prediction_ledger(settings, team=team, last_games=last_games)
+        else:
+            score = score_football_prediction_ledger(settings)
     except (FileNotFoundError, ValueError) as exc:
         raise UserInputError(str(exc)) from exc
+    if team is not None:
+        rows = load_football_scored_games(settings, team=team, last_games=last_games)
+        from sports_ml.core.reporting import render_scored_games_table
+
+        render_scored_games_table(
+            console,
+            rows,
+            sport="football",
+            team=team,
+            date_col="game_date",
+            home_col="home_team",
+            away_col="away_team",
+            home_prob_col="home_win_prob",
+            away_prob_col="away_win_prob",
+            actual_col="home_win",
+            actual_labels={0: "Away", 1: "Home"},
+        )
     render_football_score(console, score)

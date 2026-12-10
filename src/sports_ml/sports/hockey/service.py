@@ -26,7 +26,7 @@ from sports_ml.core.data.concurrency import ExecutionBudget, make_budget
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.data.locks import file_lock
 from sports_ml.core.features.seasons import expand_target_seasons
-from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, evaluate_probabilities
+from sports_ml.core.modeling.evaluation import evaluate_probabilities
 from sports_ml.core.modeling.predictor import matchup_concurrency
 from sports_ml.core.modeling.registry import ModelRegistry
 from sports_ml.orchestration.refresh import (
@@ -61,6 +61,7 @@ from sports_ml.sports.hockey.ingestion_steps import (
 from sports_ml.sports.hockey.models.predictor import (
     HockeyMatchupPredictor,
     build_and_persist_gold_features,
+    load_hockey_scored_games,
     score_prediction_ledger,
 )
 from sports_ml.sports.hockey.models.stage1_game import (
@@ -575,10 +576,25 @@ def predict_hockey(settings: Settings, request: PredictRequest, console: Console
     )
 
 
-def score_hockey(settings: Settings, console: Console) -> None:
+def score_hockey(
+    settings: Settings,
+    console: Console,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> None:
     """Score the live prediction ledger against completed Silver games and render it."""
-    report: BenchmarkComparisonReport = score_prediction_ledger(settings)
-    render_hockey_score(console, report)
+    if team is not None:
+        rows = load_hockey_scored_games(settings, team=team, last_games=last_games)
+        if rows.is_empty():
+            console.print(f"[yellow]No eligible scored games found for {team} (HOCKEY).[/yellow]")
+            return
+        report = score_prediction_ledger(settings, team=team, last_games=last_games)
+        assert report is not None
+        render_hockey_score(console, report, team=team, rows=rows)
+    else:
+        report = score_prediction_ledger(settings)
+        render_hockey_score(console, report)
 
 
 def check_hockey_sources(settings: Settings, team: str) -> list[DataSourceHealthResult]:

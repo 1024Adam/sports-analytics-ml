@@ -14,6 +14,7 @@ import typer
 from typer.testing import CliRunner
 
 from sports_ml.cli import app
+from sports_ml.cli.commands.score import score_predictions_command
 
 runner = CliRunner()
 
@@ -87,7 +88,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
         ],
         [],
     ),
-    "score-predictions": (["--sport", "-s"], []),
+    "score-predictions": (["--last-games", "--sport", "--team", "-n", "-s", "-t"], []),
     "train": (
         ["--include-stage2", "--league", "--no-include-stage2", "--sport", "--version", "-s"],
         [],
@@ -211,6 +212,40 @@ def test_unsupported_sport_is_a_usage_error_everywhere(args: list[str]) -> None:
     result = runner.invoke(app, args)
     assert result.exit_code == 2, result.output
     assert "Unsupported sport 'cricket'" in result.output or "cricket" in result.output
+
+
+@pytest.mark.parametrize("last_games", ["0", "-1"])
+def test_score_last_games_must_be_positive(last_games: str) -> None:
+    result = runner.invoke(
+        app,
+        ["score-predictions", "--sport", "hockey", "--team", "TOR", "--last-games", last_games],
+    )
+    assert result.exit_code == 2
+    assert "positive integer" in result.output
+
+
+def test_score_last_games_requires_team() -> None:
+    with pytest.raises(typer.BadParameter, match="--team is required"):
+        score_predictions_command(sport="hockey", team=None, last_games=5)
+
+
+def test_score_accepts_short_team_and_last_games_aliases() -> None:
+    result = runner.invoke(
+        app,
+        ["score-predictions", "--sport", "hockey", "-t", "TOR", "-n", "5"],
+    )
+    assert result.exit_code in (0, 1)
+    assert "--team is required" not in result.output
+    assert "positive integer" not in result.output
+
+
+def test_score_rejects_unsupported_team() -> None:
+    result = runner.invoke(
+        app,
+        ["score-predictions", "--sport", "hockey", "--team", "NOT_A_TEAM"],
+    )
+    assert result.exit_code == 2
+    assert "Unknown NHL team" in result.output
 
 
 @pytest.mark.parametrize(

@@ -111,8 +111,15 @@ class FootballPlugin:
             show_table=show_table,
         )
 
-    def score(self, settings: Settings, console: Console) -> None:
-        service.score_football(settings, console)
+    def score(
+        self,
+        settings: Settings,
+        console: Console,
+        *,
+        team: str | None = None,
+        last_games: int | None = None,
+    ) -> None:
+        service.score_football(settings, console, team=team, last_games=last_games)
 
     def check_sources(
         self, settings: Settings, *, league: str, team: str

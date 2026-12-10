@@ -34,6 +34,7 @@ from sports_ml.sports.football.models.predictor.ledger import (
     TEAM_LEDGER_NAME,
     FootballLedgerScore,
     append_prediction_ledger,
+    load_football_scored_games,
     score_football_prediction_ledger,
 )
 from sports_ml.sports.football.models.predictor.qb import (
@@ -383,6 +384,7 @@ __all__ = [
     "PLAYER_LEDGER_NAME",
     "TEAM_LEDGER_NAME",
     "FootballLedgerScore",
+    "load_football_scored_games",
     "FootballMatchupPrediction",
     "FootballMatchupPredictor",
     "FootballPlayerMatchupProjections",

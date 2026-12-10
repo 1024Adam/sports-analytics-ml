@@ -333,6 +333,34 @@ uv run sports-ml backtest --sport football --stage all --splits 2   # Stage 1 wa
 uv run sports-ml score-predictions --sport football
 ```
 
+To filter the live ledger audit, pass a team code or name supported by the selected sport:
+
+```bash
+uv run sports-ml score-predictions --sport hockey --team TOR
+uv run sports-ml score-predictions --sport baseball --team NYY --last-games 10
+uv run sports-ml score-predictions --sport soccer --team Arsenal --last-games 5
+uv run sports-ml score-predictions --sport football --team KC
+```
+
+The short forms `-t` and `-n` are also available:
+
+```bash
+uv run sports-ml score-predictions --sport hockey -t TOR -n 5
+```
+
+`--last-games` requires `--team` and must be a positive integer. Team filtering includes both
+home and away games. Selection is limited to completed final games that have both a prediction
+ledger row and a final result; games without a prediction or final result are not eligible.
+Doubleheaders and other repeated event IDs remain distinct games. Selected games are shown
+chronologically, and the aggregate metrics are computed only over the same selected rows. If
+there are fewer than the requested count, the actual eligible count is used; if no eligible games
+exist, a no-data message is shown. With neither `--team` nor `--last-games`, the existing
+unfiltered scoring output is unchanged.
+
+The filtered game table follows the prediction output columns (`Date / Time (local)`, `Matchup`,
+`Prediction`, `P(Away)`, `P(Home)`, and `Actual`); prediction and actual results use team codes.
+For competitions with draws, the outcome is shown as `DRAW`.
+
 - When closing odds exist, both commands also print the *De-Vigged Market Closing Line* comparison, *Fundamental vs. Market Disagreement*, *Against the Spread* (hit rate vs. the 52.38% `-110` break-even, pushes, key numbers 3/6/7/10, ROI) and *Over / Under* tables; the live ledger adds closing-line value. Report whether Stage 1 beats the market; the market never enters training.
 - `--splits N` holds out the newest `N` seasons: Stage 1 uses expanding, week-aligned season folds (ties excluded from probability metrics); Stage 2 reports position-level MAE (QB attempts/yards, RB carries/yards, WR/TE targets/yards) against a position-mean baseline.
 - `score-predictions` joins `football_predictions.parquet` to completed Silver games (log loss, Brier, accuracy vs. home-rate/coin-flip baselines, market-edge report when odds exist) and the player ledger to `player_game_logs` for projection MAE.

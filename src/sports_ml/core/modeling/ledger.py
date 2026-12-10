@@ -130,6 +130,35 @@ def replay_ledger_writes(writes: Sequence[LedgerWrite]) -> None:
         )
 
 
+def select_team_games(
+    joined: pl.DataFrame,
+    *,
+    team: str | None,
+    last_games: int | None,
+    date_col: str,
+    home_col: str,
+    away_col: str,
+    sort_cols: tuple[str, ...] = (),
+) -> pl.DataFrame:
+    """Filter a joined, already-eligible ledger and select deterministic recent rows."""
+    selected = joined
+    if team is not None:
+        selected = selected.filter((pl.col(home_col) == team) | (pl.col(away_col) == team))
+    if selected.is_empty():
+        return selected
+    if last_games is not None:
+        keys = [date_col]
+        for col in sort_cols:
+            if col in selected.columns and col not in keys:
+                keys.append(col)
+        selected = (
+            selected.sort(keys, descending=[True] * len(keys))
+            .head(last_games)
+            .sort(keys, descending=[False] * len(keys))
+        )
+    return selected
+
+
 @dataclass
 class MatchupOutcome(Generic[R]):
     """What one matchup task produced: its value or error, plus the ledger writes it attempted."""
