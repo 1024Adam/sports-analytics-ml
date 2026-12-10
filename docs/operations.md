@@ -342,6 +342,12 @@ uv run sports-ml score-predictions --sport soccer --team Arsenal --last-games 5
 uv run sports-ml score-predictions --sport football --team KC
 ```
 
+The short forms `-t` and `-n` are also available:
+
+```bash
+uv run sports-ml score-predictions --sport hockey -t TOR -n 5
+```
+
 `--last-games` requires `--team` and must be a positive integer. Team filtering includes both
 home and away games. Selection is limited to completed final games that have both a prediction
 ledger row and a final result; games without a prediction or final result are not eligible.

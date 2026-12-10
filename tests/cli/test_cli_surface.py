@@ -87,7 +87,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
         ],
         [],
     ),
-    "score-predictions": (["--last-games", "--sport", "--team", "-s"], []),
+    "score-predictions": (["--last-games", "--sport", "--team", "-n", "-s", "-t"], []),
     "train": (
         ["--include-stage2", "--league", "--no-include-stage2", "--sport", "--version", "-s"],
         [],
@@ -230,6 +230,16 @@ def test_score_last_games_requires_team() -> None:
     )
     assert result.exit_code == 2
     assert "--team is required" in result.output
+
+
+def test_score_accepts_short_team_and_last_games_aliases() -> None:
+    result = runner.invoke(
+        app,
+        ["score-predictions", "--sport", "hockey", "-t", "TOR", "-n", "5"],
+    )
+    assert result.exit_code in (0, 1)
+    assert "--team is required" not in result.output
+    assert "positive integer" not in result.output
 
 
 def test_score_rejects_unsupported_team() -> None:

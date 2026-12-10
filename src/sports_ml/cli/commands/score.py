@@ -24,11 +24,11 @@ def score_predictions_command(
     ] = "hockey",
     team: Annotated[
         str | None,
-        typer.Option("--team", help="Filter by an existing team code or name."),
+        typer.Option("--team", "-t", help="Filter by an existing team code or name."),
     ] = None,
     last_games: Annotated[
         int | None,
-        typer.Option("--last-games", help="Use the most recent N eligible games."),
+        typer.Option("--last-games", "-n", help="Use the most recent N eligible games."),
     ] = None,
 ) -> None:
     """Score the live append-only prediction ledger against completed Silver games."""
