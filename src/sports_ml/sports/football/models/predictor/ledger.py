@@ -133,15 +133,18 @@ def load_football_scored_games(
         & pl.col("home_score").is_not_null()
         & (pl.col("is_tie").fill_null(0) == 0)
     )
+    completed_cols = [
+        "game_id",
+        "game_date",
+        "home_team",
+        "away_team",
+        "home_win",
+        "market_prob_home",
+    ]
+    if "start_time_utc" in completed.columns and "start_time_utc" not in ledger.columns:
+        completed_cols.append("start_time_utc")
     joined = ledger.join(
-        completed.select(
-            "game_id",
-            "game_date",
-            "home_team",
-            "away_team",
-            "home_win",
-            "market_prob_home",
-        ),
+        completed.select(completed_cols),
         on="game_id",
         how="inner",
     )

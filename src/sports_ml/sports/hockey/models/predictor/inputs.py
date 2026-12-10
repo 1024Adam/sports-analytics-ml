@@ -353,6 +353,8 @@ def load_hockey_scored_games(
         (pl.col("game_state") == "FINAL") & pl.col("home_win").is_not_null()
     )
     sel_cols = ["game_date", "home_team", "away_team", "home_win"]
+    if "start_time_utc" in raw_games.columns and "start_time_utc" not in ledger_df.columns:
+        sel_cols.append("start_time_utc")
     for m_col in ("market_prob_home", "market_home_decimal_odds", "market_away_decimal_odds"):
         if m_col in raw_games.columns:
             sel_cols.append(m_col)

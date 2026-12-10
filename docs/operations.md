@@ -357,6 +357,10 @@ there are fewer than the requested count, the actual eligible count is used; if 
 exist, a no-data message is shown. With neither `--team` nor `--last-games`, the existing
 unfiltered scoring output is unchanged.
 
+The filtered game table follows the prediction output columns (`Date / Time (local)`, `Matchup`,
+`Prediction`, `P(Away)`, `P(Home)`, and `Actual`); prediction and actual results use team codes.
+For competitions with draws, the outcome is shown as `DRAW`.
+
 - When closing odds exist, both commands also print the *De-Vigged Market Closing Line* comparison, *Fundamental vs. Market Disagreement*, *Against the Spread* (hit rate vs. the 52.38% `-110` break-even, pushes, key numbers 3/6/7/10, ROI) and *Over / Under* tables; the live ledger adds closing-line value. Report whether Stage 1 beats the market; the market never enters training.
 - `--splits N` holds out the newest `N` seasons: Stage 1 uses expanding, week-aligned season folds (ties excluded from probability metrics); Stage 2 reports position-level MAE (QB attempts/yards, RB carries/yards, WR/TE targets/yards) against a position-mean baseline.
 - `score-predictions` joins `football_predictions.parquet` to completed Silver games (log loss, Brier, accuracy vs. home-rate/coin-flip baselines, market-edge report when odds exist) and the player ledger to `player_game_logs` for projection MAE.

@@ -34,25 +34,26 @@ def load_baseball_scored_games(
     completed_df = pl.read_parquet(silver_games_path).filter(
         (pl.col("game_state") == "FINAL") & (pl.col("home_runs").is_not_null())
     )
+    completed_cols = [
+        "game_date",
+        "home_team",
+        "away_team",
+        "event_seq",
+        "home_runs",
+        "away_runs",
+        "outcome_1x2",
+        "home_win",
+        "market_prob_home",
+        "market_prob_draw",
+        "market_prob_away",
+        "market_home_decimal_odds",
+        "market_draw_decimal_odds",
+        "market_away_decimal_odds",
+    ]
+    if "start_time_utc" in completed_df.columns and "start_time_utc" not in ledger_df.columns:
+        completed_cols.append("start_time_utc")
     joined = ledger_df.join(
-        completed_df.select(
-            [
-                "game_date",
-                "home_team",
-                "away_team",
-                "event_seq",
-                "home_runs",
-                "away_runs",
-                "outcome_1x2",
-                "home_win",
-                "market_prob_home",
-                "market_prob_draw",
-                "market_prob_away",
-                "market_home_decimal_odds",
-                "market_draw_decimal_odds",
-                "market_away_decimal_odds",
-            ]
-        ),
+        completed_df.select(completed_cols),
         on=["game_date", "home_team", "away_team", "event_seq"],
         how="inner",
     )

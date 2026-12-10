@@ -42,6 +42,8 @@ def load_soccer_scored_games(
     ):
         if m_col in matches_df.columns:
             sel_cols.append(m_col)
+    if "start_time_utc" in matches_df.columns and "start_time_utc" not in ledger_df.columns:
+        sel_cols.append("start_time_utc")
     joined = ledger_df.join(
         matches_df.select(sel_cols),
         on=["match_date", "home_team", "away_team"],
