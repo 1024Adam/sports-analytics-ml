@@ -149,7 +149,14 @@ class SportPlugin(Protocol):
         """Render predictions already produced by this sport's predictor."""
         ...
 
-    def score(self, settings: Settings, console: Console) -> None:
+    def score(
+        self,
+        settings: Settings,
+        console: Console,
+        *,
+        team: str | None = None,
+        last_games: int | None = None,
+    ) -> None:
         """Score the live prediction ledger and render the report."""
         ...
 

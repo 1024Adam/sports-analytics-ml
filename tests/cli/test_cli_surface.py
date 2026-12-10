@@ -87,7 +87,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
         ],
         [],
     ),
-    "score-predictions": (["--sport", "-s"], []),
+    "score-predictions": (["--last-games", "--sport", "--team", "-s"], []),
     "train": (
         ["--include-stage2", "--league", "--no-include-stage2", "--sport", "--version", "-s"],
         [],
@@ -211,6 +211,34 @@ def test_unsupported_sport_is_a_usage_error_everywhere(args: list[str]) -> None:
     result = runner.invoke(app, args)
     assert result.exit_code == 2, result.output
     assert "Unsupported sport 'cricket'" in result.output or "cricket" in result.output
+
+
+@pytest.mark.parametrize("last_games", ["0", "-1"])
+def test_score_last_games_must_be_positive(last_games: str) -> None:
+    result = runner.invoke(
+        app,
+        ["score-predictions", "--sport", "hockey", "--team", "TOR", "--last-games", last_games],
+    )
+    assert result.exit_code == 2
+    assert "positive integer" in result.output
+
+
+def test_score_last_games_requires_team() -> None:
+    result = runner.invoke(
+        app,
+        ["score-predictions", "--sport", "hockey", "--last-games", "5"],
+    )
+    assert result.exit_code == 2
+    assert "--team is required" in result.output
+
+
+def test_score_rejects_unsupported_team() -> None:
+    result = runner.invoke(
+        app,
+        ["score-predictions", "--sport", "hockey", "--team", "NOT_A_TEAM"],
+    )
+    assert result.exit_code == 2
+    assert "Unknown NHL team" in result.output
 
 
 @pytest.mark.parametrize(

@@ -58,6 +58,7 @@ from sports_ml.sports.soccer.models import (
     Stage1SoccerMatchModel,
     Stage2SoccerPlayerModel,
     build_and_persist_soccer_gold_features,
+    load_soccer_scored_games,
     run_soccer_stage1_walk_forward_backtest,
     score_soccer_prediction_ledger,
 )
@@ -534,9 +535,39 @@ def predict_soccer(settings: Settings, request: PredictRequest, console: Console
     )
 
 
-def score_soccer(settings: Settings, console: Console) -> None:
+def score_soccer(
+    settings: Settings,
+    console: Console,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> None:
     """Score the live EPL prediction ledger and render the report."""
-    render_soccer_score(console, score_soccer_prediction_ledger(settings))
+    if team is not None:
+        rows = load_soccer_scored_games(settings, team=team, last_games=last_games)
+        if rows.is_empty():
+            console.print(f"[yellow]No eligible scored games found for {team} (SOCCER).[/yellow]")
+            return
+        report = score_soccer_prediction_ledger(settings, team=team, last_games=last_games)
+        from sports_ml.core.reporting import render_scored_games_table
+
+        render_scored_games_table(
+            console,
+            rows,
+            sport="soccer",
+            team=team,
+            date_col="match_date",
+            home_col="home_team",
+            away_col="away_team",
+            home_prob_col="home_win_prob",
+            away_prob_col="away_win_prob",
+            draw_prob_col="draw_prob",
+            actual_col="outcome_1x2",
+            actual_labels={0: "Home", 1: "Draw", 2: "Away"},
+        )
+    else:
+        report = score_soccer_prediction_ledger(settings)
+    render_soccer_score(console, report)
 
 
 def check_soccer_sources(settings: Settings) -> list[DataSourceHealthResult]:

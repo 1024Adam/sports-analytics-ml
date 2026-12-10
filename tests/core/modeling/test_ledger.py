@@ -23,7 +23,36 @@ from sports_ml.core.modeling.ledger import (
     capture_ledger_writes,
     replay_ledger_writes,
     run_matchups,
+    select_team_games,
 )
+
+
+def test_select_team_games_includes_both_sides_and_orders_doubleheaders() -> None:
+    joined = pl.DataFrame(
+        {
+            "game_date": ["2025-05-01", "2025-05-02", "2025-05-02", "2025-05-03"],
+            "home_team": ["NYY", "BOS", "NYY", "BOS"],
+            "away_team": ["BOS", "NYY", "BOS", "NYY"],
+            "event_seq": [1, 1, 2, 1],
+        }
+    )
+
+    selected = select_team_games(
+        joined,
+        team="NYY",
+        last_games=3,
+        date_col="game_date",
+        home_col="home_team",
+        away_col="away_team",
+        sort_cols=("event_seq",),
+    )
+
+    assert selected["event_seq"].to_list() == [1, 2, 1]
+    assert selected["game_date"].to_list() == [
+        "2025-05-02",
+        "2025-05-02",
+        "2025-05-03",
+    ]
 
 
 def _row(value: int) -> pl.DataFrame:

@@ -7,6 +7,7 @@ from sports_ml.sports.baseball.models.predictor import (
     BaseballMatchupPredictor,
     BaseballPlayerMatchupProjections,
     build_and_persist_baseball_gold_features,
+    load_baseball_scored_games,
     score_baseball_prediction_ledger,
 )
 from sports_ml.sports.baseball.models.stage1 import (
@@ -29,6 +30,7 @@ __all__ = [
     "Stage2BaseballPlayerModel",
     "build_and_persist_baseball_gold_features",
     "compute_negative_binomial_game_probabilities",
+    "load_baseball_scored_games",
     "reconcile_baseball_stage2_projections",
     "run_baseball_stage1_walk_forward_backtest",
     "score_baseball_prediction_ledger",

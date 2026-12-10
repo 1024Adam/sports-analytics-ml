@@ -13,6 +13,7 @@ from sports_ml.core.data.cache import read_cached_json
 from sports_ml.core.data.concurrency import LoadOnceCache, active_budget
 from sports_ml.core.features.ratings import compute_elo_win_probability
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, compare_against_baselines
+from sports_ml.core.modeling.ledger import select_team_games
 from sports_ml.core.modeling.predictor import append_ledger_row, coalesce_right_columns
 from sports_ml.core.modeling.registry import ModelMetadata
 from sports_ml.sports.hockey.features.goalie import GOALIE_SHRINKAGE_K
@@ -329,11 +330,15 @@ def resolve_matchup_goalie_statuses(
     return h_status, a_status
 
 
-def score_prediction_ledger(settings: Settings) -> BenchmarkComparisonReport:
-    """Join `data/predictions/hockey_predictions.parquet` against completed `FINAL` Silver games."""
+def load_hockey_scored_games(
+    settings: Settings,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> pl.DataFrame:
+    """Join eligible hockey rows and apply the optional team/recent-game selection."""
     ledger_path = settings.paths.predictions_dir / "hockey_predictions.parquet"
     games_path = settings.paths.silver_dir / "hockey" / "games.parquet"
-
     if not ledger_path.exists():
         raise FileNotFoundError(
             f"Prediction ledger not found at '{ledger_path}'. Run 'sports-ml predict' first."
@@ -356,6 +361,30 @@ def score_prediction_ledger(settings: Settings) -> BenchmarkComparisonReport:
     joined = ledger_df.join(
         completed_games, on=["game_date", "home_team", "away_team"], how="inner"
     )
+    joined = coalesce_right_columns(
+        joined, ("market_prob_home", "market_home_decimal_odds", "market_away_decimal_odds")
+    )
+    if "away_win_prob" not in joined.columns and "home_win_prob" in joined.columns:
+        joined = joined.with_columns((1.0 - pl.col("home_win_prob")).alias("away_win_prob"))
+    return select_team_games(
+        joined,
+        team=team,
+        last_games=last_games,
+        date_col="game_date",
+        home_col="home_team",
+        away_col="away_team",
+        sort_cols=("game_id",) if "game_id" in joined.columns else (),
+    )
+
+
+def score_prediction_ledger(
+    settings: Settings,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> BenchmarkComparisonReport:
+    """Score exactly the eligible selected hockey ledger rows."""
+    joined = load_hockey_scored_games(settings, team=team, last_games=last_games)
     if joined.is_empty():
         raise ValueError("No predictions in the ledger match completed FINAL games yet.")
 

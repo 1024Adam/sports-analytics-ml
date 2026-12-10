@@ -217,8 +217,30 @@ def _score_row(
     return (name, model, home_win_rate, coin_flip)
 
 
-def render_hockey_score(console: Console, report: BenchmarkComparisonReport) -> None:
+def render_hockey_score(
+    console: Console,
+    report: BenchmarkComparisonReport,
+    *,
+    team: str | None = None,
+    rows: pl.DataFrame | None = None,
+) -> None:
     """Render the live prediction ledger accuracy table and market disagreement breakdown."""
+    if team is not None and rows is not None:
+        from sports_ml.core.reporting import render_scored_games_table
+
+        render_scored_games_table(
+            console,
+            rows,
+            sport="hockey",
+            team=team,
+            date_col="game_date",
+            home_col="home_team",
+            away_col="away_team",
+            home_prob_col="home_win_prob",
+            away_prob_col="away_win_prob",
+            actual_col="home_win",
+            actual_labels={0: "Away", 1: "Home"},
+        )
     table = Table(title="Live Prediction Ledger Accuracy (HOCKEY)")
     table.add_column("Metric", style="cyan")
     table.add_column("Live Predictions", justify="right", style="bold green")

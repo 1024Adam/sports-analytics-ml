@@ -5,6 +5,7 @@ from sports_ml.sports.soccer.models.predictor import (
     SoccerMatchupPredictor,
     SoccerPlayerMatchupProjections,
     build_and_persist_soccer_gold_features,
+    load_soccer_scored_games,
     score_soccer_prediction_ledger,
 )
 from sports_ml.sports.soccer.models.stage1 import (
@@ -31,6 +32,7 @@ __all__ = [
     "Stage2SoccerPlayerModel",
     "build_and_persist_soccer_gold_features",
     "compute_dixon_coles_1x2_probabilities",
+    "load_soccer_scored_games",
     "reconcile_outfield_team_goals",
     "run_soccer_stage1_walk_forward_backtest",
     "score_soccer_prediction_ledger",

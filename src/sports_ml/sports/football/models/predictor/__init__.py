@@ -7,6 +7,7 @@ from sports_ml.sports.football.models.predictor.ledger import (
     TEAM_LEDGER_NAME,
     FootballLedgerScore,
     append_prediction_ledger,
+    load_football_scored_games,
     score_football_prediction_ledger,
 )
 from sports_ml.sports.football.models.predictor.predictor import (
@@ -54,6 +55,7 @@ __all__ = [
     "append_prediction_ledger",
     "build_warnings",
     "load_silver",
+    "load_football_scored_games",
     "parse_matchup",
     "qb_card",
     "resolve_starters",

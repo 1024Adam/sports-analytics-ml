@@ -11,6 +11,7 @@ from sports_ml.sports.football.models.predictor import (
     FootballMatchupPrediction,
     FootballMatchupPredictor,
     FootballQBCard,
+    load_football_scored_games,
     score_football_prediction_ledger,
 )
 from sports_ml.sports.football.models.stage1 import (
@@ -55,6 +56,7 @@ __all__ = [
     "era_home_win_rates",
     "evaluate_football_stage2_holdout",
     "load_football_stage1_bundle",
+    "load_football_scored_games",
     "reconcile_football_stage2_projections",
     "run_football_stage1_walk_forward_backtest",
     "score_football_prediction_ledger",

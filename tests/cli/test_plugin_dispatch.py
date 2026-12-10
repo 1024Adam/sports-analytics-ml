@@ -153,7 +153,14 @@ class FakePlugin:
     ) -> None:
         self.calls.append(("render", len(predictions)))
 
-    def score(self, settings: Settings, console: Console) -> None:
+    def score(
+        self,
+        settings: Settings,
+        console: Console,
+        *,
+        team: str | None = None,
+        last_games: int | None = None,
+    ) -> None:
         self.calls.append(("score", None))
 
     def check_sources(

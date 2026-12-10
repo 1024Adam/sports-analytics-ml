@@ -36,7 +36,10 @@ from sports_ml.sports.soccer.ingestion.lineups import (
     SoccerPreMatchLineupResolver,
 )
 from sports_ml.sports.soccer.models.gold_features import build_and_persist_soccer_gold_features
-from sports_ml.sports.soccer.models.ledger_scoring import score_soccer_prediction_ledger
+from sports_ml.sports.soccer.models.ledger_scoring import (
+    load_soccer_scored_games,
+    score_soccer_prediction_ledger,
+)
 from sports_ml.sports.soccer.models.matchup_row import synthesize_matchup_row_if_missing
 from sports_ml.sports.soccer.models.player_projections import (
     SoccerPlayerMatchupProjections,
@@ -54,6 +57,7 @@ __all__ = [
     "SoccerMatchupPredictor",
     "SoccerPlayerMatchupProjections",
     "build_and_persist_soccer_gold_features",
+    "load_soccer_scored_games",
     "score_soccer_prediction_ledger",
 ]
 

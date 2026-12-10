@@ -15,6 +15,7 @@ import polars as pl
 
 from sports_ml.config import Settings
 from sports_ml.core.modeling.evaluation import BenchmarkComparisonReport, compare_against_baselines
+from sports_ml.core.modeling.ledger import select_team_games
 from sports_ml.core.modeling.predictor import append_ledger_row
 from sports_ml.core.modeling.registry import ModelMetadata
 from sports_ml.sports.football.models.market_eval import (
@@ -113,15 +114,19 @@ class FootballLedgerScore:
     market: FootballMarketEvaluation | None = None
 
 
-def score_football_prediction_ledger(settings: Settings) -> FootballLedgerScore:
-    """Score the football ledger(s) against completed Silver games / player logs."""
+def load_football_scored_games(
+    settings: Settings,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> pl.DataFrame:
+    """Join eligible football rows and apply optional team/recent-game selection."""
     ledger_path = settings.paths.predictions_dir / TEAM_LEDGER_NAME
     games_path = settings.paths.silver_dir / "football" / "games.parquet"
     if not ledger_path.exists():
         raise FileNotFoundError(f"Prediction ledger not found at '{ledger_path}'.")
     if not games_path.exists():
-        raise FileNotFoundError(f"Silver games not found at '{games_path}'.")
-
+        raise FileNotFoundError(f"Silver games table not found at '{games_path}'.")
     ledger = pl.read_parquet(ledger_path).unique(subset=["game_id"], keep="last")
     completed = pl.read_parquet(games_path).filter(
         (pl.col("game_state") == "FINAL")
@@ -129,8 +134,36 @@ def score_football_prediction_ledger(settings: Settings) -> FootballLedgerScore:
         & (pl.col("is_tie").fill_null(0) == 0)
     )
     joined = ledger.join(
-        completed.select("game_id", "home_win", "market_prob_home"), on="game_id", how="inner"
+        completed.select(
+            "game_id",
+            "game_date",
+            "home_team",
+            "away_team",
+            "home_win",
+            "market_prob_home",
+        ),
+        on="game_id",
+        how="inner",
     )
+    return select_team_games(
+        joined,
+        team=team,
+        last_games=last_games,
+        date_col="game_date",
+        home_col="home_team",
+        away_col="away_team",
+        sort_cols=("week", "game_id") if "week" in joined.columns else ("game_id",),
+    )
+
+
+def score_football_prediction_ledger(
+    settings: Settings,
+    *,
+    team: str | None = None,
+    last_games: int | None = None,
+) -> FootballLedgerScore:
+    """Score the football ledger(s) against completed Silver games / player logs."""
+    joined = load_football_scored_games(settings, team=team, last_games=last_games)
     if joined.is_empty():
         raise ValueError("No completed games matched entries in football_predictions.parquet.")
     p_home = np.asarray(joined["home_win_prob"].to_numpy(), dtype=np.float64)
@@ -145,7 +178,14 @@ def score_football_prediction_ledger(settings: Settings) -> FootballLedgerScore:
         train_home_win_rate=float(np.mean(y)),
         market_probs=market_probs,
     )
-    player_mae, n_players = _score_player_ledger(settings)
+    player_mae, n_players = _score_player_ledger(
+        settings,
+        game_ids=joined["game_id"].to_list() if team is not None else None,
+    )
+    games_path = settings.paths.silver_dir / "football" / "games.parquet"
+    ledger = pl.read_parquet(settings.paths.predictions_dir / TEAM_LEDGER_NAME)
+    if team is not None:
+        ledger = ledger.filter(pl.col("game_id").is_in(joined["game_id"].to_list()))
     market_eval = evaluate_football_market(ledger, pl.read_parquet(games_path))
     return FootballLedgerScore(
         report=report,
@@ -156,12 +196,18 @@ def score_football_prediction_ledger(settings: Settings) -> FootballLedgerScore:
     )
 
 
-def _score_player_ledger(settings: Settings) -> tuple[dict[str, float], int]:
+def _score_player_ledger(
+    settings: Settings,
+    *,
+    game_ids: list[str] | None = None,
+) -> tuple[dict[str, float], int]:
     path = settings.paths.predictions_dir / PLAYER_LEDGER_NAME
     logs_path = settings.paths.silver_dir / "football" / "player_game_logs.parquet"
     if not path.exists() or not logs_path.exists():
         return {}, 0
     ledger = pl.read_parquet(path).unique(subset=["game_id", "team", "player_id"], keep="last")
+    if game_ids is not None:
+        ledger = ledger.filter(pl.col("game_id").is_in(game_ids))
     actual = pl.read_parquet(logs_path).select(
         "game_id",
         "team",
