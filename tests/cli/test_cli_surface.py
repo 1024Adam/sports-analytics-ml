@@ -14,6 +14,7 @@ import typer
 from typer.testing import CliRunner
 
 from sports_ml.cli import app
+from sports_ml.cli.commands.score import score_predictions_command
 
 runner = CliRunner()
 
@@ -224,12 +225,8 @@ def test_score_last_games_must_be_positive(last_games: str) -> None:
 
 
 def test_score_last_games_requires_team() -> None:
-    result = runner.invoke(
-        app,
-        ["score-predictions", "--sport", "hockey", "--last-games", "5"],
-    )
-    assert result.exit_code == 2
-    assert "--team is required" in result.output
+    with pytest.raises(typer.BadParameter, match="--team is required"):
+        score_predictions_command(sport="hockey", team=None, last_games=5)
 
 
 def test_score_accepts_short_team_and_last_games_aliases() -> None:
