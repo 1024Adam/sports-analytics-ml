@@ -269,6 +269,36 @@ uv run sports-ml predict --watchlist --today --email
 
 See the [README](../README.md) for full watchlist and concurrency-control details.
 
+### 3.7 Player impact report
+
+Use the current-season player-impact ledger to rank eligible players by model sensitivity:
+
+```bash
+uv run sports-ml player-report --sport hockey --position F
+uv run sports-ml player-report --sport hockey --position D --team BOS
+uv run sports-ml player-report --sport soccer --position FWD --team ARS
+uv run sports-ml player-report --sport baseball --position P --team LAD
+uv run sports-ml player-report --sport football --position QB --team BUF
+```
+
+`--sport` and `--position` are required. `--team` is optional. Position values are
+sport-specific: hockey `F`, `D`, `G`; soccer `GKP`, `DEF`, `MID`, `FWD`; baseball `P`,
+`C`, `INF`, `OF`, `DH`; and football `QB`, `RB`, `WR`, `TE`.
+
+The command reads only a saved pregame snapshot at
+`data/predictions/<sport>_player_report_snapshots.parquet`. Eligible rows require both the
+saved Stage 1 team win probability and the same model input with the player replaced by the
+sport/position replacement baseline. Missing snapshots or replacement probabilities are
+excluded and counted in the output; they are never filled from post-game box scores.
+Historical replacement baselines must be built only from prior eligible pregame data and
+preserve each sport's season-boundary/cold-start shrinkage. Confirmed versus projected
+pregame availability is shown where it is stored.
+
+Output ranks players by average percentage-point change (`pregame probability minus
+replacement probability`) and includes team and eligible appearance count. This is **model
+sensitivity**, not a causal estimate of player value, and it is not a replacement for existing
+player-stat projections or metrics.
+
 <a id="benchmark-watched-today"></a>
 **Benchmark (`--today` sync avoidance).** Per sport, the old path always ran the full current-season sync (hockey: schedule week + 15 days of schedules + reconciliation; soccer: FPL/Football-Data/Understat feeds + reconciliation; baseball: MLB season + NPB calendar + reconciliation; football: nflverse assets, odds, weather, forecasts). The new path costs one fresh schedule request per sport (cache freshness bypassed) (hockey 1 request, soccer 2 FPL requests with the 1-hour bootstrap cache, baseball 1 MLB request, football 1 `games.csv` download) and then either skips the sync (empty/status-only slate: no predictor load, no Silver/Gold writes, so ~1 request instead of a full sync) or runs the unchanged full sync (one-upcoming-game sport: the same work plus the one schedule request). The offline regression tests (`tests/core/watchlist/test_watchlist_discovery.py`) assert exactly that: an inactive sport records 0 sync calls and 0 predictor loads, an active sport records 1 sync, and outputs/ledger writes match the no-discovery baseline. Wall-clock numbers depend on cache state, data size, providers and parallelism, so measure them on your lakehouse with the isolated-copy harness (each run starts from a fresh copy, with provider replay):
 

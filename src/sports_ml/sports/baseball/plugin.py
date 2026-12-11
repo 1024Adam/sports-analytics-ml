@@ -10,11 +10,12 @@ from rich.console import Console
 from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import ExecutionBudget
 from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.modeling.player_report import PlayerImpactReport, run_saved_player_report
 from sports_ml.core.watchlist.watchlist import WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 from sports_ml.sports.baseball import reporting, service, watchlist
 from sports_ml.sports.baseball.models import BaseballMatchupPrediction
-from sports_ml.sports.plugin import IngestRequest, PredictRequest
+from sports_ml.sports.plugin import IngestRequest, PlayerReportRequest, PredictRequest
 
 
 class BaseballPlugin:
@@ -23,6 +24,8 @@ class BaseballPlugin:
     slug = "baseball"
     leagues: tuple[str, ...] = ("mlb", "npb")
     team_resolver = watchlist.BaseballTeamResolver()
+    player_positions: tuple[str, ...] = ("P", "C", "INF", "OF", "DH")
+    supports_player_report = True
 
     def build_watchlist_adapter(
         self,
@@ -96,6 +99,20 @@ class BaseballPlugin:
 
     def predict(self, settings: Settings, request: PredictRequest, console: Console) -> None:
         service.predict_baseball(settings, request, console)
+
+    def player_report(
+        self,
+        settings: Settings,
+        request: PlayerReportRequest,
+        console: Console,
+    ) -> PlayerImpactReport:
+        return run_saved_player_report(
+            settings,
+            console,
+            sport="baseball",
+            position=request.position,
+            team=request.team,
+        )
 
     def render_predictions(
         self,

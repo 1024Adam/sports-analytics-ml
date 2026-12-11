@@ -10,10 +10,11 @@ from rich.console import Console
 from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import ExecutionBudget
 from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.modeling.player_report import PlayerImpactReport, run_saved_player_report
 from sports_ml.core.watchlist.watchlist import WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 from sports_ml.sports.hockey import reporting, service, watchlist
-from sports_ml.sports.plugin import IngestRequest, PredictRequest
+from sports_ml.sports.plugin import IngestRequest, PlayerReportRequest, PredictRequest
 
 
 class HockeyPlugin:
@@ -22,6 +23,8 @@ class HockeyPlugin:
     slug = "hockey"
     leagues: tuple[str, ...] = ()
     team_resolver = watchlist.HockeyTeamResolver()
+    player_positions: tuple[str, ...] = ("F", "D", "G")
+    supports_player_report = True
 
     def build_watchlist_adapter(
         self,
@@ -85,6 +88,20 @@ class HockeyPlugin:
 
     def predict(self, settings: Settings, request: PredictRequest, console: Console) -> None:
         service.predict_hockey(settings, request, console)
+
+    def player_report(
+        self,
+        settings: Settings,
+        request: PlayerReportRequest,
+        console: Console,
+    ) -> PlayerImpactReport:
+        return run_saved_player_report(
+            settings,
+            console,
+            sport="hockey",
+            position=request.position,
+            team=request.team,
+        )
 
     def render_predictions(
         self,

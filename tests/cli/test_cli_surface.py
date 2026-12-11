@@ -39,6 +39,7 @@ EXPECTED_SURFACE: dict[str, tuple[list[str], list[str]]] = {
         ],
         [],
     ),
+    "player-report": (["--position", "--sport", "--team", "-p", "-s", "-t"], []),
     "predict": (
         [
             "--date",

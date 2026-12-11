@@ -11,6 +11,7 @@ from sports_ml.cli.commands.cache import compact_cache_command
 from sports_ml.cli.commands.check_sources import check_sources_command
 from sports_ml.cli.commands.features import features_build_command
 from sports_ml.cli.commands.ingest import ingest_command
+from sports_ml.cli.commands.player_report import player_report_command
 from sports_ml.cli.commands.predict import predict_command
 from sports_ml.cli.commands.refresh import refresh_command
 from sports_ml.cli.commands.score import score_predictions_command
@@ -47,6 +48,7 @@ app.command("backtest")(backtest_command)
 app.command("train")(train_command)
 app.command("refresh")(refresh_command)
 app.command("predict")(predict_command)
+app.command("player-report")(player_report_command)
 app.command("score-predictions")(score_predictions_command)
 app.command("check-sources")(check_sources_command)
 app.command("compact-cache")(compact_cache_command)

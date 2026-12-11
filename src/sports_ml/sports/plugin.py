@@ -18,6 +18,7 @@ from rich.console import Console
 from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import ConcurrencyLimits, ExecutionBudget
 from sports_ml.core.data.health import DataSourceHealthResult
+from sports_ml.core.modeling.player_report import PlayerImpactReport
 from sports_ml.core.watchlist.watchlist import TeamResolver, WatchlistSportAdapter
 from sports_ml.orchestration.refresh import IngestionReport, TrainingSummary
 
@@ -58,6 +59,14 @@ class PredictRequest:
     concurrency: ConcurrencyLimits = ConcurrencyLimits()
 
 
+@dataclass(frozen=True)
+class PlayerReportRequest:
+    """Parsed `sports-ml player-report` options for one sport."""
+
+    position: str
+    team: str | None = None
+
+
 @runtime_checkable
 class SportPlugin(Protocol):
     """Everything the CLI needs from a sport; one implementation per `sports/<sport>/`."""
@@ -67,6 +76,8 @@ class SportPlugin(Protocol):
     leagues: tuple[str, ...]
     # Validates/normalizes this sport's watched teams (registered with `core.watchlist.watchlist`).
     team_resolver: TeamResolver
+    player_positions: tuple[str, ...]
+    supports_player_report: bool
 
     def build_watchlist_adapter(
         self,
@@ -135,6 +146,15 @@ class SportPlugin(Protocol):
 
     def predict(self, settings: Settings, request: PredictRequest, console: Console) -> None:
         """Sync (unless offline), predict, and render."""
+        ...
+
+    def player_report(
+        self,
+        settings: Settings,
+        request: PlayerReportRequest,
+        console: Console,
+    ) -> PlayerImpactReport:
+        """Build a ranked pregame player-impact report."""
         ...
 
     def render_predictions(

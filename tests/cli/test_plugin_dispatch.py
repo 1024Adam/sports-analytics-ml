@@ -18,6 +18,7 @@ from sports_ml.config import Settings
 from sports_ml.core.data.concurrency import ExecutionBudget, default_sport_workers
 from sports_ml.core.data.health import DataSourceHealthResult
 from sports_ml.core.errors import UserInputError
+from sports_ml.core.modeling.player_report import PlayerImpactReport
 from sports_ml.core.watchlist.watchlist import (
     GameSlot,
     ResolvedTeam,
@@ -29,7 +30,7 @@ from sports_ml.orchestration.refresh import (
     InsufficientTrainingDataError,
     TrainingSummary,
 )
-from sports_ml.sports.plugin import IngestRequest, PredictRequest
+from sports_ml.sports.plugin import IngestRequest, PlayerReportRequest, PredictRequest
 from sports_ml.sports.registry import available_sports, register_plugin, unregister_plugin
 
 runner = CliRunner()
@@ -56,6 +57,8 @@ class FakePlugin:
     slug = "golf"
     leagues: tuple[str, ...] = ("pga",)
     team_resolver: TeamResolver = _GolfResolver()
+    player_positions: tuple[str, ...] = ("C", "F")
+    supports_player_report = True
 
     def build_watchlist_adapter(
         self,
@@ -142,6 +145,21 @@ class FakePlugin:
     def predict(self, settings: Settings, request: PredictRequest, console: Console) -> None:
         self.calls.append(("predict", request))
 
+    def player_report(
+        self,
+        settings: Settings,
+        request: PlayerReportRequest,
+        console: Console,
+    ) -> PlayerImpactReport:
+        self.calls.append(("player-report", request))
+        console.print("golf player report")
+        return PlayerImpactReport(
+            sport="golf",
+            position=request.position,
+            team=request.team,
+            rows=(),
+        )
+
     def render_predictions(
         self,
         console: Console,
@@ -201,6 +219,7 @@ def test_every_command_dispatches_to_the_fake_plugin(golf: FakePlugin) -> None:
         ["backtest", "--sport", "golf", "--stage", "ALL", "--splits", "4"],
         ["train", "--sport", "golf", "--include-stage2", "--version", "v9"],
         ["predict", "--sport", "golf", "--team", "TW", "--games", "2", "--date", "2025-04-10"],
+        ["player-report", "--sport", "golf", "--position", "C", "--team", "TW"],
         ["score-predictions", "--sport", "golf"],
         ["check-sources", "--sport", "golf", "--team", "XYZ"],
     ]
@@ -215,6 +234,8 @@ def test_every_command_dispatches_to_the_fake_plugin(golf: FakePlugin) -> None:
     assert by_name["train"] == ("v9", True, False, True)
     request = by_name["predict"]
     assert (request.team, request.n_games, str(request.game_date)) == ("TW", 2, "2025-04-10")
+    report_request = by_name["player-report"]
+    assert (report_request.position, report_request.team) == ("C", "TW")
     assert by_name["check"] == ("all", "XYZ")
     assert [name for name, _ in golf.calls] == [
         "ingest",
@@ -222,6 +243,7 @@ def test_every_command_dispatches_to_the_fake_plugin(golf: FakePlugin) -> None:
         "backtest",
         "train",
         "predict",
+        "player-report",
         "score",
         "check",
     ]
